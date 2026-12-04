@@ -16,6 +16,7 @@
 
 const http = require("k6/http");
 const { check, sleep } = require("k6");
+const execution = require("k6/execution");
 const { SharedArray } = require("k6/data");
 const encoding = require("k6/encoding");
 const { Trend, Rate, Counter } = require("k6/metrics");
@@ -313,7 +314,7 @@ function expectedStatus(step, response) {
   return response.status >= 200 && response.status < 400;
 }
 
-function doStep(step, group, phase, vars) {
+function buildStepRequest(step, group, phase, vars) {
   ensureAuth(vars, step);
   const headers = Object.assign({}, PLAN.defaults.headers || {});
   const stepHeaders = step.headers || {};
@@ -347,8 +348,23 @@ function doStep(step, group, phase, vars) {
     tags: tags,
     timeout: PLAN.requestTimeout || "60s",
   };
-  const body = buildBody(step, vars);
-  const response = http.request(step.method, url, body, params);
+  return {
+    step: step,
+    group: group,
+    phase: phase,
+    vars: vars,
+    method: step.method,
+    url: url,
+    body: buildBody(step, vars),
+    params: params,
+  };
+}
+
+function processStepResponse(request, response) {
+  const step = request.step;
+  const group = request.group;
+  const phase = request.phase;
+  const tags = request.params.tags;
 
   const statusOk = expectedStatus(step, response);
   const errorText = String(response.error || "");
@@ -386,10 +402,16 @@ function doStep(step, group, phase, vars) {
 
   (step.extract || []).forEach(function (extraction) {
     const value = extractValue(response, extraction);
-    if (value !== undefined) vars[extraction.var] = value;
+    if (value !== undefined) request.vars[extraction.var] = value;
   });
 
   return response;
+}
+
+function doStep(step, group, phase, vars) {
+  const request = buildStepRequest(step, group, phase, vars);
+  const response = http.request(request.method, request.url, request.body, request.params);
+  return processStepResponse(request, response);
 }
 
 function thinkTimeMs(step, group) {
@@ -397,40 +419,80 @@ function thinkTimeMs(step, group) {
   return raw ? planLib.durationToMs(raw) : 0;
 }
 
+function stepVarsFor(step, group, vars) {
+  const stepVars = Object.assign({}, vars);
+  if (step.dataset && step.dataset !== group.dataset) Object.assign(stepVars, datasetRow(step.dataset));
+  return stepVars;
+}
+
+function executeOne(step, group, phase, vars) {
+  if (!step) return;
+  const stepVars = stepVarsFor(step, group, vars);
+  doStep(step, group, phase, stepVars);
+  // Extracted variables chain into later steps of the same iteration.
+  Object.assign(vars, stepVars);
+  const pause = thinkTimeMs(step, group);
+  if (pause > 0) sleep(pause / 1000);
+}
+
+function executeSequential(steps, group, phase, vars) {
+  for (let i = 0; i < steps.length; i += 1) {
+    executeOne(steps[i], group, phase, vars);
+  }
+}
+
+/** Run every step concurrently; extracted variables do not chain. */
+function executeParallel(group, phase, vars) {
+  const requests = [];
+  const contexts = [];
+  group.steps.forEach(function (step) {
+    const stepVars = stepVarsFor(step, group, vars);
+    const request = buildStepRequest(step, group, phase, stepVars);
+    contexts.push(request);
+    requests.push({
+      method: request.method,
+      url: request.url,
+      body: request.body,
+      params: request.params,
+    });
+  });
+  if (requests.length === 0) return;
+  const responses = http.batch(requests);
+  responses.forEach(function (response, index) {
+    processStepResponse(contexts[index], response);
+  });
+  const pause = group.thinkTime ? planLib.durationToMs(group.thinkTime) : 0;
+  if (pause > 0) sleep(pause / 1000);
+}
+
+function scenarioIteration() {
+  try {
+    const value = execution.scenario && execution.scenario.iterationInTest;
+    if (typeof value === "number" && isFinite(value)) return value;
+  } catch (error) {
+    // fall through to the local counter
+  }
+  return iteration > 0 ? iteration - 1 : 0;
+}
+
 function executeGroup(group, phase) {
   const vars = baseVars();
   Object.assign(vars, datasetRow(group.dataset));
-  if (group.selection === "weighted" && group.steps.length > 1) {
-    let total = 0;
-    group.steps.forEach(function (step) { total += step.weight || 1; });
-    let pick = Math.random() * total;
-    let chosen = group.steps[group.steps.length - 1];
-    for (let i = 0; i < group.steps.length; i += 1) {
-      pick -= group.steps[i].weight || 1;
-      if (pick <= 0) {
-        chosen = group.steps[i];
-        break;
-      }
-    }
-    const stepVars = Object.assign({}, vars);
-    if (chosen.dataset && chosen.dataset !== group.dataset) Object.assign(stepVars, datasetRow(chosen.dataset));
-    doStep(chosen, group, phase, stepVars);
-    Object.assign(vars, stepVars);
-    const pause = thinkTimeMs(chosen, group);
-    if (pause > 0) sleep(pause / 1000);
+  const selection = group.selection || "sequential";
+  if (selection === "parallel") {
+    executeParallel(group, phase, vars);
     return;
   }
-
-  for (let i = 0; i < group.steps.length; i += 1) {
-    const step = group.steps[i];
-    const stepVars = Object.assign({}, vars);
-    if (step.dataset && step.dataset !== group.dataset) Object.assign(stepVars, datasetRow(step.dataset));
-    doStep(step, group, phase, stepVars);
-    // Extracted variables chain into later steps of the same iteration.
-    Object.assign(vars, stepVars);
-    const pause = thinkTimeMs(step, group);
-    if (pause > 0) sleep(pause / 1000);
+  if (selection === "shuffle") {
+    executeSequential(planLib.shuffleSteps(group.steps), group, phase, vars);
+    return;
   }
+  if (selection === "random" || selection === "weighted" || selection === "round-robin") {
+    const index = planLib.pickSingleStepIndex(group.steps, selection, scenarioIteration(), Math.random);
+    executeOne(group.steps[index], group, phase, vars);
+    return;
+  }
+  executeSequential(group.steps, group, phase, vars);
 }
 
 function runGroup(index) {
@@ -447,7 +509,56 @@ function runWarmup() {
   executeGroup(group, "warmup");
 }
 
+function currentScenarioName() {
+  try {
+    return execution.scenario && execution.scenario.name;
+  } catch (error) {
+    return undefined;
+  }
+}
+
+/** One iteration for a per-endpoint-rate scenario: execute its mapped step. */
+function runEndpointStep() {
+  iteration += 1;
+  const scenarioName = currentScenarioName();
+  const entry = scenarioName ? BUILT.endpointScenarios[scenarioName] : null;
+  if (!entry) return;
+  const group = BUILT.groups[entry.groupIndex];
+  if (!group) return;
+  let step = null;
+  for (let i = 0; i < group.steps.length; i += 1) {
+    if (group.steps[i].id === entry.stepId) {
+      step = group.steps[i];
+      break;
+    }
+  }
+  if (!step) return;
+  const vars = baseVars();
+  Object.assign(vars, datasetRow(group.dataset));
+  if (step.dataset && step.dataset !== group.dataset) Object.assign(vars, datasetRow(step.dataset));
+  doStep(step, group, "test", vars);
+}
+
+function standaloneGroup(id, name) {
+  return { id: id, name: name, thinkTime: "0s", dataset: null, selection: "sequential", steps: [] };
+}
+
+exports.setup = function () {
+  iteration += 1;
+  const vars = baseVars();
+  executeSequential(BUILT.setupSteps || [], standaloneGroup("setup", "Setup"), "warmup", vars);
+  return { vars: vars };
+};
+
+exports.teardown = function (data) {
+  iteration += 1;
+  const vars = Object.assign(baseVars(), data && data.vars ? data.vars : {});
+  executeSequential(BUILT.teardownSteps || [], standaloneGroup("teardown", "Teardown"), "warmup", vars);
+  return { vars: vars };
+};
+
 exports.execWarmup = function () { runWarmup(); };
+exports.execStep = function () { runEndpointStep(); };
 exports.exec0 = function () { runGroup(0); };
 exports.exec1 = function () { runGroup(1); };
 exports.exec2 = function () { runGroup(2); };

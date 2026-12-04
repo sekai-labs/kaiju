@@ -30,6 +30,116 @@ describe("plan schema", () => {
     expect("weight" in first && first.weight).toBe(3);
   });
 
+  it("accepts every step selection mode", () => {
+    for (const selection of ["sequential", "weighted", "random", "round-robin", "shuffle", "parallel"] as const) {
+      const plan = structuredClone(example);
+      plan.groups[0].selection = selection;
+      const result = validatePlan(plan);
+      expect(result.ok).toBe(true);
+    }
+  });
+
+  it("defaults plan-level setup and teardown to empty arrays", () => {
+    const result = validatePlan(example);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(formatIssues(result.issues));
+    expect(result.value.setup).toEqual([]);
+    expect(result.value.teardown).toEqual([]);
+  });
+
+  it("accepts per-endpoint-rate groups with a rate on every step", () => {
+    const plan = structuredClone(example);
+    plan.slos = [];
+    plan.abort = undefined;
+    plan.groups = [
+      {
+        id: "per-endpoint",
+        name: "Per endpoint",
+        executor: "per-endpoint-rate",
+        duration: "10s",
+        timeUnit: "1s",
+        preAllocatedVUs: 2,
+        maxVUs: 10,
+        steps: [
+          { id: "one", method: "GET", path: "/one", rate: 5 },
+          { id: "two", method: "GET", path: "/two", rate: 10 },
+        ],
+      },
+    ];
+    const result = validatePlan(plan);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(formatIssues(result.issues));
+    expect(result.value.groups[0]?.executor).toBe("per-endpoint-rate");
+  });
+
+  it("rejects per-endpoint-rate steps without a rate, including block refs", () => {
+    const plan = structuredClone(example);
+    plan.slos = [];
+    plan.abort = undefined;
+    plan.blocks = [{ id: "common", steps: [{ id: "ping", method: "GET", path: "/health" }] }];
+    plan.groups = [
+      {
+        id: "per-endpoint",
+        name: "Per endpoint",
+        executor: "per-endpoint-rate",
+        duration: "10s",
+        preAllocatedVUs: 2,
+        maxVUs: 10,
+        steps: [{ block: "common" }, { id: "two", method: "GET", path: "/two" }],
+      },
+    ];
+    const result = validatePlan(plan);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    const messages = result.issues.map((issue) => issue.message);
+    expect(messages.some((message) => /Step "ping".*requires a rate/.test(message))).toBe(true);
+    expect(messages.some((message) => /Step "two".*requires a rate/.test(message))).toBe(true);
+  });
+
+  it("accepts per-endpoint-rate groups whose block steps declare rates", () => {
+    const plan = structuredClone(example);
+    plan.slos = [];
+    plan.abort = undefined;
+    plan.blocks = [{ id: "common", steps: [{ id: "ping", method: "GET", path: "/health", rate: 3 }] }];
+    plan.groups = [
+      {
+        id: "per-endpoint",
+        name: "Per endpoint",
+        executor: "per-endpoint-rate",
+        duration: "10s",
+        timeUnit: "1s",
+        preAllocatedVUs: 2,
+        maxVUs: 10,
+        steps: [{ block: "common" }],
+      },
+    ];
+    const result = validatePlan(plan);
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(formatIssues(result.issues));
+  });
+
+  it("validates plan-level setup and teardown refs and duplicate step ids", () => {
+    const plan = structuredClone(example);
+    plan.setup = [{ id: "seed", method: "POST", path: "/seed" }];
+    plan.teardown = [{ block: "cleanup" }];
+    plan.blocks = [{ id: "cleanup", steps: [{ id: "drop", method: "DELETE", path: "/seed" }] }];
+    expect(validatePlan(plan).ok).toBe(true);
+
+    const duplicate = structuredClone(plan);
+    duplicate.setup = [{ id: "list-products", method: "GET", path: "/products" }];
+    const duplicateResult = validatePlan(duplicate);
+    expect(duplicateResult.ok).toBe(false);
+    if (duplicateResult.ok) return;
+    expect(duplicateResult.issues.some((issue) => /Duplicate step id/.test(issue.message))).toBe(true);
+
+    const unknownBlock = structuredClone(plan);
+    unknownBlock.setup = [{ block: "missing" }];
+    const blockResult = validatePlan(unknownBlock);
+    expect(blockResult.ok).toBe(false);
+    if (blockResult.ok) return;
+    expect(blockResult.issues.some((issue) => issue.path === "setup[0].block")).toBe(true);
+  });
+
   it("rejects duplicate group ids", () => {
     const bad = structuredClone(example);
     bad.groups[1].id = bad.groups[0].id;

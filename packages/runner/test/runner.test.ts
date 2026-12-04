@@ -8,7 +8,13 @@ import {
   buildOptions,
   buildUrl,
   getByPath,
+  pickRandomIndex,
+  pickRoundRobinIndex,
+  pickSingleStepIndex,
+  pickWeightedIndex,
+  planVuDemand,
   resolveSteps,
+  shuffleSteps,
   substitute,
   summarizeWindows,
 } from "../src/index.js";
@@ -37,6 +43,32 @@ function setup() {
     })),
   } as Plan;
   return { parsed, plan };
+}
+
+function perEndpointPlan(group: Record<string, unknown> = {}, blocks: unknown[] = []): Plan {
+  const raw = structuredClone(example);
+  raw.warmup = "0s";
+  raw.slos = [];
+  delete raw.abort;
+  raw.blocks = blocks;
+  raw.groups = [
+    {
+      id: "per-endpoint",
+      name: "Per endpoint",
+      executor: "per-endpoint-rate",
+      duration: "10s",
+      timeUnit: "1s",
+      preAllocatedVUs: 2,
+      maxVUs: 10,
+      selection: "sequential",
+      steps: [
+        { id: "first", method: "GET", path: "/first", rate: 5 },
+        { id: "second", method: "GET", path: "/second", rate: 10 },
+      ],
+      ...group,
+    },
+  ];
+  return PlanSchema.parse(raw);
 }
 
 describe("plan -> k6 options", () => {
@@ -132,6 +164,92 @@ describe("plan -> k6 options", () => {
     }
   });
 
+  it("compiles one scenario per per-endpoint-rate step", () => {
+    const built = buildOptions(perEndpointPlan());
+    const names = Object.keys(built.options.scenarios).sort();
+    expect(names).toEqual(["g0_per-endpoint__first", "g0_per-endpoint__second"]);
+    expect(built.options.scenarios["g0_per-endpoint__first"]).toMatchObject({
+      executor: "constant-arrival-rate",
+      exec: "execStep",
+      rate: 5,
+      timeUnit: "1s",
+      duration: "10s",
+      preAllocatedVUs: 2,
+      maxVUs: 10,
+      tags: { group: "per-endpoint", step_id: "first" },
+    });
+    expect(built.options.scenarios["g0_per-endpoint__second"]).toMatchObject({ rate: 10 });
+    expect(built.endpointScenarios["g0_per-endpoint__first"]).toEqual({ groupIndex: 0, stepId: "first" });
+    expect(built.groups[0]?.scenarios).toEqual({
+      first: "g0_per-endpoint__first",
+      second: "g0_per-endpoint__second",
+    });
+    expect(built.vuDemand).toBe(20);
+  });
+
+  it("expands blocks before compiling per-endpoint-rate scenarios", () => {
+    const plan = perEndpointPlan(
+      { steps: [{ block: "common" }, { id: "third", method: "GET", path: "/third", rate: 7 }] },
+      [{ id: "common", steps: [{ id: "ping", method: "GET", path: "/health", rate: 2 }] }],
+    );
+    const built = buildOptions(plan);
+    expect(Object.keys(built.options.scenarios).sort()).toEqual([
+      "g0_per-endpoint__ping",
+      "g0_per-endpoint__third",
+    ]);
+    expect(built.options.scenarios["g0_per-endpoint__ping"]).toMatchObject({ rate: 2 });
+    expect(built.options.scenarios["g0_per-endpoint__third"]).toMatchObject({ rate: 7 });
+    expect(planVuDemand(plan)).toBe(20);
+  });
+
+  it("applies campaign RPS overrides to every per-endpoint step", () => {
+    const plan = perEndpointPlan({ matrix: true });
+    const overridden = applyOverrides(plan, { rps: 7 });
+    const group = overridden.groups[0];
+    expect(group?.executor).toBe("per-endpoint-rate");
+    if (group?.executor === "per-endpoint-rate") {
+      expect(group.steps.map((step) => ("rate" in step ? step.rate : undefined))).toEqual([7, 7]);
+    }
+    const built = buildOptions(overridden);
+    expect(built.options.scenarios["g0_per-endpoint__first"]).toMatchObject({ rate: 7 });
+    expect(built.options.scenarios["g0_per-endpoint__second"]).toMatchObject({ rate: 7 });
+    expect(built.vuDemand).toBe(20);
+  });
+
+  it("inlines block steps when overriding per-endpoint rates", () => {
+    const plan = perEndpointPlan(
+      { matrix: true, steps: [{ block: "common" }] },
+      [{ id: "common", steps: [{ id: "ping", method: "GET", path: "/health", rate: 2 }] }],
+    );
+    const overridden = applyOverrides(plan, { rps: 9 });
+    expect(overridden.groups[0]?.steps).toEqual([expect.objectContaining({ id: "ping", rate: 9 })]);
+    expect(overridden.blocks[0]?.steps[0]?.rate).toBe(2);
+  });
+
+  it("resolves plan-level setup and teardown steps", () => {
+    const raw = structuredClone(example);
+    raw.warmup = "0s";
+    raw.slos = [];
+    delete raw.abort;
+    raw.blocks = [{ id: "shared", steps: [{ id: "ping", method: "GET", path: "/health" }] }];
+    raw.setup = [
+      { id: "seed", method: "POST", path: "/seed" },
+      { block: "shared" },
+    ];
+    raw.teardown = [{ id: "cleanup", method: "DELETE", path: "/seed" }];
+    const built = buildOptions(PlanSchema.parse(raw));
+    expect(built.setupSteps.map((step) => step.id)).toEqual(["seed", "ping"]);
+    expect(built.teardownSteps.map((step) => step.id)).toEqual(["cleanup"]);
+  });
+
+  it("keeps every selection mode in the manifest", () => {
+    for (const selection of ["sequential", "weighted", "random", "round-robin", "shuffle", "parallel"] as const) {
+      const plan = makePlan();
+      plan.groups[0].selection = selection;
+      expect(buildOptions(plan).groups[0]?.selection).toBe(selection);
+    }
+  });
+
   it("substitutes variables and resolves JSONPath", () => {
     expect(substitute("hi {{name}} at {{baseUrl}}", { name: "kaiju", baseUrl: "http://x" })).toBe("hi kaiju at http://x");
     expect(substitute("missing {{nope}}", {})).toBe("missing ");
@@ -143,6 +261,48 @@ describe("plan -> k6 options", () => {
     expect(buildUrl("/products", { baseUrl: "http://localhost:4100/" })).toBe("http://localhost:4100/products");
     expect(buildUrl("http://other/health", { baseUrl: "http://localhost" })).toBe("http://other/health");
     expect(buildUrl("/search", { baseUrl: "http://x" }, { q: "a b", page: 2 })).toBe("http://x/search?q=a%20b&page=2");
+  });
+});
+
+describe("step selection", () => {
+  const steps = [
+    { id: "a", method: "GET", path: "/a", weight: 3 },
+    { id: "b", method: "GET", path: "/b", weight: 1 },
+    { id: "c", method: "GET", path: "/c", weight: 2 },
+  ];
+
+  it("picks weighted steps deterministically", () => {
+    expect(pickWeightedIndex(steps, () => 0)).toBe(0);
+    expect(pickWeightedIndex(steps, () => 0.99)).toBe(2);
+    // 0.6 * 6 = 3.6 -> first weight 3, so the second step wins.
+    expect(pickWeightedIndex(steps, () => 0.6)).toBe(1);
+  });
+
+  it("picks a uniform random step", () => {
+    expect(pickRandomIndex(3, () => 0)).toBe(0);
+    expect(pickRandomIndex(3, () => 0.5)).toBe(1);
+    expect(pickRandomIndex(3, () => 0.99)).toBe(2);
+  });
+
+  it("cycles round-robin steps and falls back to the first", () => {
+    expect(pickRoundRobinIndex(3, 0)).toBe(0);
+    expect(pickRoundRobinIndex(3, 1)).toBe(1);
+    expect(pickRoundRobinIndex(3, 3)).toBe(0);
+    expect(pickRoundRobinIndex(3, 4)).toBe(1);
+    expect(pickRoundRobinIndex(3, undefined)).toBe(0);
+  });
+
+  it("shuffles without mutating the source", () => {
+    const shuffled = shuffleSteps(steps, () => 0);
+    expect(shuffled.map((step) => step.id)).toEqual(["b", "c", "a"]);
+    expect(steps.map((step) => step.id)).toEqual(["a", "b", "c"]);
+    expect(shuffleSteps(steps, () => 0.999).map((step) => step.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("routes single-step selections through the right strategy", () => {
+    expect(pickSingleStepIndex(steps, "weighted", 0, () => 0.99)).toBe(2);
+    expect(pickSingleStepIndex(steps, "random", 0, () => 0.5)).toBe(1);
+    expect(pickSingleStepIndex(steps, "round-robin", 4)).toBe(1);
   });
 });
 
@@ -230,6 +390,18 @@ describe("metric aggregation and summaries", () => {
     const summary = summarizeWindows(plan, "run-3", windows, { requestTimeoutMs: 10_000 });
     expect(summary.generatorLimited).toBe(true);
     expect(summary.generatorEvidence.some((line) => /Dropped/.test(line))).toBe(true);
+  });
+
+  it("derives target RPS from per-endpoint-rate step rates", () => {
+    const plan = perEndpointPlan();
+    const aggregator = new MetricsAggregator("run-per-endpoint");
+    const start = "2026-12-04T12:30:00.000Z";
+    addRequest(aggregator, { time: start, duration: 30, step: "first", group: "per-endpoint" });
+    aggregator.addPoint(point("dropped_iterations", 1, { kaiju_group: "per-endpoint", phase: "test" }, start));
+    const windows = aggregator.flushAll(Date.parse(start) + 5_000);
+    const summary = summarizeWindows(plan, "run-per-endpoint", windows, { requestTimeoutMs: 10_000 });
+    expect(summary.generatorLimited).toBe(true);
+    expect(summary.generatorEvidence.some((line) => /configured target 15\.0 req\/s/.test(line))).toBe(true);
   });
 
   it("emits error samples with category and snippet", () => {

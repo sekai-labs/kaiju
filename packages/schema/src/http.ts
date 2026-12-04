@@ -65,6 +65,8 @@ export const StepSchema = z
     bodyType: z.enum(["json", "text", "form", "none"]).optional(),
     /** Relative selection weight in weighted mode and for reporting. */
     weight: z.number().positive().default(1),
+    /** Requests per timeUnit for per-endpoint-rate groups. */
+    rate: z.number().int().min(1).optional(),
     thinkTime: z.string().regex(/^\d+(?:\.\d+)?(ms|s|m|h)$/).optional(),
     extract: z.array(ExtractSchema).default([]),
     expect: ExpectSchema.optional(),

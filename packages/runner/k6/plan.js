@@ -39,6 +39,8 @@ function normalizePlan(raw) {
   plan.warmup = plan.warmup || "0s";
   plan.variables = plan.variables || {};
   plan.blocks = plan.blocks || [];
+  plan.setup = plan.setup || [];
+  plan.teardown = plan.teardown || [];
   plan.datasets = plan.datasets || [];
   plan.slos = plan.slos || [];
   plan.defaults = plan.defaults || {};
@@ -53,7 +55,7 @@ function normalizePlan(raw) {
     copy.steps = copy.steps || [];
     if (copy.executor === "ramping-vus") copy.startVUs = copy.startVUs || 0;
     if (copy.executor === "ramping-arrival-rate") copy.startRate = copy.startRate || 0;
-    if (copy.executor === "constant-arrival-rate" || copy.executor === "ramping-arrival-rate") {
+    if (copy.executor === "constant-arrival-rate" || copy.executor === "ramping-arrival-rate" || copy.executor === "per-endpoint-rate") {
       copy.timeUnit = copy.timeUnit || "1s";
     }
     return copy;
@@ -86,10 +88,91 @@ function resolveSteps(plan, group) {
   return resolved;
 }
 
+/** Expand a plan-level StepRef list (setup/teardown) into concrete steps. */
+function resolveStandaloneSteps(plan, refs) {
+  var blocks = {};
+  (plan.blocks || []).forEach(function (block) {
+    blocks[block.id] = block;
+  });
+  var resolved = [];
+  (refs || []).forEach(function (ref) {
+    if (ref && ref.block) {
+      var block = blocks[ref.block];
+      if (!block) throw new Error('Unknown block "' + ref.block + '"');
+      block.steps.forEach(function (step) {
+        resolved.push(clone(step));
+      });
+      return;
+    }
+    resolved.push(clone(ref));
+  });
+  return resolved;
+}
+
 function groupHasMatrix(plan) {
   return (plan.groups || []).some(function (group) {
     return group.matrix === true;
   });
+}
+
+function randomFn(random) {
+  return typeof random === "function" ? random : Math.random;
+}
+
+/** Weighted pick over steps; returns an index into steps. */
+function pickWeightedIndex(steps, random) {
+  var rand = randomFn(random);
+  var total = 0;
+  steps.forEach(function (step) {
+    total += step.weight || 1;
+  });
+  var pick = rand() * total;
+  var chosen = steps.length - 1;
+  for (var i = 0; i < steps.length; i += 1) {
+    pick -= steps[i].weight || 1;
+    if (pick <= 0) {
+      chosen = i;
+      break;
+    }
+  }
+  return chosen;
+}
+
+/** Uniform random pick; returns an index into steps. */
+function pickRandomIndex(length, random) {
+  if (length <= 0) return 0;
+  var rand = randomFn(random);
+  return Math.min(length - 1, Math.floor(rand() * length));
+}
+
+/**
+ * Round-robin pick using k6's execution.scenario.iterationInTest. The caller
+ * supplies a fallback when that counter is unavailable.
+ */
+function pickRoundRobinIndex(length, iterationInTest) {
+  if (length <= 0) return 0;
+  var n = typeof iterationInTest === "number" && isFinite(iterationInTest) ? Math.floor(iterationInTest) : 0;
+  return ((n % length) + length) % length;
+}
+
+/** Fisher-Yates shuffle; returns a new array. */
+function shuffleSteps(steps, random) {
+  var rand = randomFn(random);
+  var copy = steps.slice();
+  for (var i = copy.length - 1; i > 0; i -= 1) {
+    var j = Math.floor(rand() * (i + 1));
+    var tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+/** Index of the single step selected for an iteration. */
+function pickSingleStepIndex(steps, selection, iterationInTest, random) {
+  if (selection === "weighted") return pickWeightedIndex(steps, random);
+  if (selection === "round-robin") return pickRoundRobinIndex(steps.length, iterationInTest);
+  return pickRandomIndex(steps.length, random);
 }
 
 function scaleStages(stages, targetMax, startValue) {
@@ -124,6 +207,30 @@ function scaleStageDurations(stages, totalMs) {
 }
 
 /**
+ * Replace block references with their concrete steps so a per-group override
+ * cannot mutate a shared block.
+ */
+function inlineGroupSteps(plan, group) {
+  var blocks = {};
+  (plan.blocks || []).forEach(function (block) {
+    blocks[block.id] = block;
+  });
+  var inlined = [];
+  (group.steps || []).forEach(function (ref) {
+    if (ref && ref.block) {
+      var block = blocks[ref.block];
+      if (!block) throw new Error('Group "' + group.id + '" references unknown block "' + ref.block + '"');
+      block.steps.forEach(function (step) {
+        inlined.push(clone(step));
+      });
+      return;
+    }
+    inlined.push(ref);
+  });
+  group.steps = inlined;
+}
+
+/**
  * Apply campaign/matrix overrides. Groups with matrix=true are targeted; if no
  * group is marked, every group is.
  */
@@ -141,7 +248,7 @@ function applyOverrides(plan, overrides) {
       } else if (executor === "ramping-vus") {
         group.startVUs = Math.min(group.startVUs || 0, overrides.vus);
         group.stages = scaleStages(group.stages, overrides.vus, group.startVUs);
-      } else if (executor === "constant-arrival-rate" || executor === "ramping-arrival-rate") {
+      } else if (executor === "constant-arrival-rate" || executor === "ramping-arrival-rate" || executor === "per-endpoint-rate") {
         group.maxVUs = Math.max(overrides.vus, group.preAllocatedVUs || 1);
         group.preAllocatedVUs = Math.min(group.preAllocatedVUs || 1, group.maxVUs);
       }
@@ -151,11 +258,16 @@ function applyOverrides(plan, overrides) {
         group.rate = overrides.rps;
       } else if (executor === "ramping-arrival-rate") {
         group.stages = scaleStages(group.stages, overrides.rps, group.startRate || 0);
+      } else if (executor === "per-endpoint-rate") {
+        inlineGroupSteps(copy, group);
+        group.steps.forEach(function (step) {
+          step.rate = overrides.rps;
+        });
       }
     }
     if (overrides.duration) {
       var overrideMs = durationToMs(overrides.duration);
-      if (executor === "constant-vus" || executor === "constant-arrival-rate") {
+      if (executor === "constant-vus" || executor === "constant-arrival-rate" || executor === "per-endpoint-rate") {
         group.duration = overrides.duration;
       } else if (executor === "ramping-vus" || executor === "ramping-arrival-rate") {
         group.stages = scaleStageDurations(group.stages, overrideMs);
@@ -224,6 +336,33 @@ function scenarioForGroup(group, index, plan, warmupMs) {
     default:
       throw new Error("Unsupported executor: " + group.executor);
   }
+  return config;
+}
+
+function safeTag(value) {
+  return String(value).replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+/** One k6 scenario per endpoint step; all share the execStep exec function. */
+function endpointScenarioForStep(group, step, plan, warmupMs) {
+  var config = {
+    executor: "constant-arrival-rate",
+    exec: "execStep",
+    rate: step.rate,
+    timeUnit: group.timeUnit || "1s",
+    duration: group.duration,
+    preAllocatedVUs: group.preAllocatedVUs,
+    maxVUs: group.maxVUs,
+    tags: Object.assign({}, plan.defaults.tags || {}, group.tags || {}, step.tags || {}, {
+      group: group.id,
+      kaiju_group: group.id,
+      step_id: step.id,
+      step_name: step.name || step.id,
+      phase: "test",
+    }),
+  };
+  if (warmupMs > 0) config.startTime = msToDuration(warmupMs);
+  if (group.gracefulStop) config.gracefulStop = group.gracefulStop;
   return config;
 }
 
@@ -317,6 +456,29 @@ function buildThresholds(plan) {
   return thresholds;
 }
 
+/** Max concurrent VUs a plan can demand after overrides. */
+function planVuDemand(rawPlan) {
+  var plan = normalizePlan(rawPlan);
+  var total = 0;
+  plan.groups.forEach(function (group) {
+    if (group.executor === "per-endpoint-rate") {
+      var steps = resolveSteps(plan, group);
+      total += group.maxVUs * steps.length;
+    } else if (group.executor === "constant-vus" || group.executor === "per-vu-iterations" || group.executor === "shared-iterations") {
+      total += group.vus;
+    } else if (group.executor === "ramping-vus") {
+      var maxTarget = Math.max.apply(
+        null,
+        [group.startVUs || 0].concat((group.stages || []).map(function (stage) { return stage.target; })),
+      );
+      total += maxTarget;
+    } else {
+      total += group.maxVUs;
+    }
+  });
+  return total;
+}
+
 /**
  * Build k6 options plus a manifest describing each scenario's steps. The
  * manifest is consumed by runner.js and by Node-side tooling for display.
@@ -326,18 +488,47 @@ function buildOptions(rawPlan) {
   var warmupMs = durationToMs(plan.warmup);
   var scenarios = {};
   var groups = [];
+  var endpointScenarios = {};
   var requestTimeoutMs = durationToMs(plan.requestTimeout || "60s");
 
   plan.groups.forEach(function (group, index) {
     var steps = resolveSteps(plan, group);
-    var scenarioName = "g" + index + "_" + String(group.id).replace(/[^A-Za-z0-9_-]/g, "_");
-    scenarios[scenarioName] = scenarioForGroup(group, index, plan, warmupMs);
+    var baseName = "g" + index + "_" + String(group.id).replace(/[^A-Za-z0-9_-]/g, "_");
+    if (group.executor === "per-endpoint-rate") {
+      var scenarioNames = {};
+      steps.forEach(function (step) {
+        var scenarioName = baseName + "__" + safeTag(step.id);
+        var suffix = 2;
+        while (Object.prototype.hasOwnProperty.call(scenarios, scenarioName)) {
+          scenarioName = baseName + "__" + safeTag(step.id) + "_" + suffix;
+          suffix += 1;
+        }
+        scenarios[scenarioName] = endpointScenarioForStep(group, step, plan, warmupMs);
+        endpointScenarios[scenarioName] = { groupIndex: index, stepId: step.id };
+        scenarioNames[step.id] = scenarioName;
+      });
+      groups.push({
+        index: index,
+        id: group.id,
+        name: group.name,
+        executor: group.executor,
+        scenario: baseName,
+        scenarios: scenarioNames,
+        selection: group.selection,
+        thinkTime: group.thinkTime || plan.defaults.thinkTime || "0s",
+        dataset: group.dataset || null,
+        matrix: group.matrix === true,
+        steps: steps,
+      });
+      return;
+    }
+    scenarios[baseName] = scenarioForGroup(group, index, plan, warmupMs);
     groups.push({
       index: index,
       id: group.id,
       name: group.name,
       executor: group.executor,
-      scenario: scenarioName,
+      scenario: baseName,
       selection: group.selection,
       thinkTime: group.thinkTime || plan.defaults.thinkTime || "0s",
       dataset: group.dataset || null,
@@ -371,6 +562,9 @@ function buildOptions(rawPlan) {
     });
   }
 
+  var setupSteps = resolveStandaloneSteps(plan, plan.setup);
+  var teardownSteps = resolveStandaloneSteps(plan, plan.teardown);
+
   var options = {
     scenarios: scenarios,
     thresholds: buildThresholds(plan),
@@ -385,6 +579,10 @@ function buildOptions(rawPlan) {
     options: options,
     plan: plan,
     groups: groups,
+    endpointScenarios: endpointScenarios,
+    setupSteps: setupSteps,
+    teardownSteps: teardownSteps,
+    vuDemand: planVuDemand(plan),
     warmupMs: warmupMs,
     requestTimeoutMs: requestTimeoutMs,
     runTimeoutMs: durationToMs(plan.timeout || "10m"),
@@ -449,8 +647,15 @@ module.exports = {
   msToDuration: msToDuration,
   normalizePlan: normalizePlan,
   resolveSteps: resolveSteps,
+  resolveStandaloneSteps: resolveStandaloneSteps,
   applyOverrides: applyOverrides,
   buildOptions: buildOptions,
+  planVuDemand: planVuDemand,
+  pickWeightedIndex: pickWeightedIndex,
+  pickRandomIndex: pickRandomIndex,
+  pickRoundRobinIndex: pickRoundRobinIndex,
+  pickSingleStepIndex: pickSingleStepIndex,
+  shuffleSteps: shuffleSteps,
   buildThresholds: buildThresholds,
   buildUrl: buildUrl,
   substitute: substitute,
