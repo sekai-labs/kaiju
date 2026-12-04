@@ -304,13 +304,19 @@ export function VisualPlanEditor({
                   />
                 </Field>
                 <Field label="Dataset">
-                  <Input
+                  <Select
                     value={group.dataset ?? ""}
                     onChange={(event) => patchGroup(groupIndex, { dataset: event.target.value || undefined })}
-                    placeholder="orders"
-                    className="mono"
                     aria-label={`Group ${group.name} dataset`}
-                  />
+                  >
+                    <option value="">dataset (optional)</option>
+                    {dataSheets.map((sheet) => (
+                      <option key={sheet.id} value={sheet.name}>{sheet.name}</option>
+                    ))}
+                    {group.dataset && !dataSheets.some((sheet) => sheet.name === group.dataset) && (
+                      <option value={group.dataset}>{group.dataset}</option>
+                    )}
+                  </Select>
                 </Field>
               </div>
 
@@ -781,10 +787,10 @@ function BodyEditor({
     setError(null);
   }
 
-  function insertAtCursor(text: string) {
+  function insertAtCursor(text: string, at?: number) {
     const node = textareaRef.current;
-    const start = node?.selectionStart ?? draft.length;
-    const end = node?.selectionEnd ?? start;
+    const start = at ?? node?.selectionStart ?? draft.length;
+    const end = at ?? node?.selectionEnd ?? start;
     setDraft(draft.slice(0, start) + text + draft.slice(end));
     setError(null);
     requestAnimationFrame(() => {
@@ -794,6 +800,29 @@ function BodyEditor({
       target.focus();
       target.setSelectionRange(cursor, cursor);
     });
+  }
+
+  function dropOffset(event: React.DragEvent<HTMLTextAreaElement>): number | undefined {
+    const node = event.currentTarget;
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    };
+    const range = doc.caretRangeFromPoint?.(event.clientX, event.clientY);
+    if (range && node.contains(range.startContainer)) {
+      const prefix = document.createRange();
+      prefix.selectNodeContents(node);
+      prefix.setEnd(range.startContainer, range.startOffset);
+      return prefix.toString().length;
+    }
+    const position = doc.caretPositionFromPoint?.(event.clientX, event.clientY);
+    if (position && node.contains(position.offsetNode)) {
+      const prefix = document.createRange();
+      prefix.selectNodeContents(node);
+      prefix.setEnd(position.offsetNode, position.offset);
+      return prefix.toString().length;
+    }
+    return undefined;
   }
 
   return (
@@ -835,7 +864,7 @@ function BodyEditor({
         onDrop={(event) => {
           event.preventDefault();
           const text = event.dataTransfer.getData("text/plain");
-          if (text) insertAtCursor(text);
+          if (text) insertAtCursor(text, dropOffset(event));
         }}
         onDragOver={(event) => event.preventDefault()}
         rows={step.bodyType === "json" ? 4 : 3}

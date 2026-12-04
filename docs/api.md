@@ -28,6 +28,24 @@ Status codes: 400 validation, 401 auth, 403 guardrail/role, 404 missing, 409 con
 | GET | `/api/tokens` | list (never returns token values) |
 | POST | `/api/tokens` | `{name, scopes?}` → `{token,...}` once |
 | DELETE | `/api/tokens/:id` | revoke |
+| GET | `/api/auth/providers` | public: enabled SSO providers `{id,name,type}` |
+| GET | `/api/auth/providers` | admin (bearer): full provider config, secrets never returned |
+| POST/PATCH/DELETE | `/api/auth/providers[/:id]` | admin SSO provider CRUD (`google`, `github`, `oidc`) |
+| GET | `/api/auth/oauth/:id/start` | redirect to provider with state + PKCE |
+| GET | `/api/auth/oauth/:id/callback` | exchange code, link/create user, redirect to `/login#token=…` |
+
+## Data sheets
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/data-sheets` | list summaries `{items}` |
+| POST | `/api/data-sheets` | `{name,description?,columns,rows}`; ≤200 columns, ≤10k rows, 5MB |
+| GET/PATCH/DELETE | `/api/data-sheets/:id` | full sheet / update / delete |
+| POST | `/api/data-sheets/import` | `{csv}` → parsed `{columns,rows,rowCount}` (RFC4180) |
+
+Every project sheet is appended to a run's immutable environment snapshot as `<name>.csv`,
+unless the environment already has a dataset with that name. A step with `dataset: "orders"`
+gets a random row per iteration and can use `{{column}}`.
 
 ## Plans (immutable versions)
 
@@ -73,7 +91,7 @@ EnvironmentDto:
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/api/runs` | `{planVersionId, environmentId?, overrides?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. Applies guardrails, stores encrypted env snapshot, queues the run for an agent (or `pending` above the approval threshold). |
+| POST | `/api/runs` | `{planVersionId, environmentId?, overrides?, distribution?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. `distribution` defaults to the plan's distribution; `{mode:'single'\|'all'\|'agents', agentIds?, labels?, shards?}`. Applies guardrails, stores encrypted env snapshot, queues the run (or `pending` above the approval threshold). |
 | GET | `/api/runs` | `?planId&campaignId&status&limit&offset` → `{items,total}`; status includes `pending` |
 | GET | `/api/runs/:id` | `{run, summary, comparison, annotations}` |
 | GET | `/api/runs/:id/summary` | `RunSummary` (shape below) |

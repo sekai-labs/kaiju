@@ -20,17 +20,29 @@ password: kaiju-admin
 
 Change the password and deployment secrets before exposing the instance beyond localhost.
 
+### Single sign-on
+
+Local email/password stays available. Admins can add **Google**, **GitHub** or a custom
+**OIDC** provider (Pocket ID, Keycloak, Authentik) in **Settings → SSO providers**. The login
+page lists every enabled provider. OAuth uses state + PKCE; provider secrets are encrypted at
+rest and never returned by the API. Set `KAIJU_PUBLIC_URL` to the externally reachable web/API
+origin so the redirect URI matches the provider console.
+
+For a custom OIDC provider, enter its issuer URL; discovery is read from
+`<issuer>/.well-known/openid-configuration`. GitHub uses OAuth2 (not OIDC) and requires the
+`user:email` scope.
+
 ## 2. Mental model
 
 | Thing | Meaning |
 |---|---|
 | **Plan** | Validated JSON describing scenarios, steps, load and SLOs. Never generated k6 code. |
 | **Plan version** | Every save is immutable. Runs reference the exact version they executed. |
-| **Group** | A k6 scenario, e.g. `constant-arrival-rate` at 100 RPS. Steps run sequentially or weighted inside it. |
+| **Group** | A k6 scenario, e.g. `constant-arrival-rate` at 100 RPS. Steps run sequentially, weighted, random, round-robin, shuffled or in parallel. |
 | **Step** | One HTTP request: method, path, query, body, extraction, expected statuses, auth. |
 | **Environment** | Base URL, variables, secrets, auth profile and datasets used by a run. Optional if the plan has `baseUrl`. |
 | **Data sheet** | Project-level table of testcase rows. Columns are exposed as `{{column}}` variables when a step or group names the sheet as its `dataset`. |
-| **Run** | One execution of one plan version, claimed by one agent. |
+| **Run** | One execution of one plan version, claimed by one agent or sharded across several agents. |
 | **Suite** | Ordered or parallel list of plan versions. Sequential suites advance as each run finishes. |
 | **Campaign** | Grid of VU × RPS cells, optional repeats/probes, producing many runs and a comparison. |
 | **Agent** | Worker that claims queued runs and supervises k6. |
@@ -84,6 +96,27 @@ A minimal plan:
 Useful step fields: `query`, `body`, `bodyType`, `headers`, `extract`, `expect`,
 `thinkTime`, `weight`, `auth` and `dataset`. See **Schema** in the plan editor for the full
 contract.
+
+### Step selection modes
+
+Each group chooses how its steps run per iteration:
+
+| Mode | Per iteration |
+|---|---|
+| `sequential` | Every step in order; extracts chain. |
+| `weighted` | One step chosen by `weight`. |
+| `random` | One step chosen uniformly. |
+| `round-robin` | One step, cycling in order. |
+| `shuffle` | Every step in random order. |
+| `parallel` | All steps sent concurrently with `http.batch`; extracts do not chain. |
+
+For **per-endpoint rates** choose executor **Per-endpoint rate**. Set `rate` on every step;
+each step becomes its own k6 scenario at that rate for the group's `timeUnit`. Example: 39
+steps at `rate: 100`, `timeUnit: "1s"` = 3,900 requests/s total, 100 RPS per endpoint.
+`maxVUs` applies per step, so capacity is `maxVUs × step count`.
+
+**Setup** and **teardown** run once per test (before/after scenarios). They are tagged
+`phase=warmup`, excluded from summaries, and setup extractions are passed to teardown.
 
 ### Data sheets and request bodies
 
@@ -286,6 +319,26 @@ needs a **unique name and token**; the token identifies the agent row.
 The **Agents** page streams the fleet every 2 s: current run, last finished run, completed and
 failed counts, heartbeat, labels and max VUs. A queued run is not claimed when its VU demand
 exceeds the agent's `maxVus`, or when no agent is online.
+
+### Spread a plan across agents
+
+Plan editor → **Agent distribution**:
+
+| Mode | Behaviour |
+|---|---|
+| **Single agent** | One agent claims the whole run (default). |
+| **All matching agents** | One run is split into k6 execution segments across online agents. |
+| **Selected agents** | Split across the agents you tick. |
+
+Optional **Shards** caps the number of segments (1–16). Without it the API uses the number of
+matching online agents. Each shard reports its own agent, status and `executionSegment` on the
+run detail page; metrics and summaries merge into one run. Agent capacity is checked per shard
+(`plan VU demand / shard count`), not for the whole run.
+
+Use this when one agent's `maxVus` cannot carry the target, or when each API group should be
+driven from multiple machines. For **100 RPS per endpoint**, create one `per-endpoint-rate`
+group per API (or use sequential selection with every step) — distribution splits load, it
+does not multiply a weighted group's per-endpoint rate.
 
 ## 10. MCP (Claude / other clients)
 
