@@ -10,8 +10,10 @@ import { drainSchedules } from "../src/routes/schedules.js";
 
 const projectId = randomUUID();
 const userId = randomUUID();
+const memberId = randomUUID();
 const slug = `test-${projectId.slice(0, 8)}`;
 let token = "";
+let memberToken = "";
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 function scope(overrides: Partial<ScopeStats> = {}): ScopeStats {
@@ -55,6 +57,11 @@ beforeAll(async () => {
     [userId, projectId, `${slug}@kaiju.test`, hashPassword("secret123"), "Test Admin"],
   );
   token = signJwt({ sub: userId, projectId, role: "admin", email: `${slug}@kaiju.test` });
+  await one(
+    "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'member')",
+    [memberId, projectId, `${slug}-member@kaiju.test`, hashPassword("secret123"), "Test Member"],
+  );
+  memberToken = signJwt({ sub: memberId, projectId, role: "member", email: `${slug}-member@kaiju.test` });
   app = await buildApp({ logger: false });
   await app.ready();
 });
@@ -164,6 +171,107 @@ describe("API integration", () => {
     const timeline = await app.inject({ method: "GET", url: `/api/runs/${runId}/timeline`, headers: auth() });
     expect(timeline.statusCode).toBe(200);
     expect(timeline.json().items.length).toBe(1);
+  });
+
+  it("holds large non-admin runs for approval and releases or rejects them", async () => {
+    const plan = structuredClone(EXAMPLE_PLAN);
+    plan.name = "Approval smoke";
+    plan.groups[0] = { ...plan.groups[0], vus: 200 };
+    for (const group of plan.groups.slice(1)) {
+      if ("maxVUs" in group) group.maxVUs = Math.min(Number(group.maxVUs ?? 10), 10);
+      if ("vus" in group) group.vus = 1;
+    }
+    const createdPlan = await app.inject({
+      method: "POST",
+      url: "/api/plans",
+      headers: auth(),
+      payload: { name: "Approval smoke", plan },
+    });
+    const pending = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: { planVersionId: createdPlan.json().currentVersionId },
+    });
+    expect(pending.statusCode).toBe(201);
+    expect(pending.json().status).toBe("pending");
+    expect(pending.json().approvalRequired).toBe(true);
+
+    const list = await app.inject({ method: "GET", url: "/api/approvals", headers: auth() });
+    expect(list.json().items.map((item: { id: string }) => item.id)).toContain(pending.json().id);
+
+    const approved = await app.inject({
+      method: "POST",
+      url: `/api/runs/${pending.json().id}/approve`,
+      headers: auth(),
+    });
+    expect(approved.json().status).toBe("queued");
+    expect(approved.json().approvalRequired).toBe(false);
+
+    const second = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: { planVersionId: createdPlan.json().currentVersionId },
+    });
+    const rejected = await app.inject({
+      method: "POST",
+      url: `/api/runs/${second.json().id}/reject`,
+      headers: auth(),
+    });
+    expect(rejected.json().status).toBe("cancelled");
+  });
+
+  it("expands campaigns and starts suites", async () => {
+    const campaign = await app.inject({
+      method: "POST",
+      url: "/api/campaigns",
+      headers: auth(),
+      payload: {
+        name: "Integration campaign",
+        planVersionId: versionId,
+        vuLevels: [5, 10],
+        rpsLevels: [20],
+        repeats: 1,
+        randomize: false,
+      },
+    });
+    expect(campaign.statusCode).toBe(201);
+    expect(campaign.json().runs).toHaveLength(2);
+    expect(campaign.json().runs.every((run: { status: string }) => ["queued", "pending"].includes(run.status))).toBe(true);
+
+    const detail = await app.inject({ method: "GET", url: `/api/campaigns/${campaign.json().id}`, headers: auth() });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().runs).toHaveLength(2);
+
+    const suite = await app.inject({
+      method: "POST",
+      url: "/api/suites",
+      headers: auth(),
+      payload: {
+        name: "Integration suite",
+        mode: "parallel",
+        items: [{ planVersionId: versionId, label: "smoke" }],
+        continueOnFailure: true,
+      },
+    });
+    expect(suite.statusCode).toBe(201);
+    const suiteRun = await app.inject({
+      method: "POST",
+      url: `/api/suites/${suite.json().id}/run`,
+      headers: auth(),
+    });
+    expect(suiteRun.statusCode).toBe(201);
+    expect(suiteRun.json().items).toHaveLength(1);
+    expect(suiteRun.json().items[0].runId).toBeTruthy();
+
+    const fetched = await app.inject({
+      method: "GET",
+      url: `/api/suite-runs/${suiteRun.json().id}`,
+      headers: auth(),
+    });
+    expect(fetched.statusCode).toBe(200);
+    expect(fetched.json().items[0].label).toBe("smoke");
   });
 
   it("exports a completed run to xlsx", async () => {

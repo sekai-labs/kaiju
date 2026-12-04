@@ -445,6 +445,57 @@ export function createKaijuMcpServer(config: KaijuMcpConfig): McpServer {
     async () => guarded(() => client.get("/api/environments")),
   );
 
+  server.registerTool(
+    "list_schedules",
+    {
+      title: "List schedules",
+      description: "List cron schedules and CI webhooks in the current project.",
+      inputSchema: {},
+    },
+    async () => guarded(() => client.get("/api/schedules")),
+  );
+
+  server.registerTool(
+    "create_schedule",
+    {
+      title: "Create schedule",
+      description:
+        "Create a cron schedule (UTC, 5 fields) for a plan or suite. Set webhookSecret to enable a CI webhook; " +
+        "the secret is write-only. Runs created by schedules are attributed to the admin role.",
+      inputSchema: {
+        name: z.string().min(1).max(200),
+        targetType: z.enum(["plan", "suite"]),
+        targetId: z.string().uuid(),
+        cron: z.string().min(1).max(100),
+        enabled: z.boolean().optional(),
+        environmentId: z.string().uuid().nullable().optional(),
+        overrides: z.record(z.unknown()).optional(),
+        webhookSecret: z.string().min(8).max(200).optional(),
+      },
+    },
+    async (input) => guarded(() => client.post("/api/schedules", input)),
+  );
+
+  server.registerTool(
+    "trigger_schedule",
+    {
+      title: "Trigger schedule now",
+      description: "Create a run for a schedule immediately without waiting for the next cron occurrence.",
+      inputSchema: { scheduleId: z.string().uuid() },
+    },
+    async ({ scheduleId }) => guarded(() => client.post(`/api/schedules/${scheduleId}/trigger`, {})),
+  );
+
+  server.registerTool(
+    "delete_schedule",
+    {
+      title: "Delete schedule",
+      description: "Delete a schedule. Requires an admin token.",
+      inputSchema: { scheduleId: z.string().uuid() },
+    },
+    async ({ scheduleId }) => guarded(() => client.delete(`/api/schedules/${scheduleId}`)),
+  );
+
   for (const resource of [
     { name: "plan-schema", uri: "kaiju://schemas/plan", title: "Plan JSON Schema", schema: PLAN_JSON_SCHEMA },
     { name: "environment-schema", uri: "kaiju://schemas/environment", title: "Environment JSON Schema", schema: ENVIRONMENT_JSON_SCHEMA },
