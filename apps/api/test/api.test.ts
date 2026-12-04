@@ -319,13 +319,26 @@ describe("API integration", () => {
     expect(list.statusCode).toBe(200);
     const agent = list.json().items.find((item: { name: string }) => item.name === "vitest-agent");
     expect(agent).toMatchObject({
-      status: "online",
+      status: "offline",
+      lastHeartbeatAt: null,
       maxVus: 50,
       completedCount: 0,
       failedCount: 0,
       currentRun: null,
       lastRun: null,
     });
+
+    const heartbeat = await app.inject({
+      method: "POST",
+      url: "/api/agents/heartbeat",
+      headers: { authorization: `Bearer ${registered.json().token}` },
+      payload: { status: "online", version: "vitest" },
+    });
+    expect(heartbeat.statusCode).toBe(200);
+    const after = await app.inject({ method: "GET", url: "/api/agents", headers: auth() });
+    const live = after.json().items.find((item: { name: string }) => item.name === "vitest-agent");
+    expect(live.status).toBe("online");
+    expect(live.lastHeartbeatAt).toBeTruthy();
   });
 
   it("validates schedules and exposes CI webhooks", async () => {

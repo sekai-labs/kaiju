@@ -44,7 +44,11 @@ interface AgentRow {
   failed_count: number;
 }
 
+const HEARTBEAT_STALE_MS = 45_000;
+
 function agentToDto(row: AgentRow) {
+  const heartbeatAge = row.last_heartbeat_at ? Date.now() - row.last_heartbeat_at.getTime() : Number.POSITIVE_INFINITY;
+  const alive = heartbeatAge <= HEARTBEAT_STALE_MS;
   return {
     id: row.id,
     name: row.name,
@@ -52,7 +56,7 @@ function agentToDto(row: AgentRow) {
     labels: row.labels,
     maxVus: row.max_vus,
     version: row.version,
-    status: row.current_run ? "busy" : row.status,
+    status: alive ? (row.current_run ? "busy" : row.status) : "offline",
     lastHeartbeatAt: row.last_heartbeat_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
     currentRun: row.current_run,
@@ -148,11 +152,11 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
       created_at: Date;
     }>(
       `insert into agents (project_id, name, region, labels, max_vus, version, token_hash, status, last_heartbeat_at)
-       values ($1,$2,$3,$4,$5,$6,$7,'online',now())
+       values ($1,$2,$3,$4,$5,$6,$7,'offline',null)
        on conflict (project_id, name) do update set
          region = excluded.region, labels = excluded.labels, max_vus = excluded.max_vus,
-         version = excluded.version, token_hash = excluded.token_hash, status = 'online',
-         last_heartbeat_at = now()
+         version = excluded.version, token_hash = excluded.token_hash, status = 'offline',
+         last_heartbeat_at = null
        returning id, name, region, labels, max_vus, version, status, last_heartbeat_at, created_at`,
       [
         request.auth!.projectId,

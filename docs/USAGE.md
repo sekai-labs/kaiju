@@ -183,7 +183,9 @@ The running Docker agent is **`kaiju-agent-1`**, online with a 500 VU cap. Its t
 in `.env` as `KAIJU_AGENT_TOKEN`.
 
 Add an agent from the UI: **Agents → Add agent**, enter name/region/max VUs/labels, then copy
-the token shown once and start the worker with it.
+the token shown once and start the worker with it. A newly registered agent stays **offline**
+until its worker sends the first heartbeat; status becomes online within one heartbeat interval
+(15 s). The UI also marks an agent offline after 45 s without a heartbeat.
 
 Add another agent from the API:
 
