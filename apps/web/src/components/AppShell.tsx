@@ -6,6 +6,11 @@ import { classNames } from "../lib/format";
 const NAV: Array<{ to: string; label: string; icon: IconName; end?: boolean }> = [
   { to: "/runs", label: "Runs", icon: "runs" },
   { to: "/plans", label: "Plans", icon: "plans" },
+  { to: "/campaigns", label: "Campaigns", icon: "grid" },
+  { to: "/suites", label: "Suites", icon: "layers" },
+  { to: "/import", label: "Import", icon: "upload" },
+  { to: "/exports", label: "Exports", icon: "download" },
+  { to: "/schedules", label: "Schedules", icon: "clock" },
   { to: "/environments", label: "Environments", icon: "environments" },
   { to: "/agents", label: "Agents", icon: "agents" },
   { to: "/settings", label: "Settings", icon: "settings" },

@@ -24,7 +24,11 @@ export type IconName =
   | "clock"
   | "shield"
   | "stop"
-  | "flask";
+  | "flask"
+  | "upload"
+  | "grid"
+  | "layers"
+  | "download";
 
 const paths: Record<IconName, JSX.Element> = {
   runs: <path d="M2 12h3l2.5-7 3.5 14 3-10 2 3H22" />,
@@ -94,6 +98,22 @@ const paths: Record<IconName, JSX.Element> = {
   ),
   stop: <rect x="6" y="6" width="12" height="12" rx="1" />,
   flask: <path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3M7 15h10" />,
+  upload: <path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" />,
+  grid: (
+    <>
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <rect x="14" y="14" width="7" height="7" rx="1" />
+    </>
+  ),
+  layers: (
+    <>
+      <path d="m12 3 9 5-9 5-9-5 9-5z" />
+      <path d="m3 13 9 5 9-5M3 17l9 5 9-5" />
+    </>
+  ),
+  download: <path d="M12 4v12m0 0 4-4m-4 4-4-4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" />,
 };
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {

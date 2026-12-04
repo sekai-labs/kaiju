@@ -2,13 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { Annotation, RunDetail, SloResult, StepRow, TimelinePoint, Verdict } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
 import { useResource } from "../hooks/useResource";
 import { EChart } from "../components/EChart";
 import { EndpointTable } from "../components/EndpointTable";
 import { ComparisonPanel } from "../components/ComparisonPanel";
 import { TopOffenders } from "../components/TopOffenders";
 import { AnnotationsPanel } from "../components/AnnotationsPanel";
-import { GeneratorBadge, StatusBadge, VerdictBadge } from "../components/StatusBadges";
+import { ExportDialog } from "../components/ExportDialog";
+import { ApprovalBadge, GeneratorBadge, StatusBadge, VerdictBadge } from "../components/StatusBadges";
 import { Button, EmptyState, FormError, LoadingBlock, Modal, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { buildTimelineOption } from "../lib/charts";
@@ -37,6 +39,7 @@ interface RunBundle {
 
 export function RunDetailPage() {
   const { runId = "" } = useParams();
+  const { user } = useAuth();
   const bundle = useResource<RunBundle>(async (signal) => {
     const [detail, timeline, steps] = await Promise.all([
       api.getRun(runId, signal),
@@ -53,6 +56,10 @@ export function RunDetailPage() {
   const [stopOpen, setStopOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState<unknown>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [approving, setApproving] = useState(false);
+  const [approvalError, setApprovalError] = useState<unknown>(null);
+  const [rejectOpen, setRejectOpen] = useState(false);
 
   const data = bundle.data;
   const timeline = data?.timeline ?? [];
@@ -103,6 +110,33 @@ export function RunDetailPage() {
     }
   }
 
+  async function approveRun() {
+    setApproving(true);
+    setApprovalError(null);
+    try {
+      await api.approveRun(runId);
+      bundle.reload();
+    } catch (cause) {
+      setApprovalError(cause);
+    } finally {
+      setApproving(false);
+    }
+  }
+
+  async function rejectRun() {
+    setApproving(true);
+    setApprovalError(null);
+    try {
+      await api.rejectRun(runId);
+      setRejectOpen(false);
+      bundle.reload();
+    } catch (cause) {
+      setApprovalError(cause);
+    } finally {
+      setApproving(false);
+    }
+  }
+
   if (bundle.error !== null && !data) {
     return (
       <div className="page">
@@ -148,6 +182,7 @@ export function RunDetailPage() {
           <>
             <StatusBadge status={run.status} />
             <VerdictBadge verdict={summary?.verdict.status ?? run.verdict} />
+            <ApprovalBadge required={run.approvalRequired} />
             <GeneratorBadge limited={run.generatorLimited || Boolean(summary?.generatorLimited)} />
             {run.planId && (
               <Link to={`/plans/${run.planId}`} className="meta-link">
@@ -172,6 +207,24 @@ export function RunDetailPage() {
             >
               Refresh
             </Button>
+            <Button
+              variant="default"
+              icon={<Icon name="download" size={14} />}
+              onClick={() => setExportOpen(true)}
+              disabled={!["completed", "failed", "cancelled"].includes(run.status)}
+            >
+              Export
+            </Button>
+            {run.approvalRequired && user?.role === "admin" && (
+              <>
+                <Button variant="primary" loading={approving} icon={<Icon name="check" size={14} />} onClick={approveRun}>
+                  Approve
+                </Button>
+                <Button variant="danger" disabled={approving} icon={<Icon name="x" size={14} />} onClick={() => setRejectOpen(true)}>
+                  Reject
+                </Button>
+              </>
+            )}
             {active && (
               <Button variant="danger" icon={<Icon name="stop" size={14} />} onClick={() => setStopOpen(true)}>
                 Stop run
@@ -180,6 +233,31 @@ export function RunDetailPage() {
           </>
         }
       />
+
+      {run.approvalRequired && (
+        <div className="notice notice-warn" role="status">
+          <Icon name="alert" size={16} />
+          <div className="notice-body">
+            <strong>This run is awaiting approval</strong>
+            <p>
+              Its VU/RPS profile exceeds the project approval threshold. {user?.role === "admin"
+                ? "Approve to queue it for an agent, or reject to cancel it."
+                : "An admin must approve it before an agent can claim it."}
+            </p>
+            {run.approvalRequired && user?.role === "admin" && (
+              <div className="form-actions">
+                <Button size="sm" variant="primary" loading={approving} onClick={approveRun} icon={<Icon name="check" size={13} />}>
+                  Approve run
+                </Button>
+                <Button size="sm" variant="danger" disabled={approving} onClick={() => setRejectOpen(true)} icon={<Icon name="x" size={13} />}>
+                  Reject run
+                </Button>
+              </div>
+            )}
+            {approvalError !== null && <FormError>{errorMessage(approvalError)}</FormError>}
+          </div>
+        </div>
+      )}
 
       {(run.error || run.abortReason) && (
         <div className="notice notice-bad" role="alert">
@@ -380,6 +458,30 @@ export function RunDetailPage() {
         defaultTs={run.startedAt}
         onAdded={(annotation) => setAnnotations((current) => [...current, annotation])}
       />
+
+      <ExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        scope={{ type: "run", runIds: [run.id] }}
+        title="Export run"
+      />
+
+      <Modal
+        open={rejectOpen}
+        onClose={() => setRejectOpen(false)}
+        title="Reject this run?"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRejectOpen(false)}>Cancel</Button>
+            <Button variant="danger" loading={approving} onClick={rejectRun} icon={<Icon name="x" size={14} />}>
+              Reject run
+            </Button>
+          </>
+        }
+      >
+        <p>Rejecting cancels the pending run before it is dispatched. It cannot be approved afterwards.</p>
+        {approvalError !== null && <FormError>{errorMessage(approvalError)}</FormError>}
+      </Modal>
 
       <Modal
         open={stopOpen}

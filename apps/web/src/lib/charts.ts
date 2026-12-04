@@ -235,3 +235,114 @@ export function buildHistogramOption(histogram: number[]): EChartsCoreOption {
     ],
   };
 }
+
+export function buildCampaignCapacityOption(campaign: {
+  capacity: { points: Array<{ vus: number | null; rps: number | null; achievedRps: number; p95: number | null; errorRate: number; verdict: string }>; maxSustainableRps: number | null; kneeRps: number | null };
+  name: string;
+}): EChartsCoreOption {
+  const points = campaign.capacity.points
+    .filter((point) => point.p95 !== null)
+    .map((point) => ({
+      value: [point.achievedRps, point.p95 as number],
+      name: `${point.vus === null ? "VU —" : `VU ${point.vus}`} · ${point.rps === null ? "RPS —" : `RPS ${point.rps}`}`,
+      verdict: point.verdict,
+      errorRate: point.errorRate,
+      itemStyle: {
+        color: point.verdict === "pass" ? chartColors.p95 : point.verdict === "fail" ? chartColors.error : "#fbbf24",
+      },
+    }))
+    .sort((a, b) => a.value[0] - b.value[0]);
+
+  const marks: Array<{ xAxis: number; label: { formatter: string } }> = [];
+  if (campaign.capacity.maxSustainableRps !== null) {
+    marks.push({
+      xAxis: campaign.capacity.maxSustainableRps,
+      label: { formatter: `max sustainable ${campaign.capacity.maxSustainableRps.toFixed(1)}/s` },
+    });
+  }
+  if (campaign.capacity.kneeRps !== null && campaign.capacity.kneeRps !== campaign.capacity.maxSustainableRps) {
+    marks.push({
+      xAxis: campaign.capacity.kneeRps,
+      label: { formatter: `knee ${campaign.capacity.kneeRps.toFixed(1)}/s` },
+    });
+  }
+
+  const verdicts = ["pass", "fail", "inconclusive"] as const;
+  const verdictColors = { pass: chartColors.p95, fail: chartColors.error, inconclusive: "#fbbf24" };
+
+  return {
+    animation: false,
+    backgroundColor: "transparent",
+    textStyle: { fontFamily: FONT },
+    legend: {
+      top: 0,
+      left: 0,
+      itemWidth: 10,
+      itemHeight: 6,
+      textStyle: { ...baseText, fontSize: 10 },
+      data: ["pass", "fail", "inconclusive"],
+    },
+    grid: { left: 56, right: 24, top: 36, bottom: 42 },
+    tooltip: {
+      trigger: "item",
+      backgroundColor: "#0d131d",
+      borderColor: "#2b3a50",
+      textStyle: { color: "#e6edf7", fontFamily: MONO, fontSize: 11 },
+      formatter: (params: unknown) => {
+        const item = params as { data?: { name?: string; value?: number[]; verdict?: string; errorRate?: number } };
+        const data = item.data;
+        if (!data?.value) return "";
+        return [
+          `<div style="color:#8393a8">${data.name ?? ""}</div>`,
+          `<div>achieved <b>${data.value[0].toFixed(2)}/s</b></div>`,
+          `<div>p95 <b>${formatMs(data.value[1])}</b></div>`,
+          `<div>error <b>${formatPercent(data.errorRate ?? 0)}</b> · ${data.verdict ?? "—"}</div>`,
+        ].join("");
+      },
+    },
+    xAxis: {
+      type: "value",
+      name: "achieved req/s",
+      nameTextStyle: { ...baseText, fontSize: 10 },
+      axisLabel: { ...baseText, fontFamily: MONO },
+      axisLine: { lineStyle: { color: chartColors.grid } },
+      splitLine: { lineStyle: { color: chartColors.grid, type: "dashed" } },
+    },
+    yAxis: {
+      type: "value",
+      name: "p95 ms",
+      nameTextStyle: { ...baseText, fontSize: 10 },
+      axisLabel: { ...baseText, fontFamily: MONO },
+      axisLine: { show: false },
+      splitLine: { lineStyle: { color: chartColors.grid, type: "dashed" } },
+    },
+    series: [
+      {
+        name: "capacity",
+        type: "line",
+        data: points.map((point) => point.value),
+        showSymbol: false,
+        lineStyle: { color: "#42536b", width: 1, type: "dashed" },
+        emphasis: { disabled: true },
+        tooltip: { show: false },
+      },
+      ...verdicts.map((verdict) => ({
+        name: verdict,
+        type: "scatter",
+        data: points.filter((point) => point.verdict === verdict),
+        symbolSize: 9,
+        emphasis: { scale: 1.5 },
+        itemStyle: { color: verdictColors[verdict] },
+        markLine: verdict === "pass" && marks.length > 0
+          ? {
+              silent: true,
+              symbol: "none",
+              lineStyle: { color: "#8b9bb3", type: "dashed", width: 1 },
+              label: { color: "#a9b7ca", fontSize: 9, fontFamily: MONO },
+              data: marks,
+            }
+          : undefined,
+      })),
+    ],
+  };
+}

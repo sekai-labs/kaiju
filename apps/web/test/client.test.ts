@@ -144,3 +144,53 @@ describe("api client", () => {
     await expect(api.getComparison("run-1")).resolves.toBeNull();
   });
 });
+
+describe("binary downloads", () => {
+  beforeEach(() => {
+    vi.stubGlobal("localStorage", new MemoryStorage());
+    setToken("download-token");
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("downloads with auth and extracts the filename", async () => {
+    const blob = new Blob(["xlsx-bytes"]);
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: (name: string) => (name === "content-disposition" ? 'attachment; filename="kaiju-export.xlsx"' : null) },
+      blob: async () => blob,
+      text: async () => "",
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { downloadFile } = await import("../src/api/client");
+    const result = await downloadFile("/api/exports/job-1/download");
+    expect(result.blob).toBe(blob);
+    expect(result.filename).toBe("kaiju-export.xlsx");
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect((options.headers as Record<string, string>).Authorization).toBe("Bearer download-token");
+  });
+
+  it("maps a failed download into ApiError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        statusText: "Not Found",
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ error: { code: "not_found", message: "Export not found" } }),
+      }),
+    );
+    const { downloadFile } = await import("../src/api/client");
+    await expect(downloadFile("/api/exports/missing/download")).rejects.toMatchObject({
+      status: 404,
+      code: "not_found",
+      message: "Export not found",
+    });
+  });
+});
