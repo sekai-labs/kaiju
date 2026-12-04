@@ -72,7 +72,7 @@ function planSummary(row: PlanRow) {
 export async function registerPlanRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/plans/schema", async () => PLAN_JSON_SCHEMA);
 
-  app.post("/api/plans/validate", async (request) => {
+  app.post("/api/plans/validate", { preHandler: authenticate }, async (request) => {
     const body = request.body as { plan?: unknown };
     const validated = validatePlan(body?.plan ?? body);
     if (!validated.ok) return { valid: false, issues: validated.issues };
