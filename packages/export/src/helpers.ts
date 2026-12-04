@@ -1,0 +1,109 @@
+import type { ScopeSummary, SloResult } from "@kaiju/runner";
+import type { ExportRunData } from "./types.js";
+
+export function finiteNumber(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+export function cellNumber(cell: Record<string, unknown> | null, keys: string[]): number | null {
+  if (!cell) return null;
+  for (const key of keys) {
+    const value = cell[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed = Number(value);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  }
+  return null;
+}
+
+export function stageLabel(run: ExportRunData, index: number): string {
+  const cell = run.run.cell;
+  for (const key of ["stage", "stageName", "name", "label"]) {
+    const value = cell?.[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  const vus = cellNumber(cell, ["vus", "targetVus"]);
+  const rps = cellNumber(cell, ["targetRps", "rps", "rate"]);
+  if (vus !== null && rps !== null) return `${vus} VUs / ${rps} RPS`;
+  if (vus !== null) return `${vus} VUs`;
+  if (rps !== null) return `${rps} RPS`;
+  return `Stage ${index + 1}`;
+}
+
+export function targetRps(run: ExportRunData): number | null {
+  return cellNumber(run.run.cell, ["targetRps", "rps", "rate", "target_rps"]);
+}
+
+export function targetVus(run: ExportRunData, summary: ScopeSummary): number {
+  const configured = cellNumber(run.run.cell, ["vus", "targetVus", "target_vus"]);
+  return configured ?? (summary.vus > 0 ? summary.vus : 0);
+}
+
+export function runVerdict(run: ExportRunData): string {
+  const raw = run.run.verdict ?? run.summary.verdict.status;
+  return raw ? raw.toUpperCase() : "—";
+}
+
+function slosForStep(run: ExportRunData, stepId: string): SloResult[] {
+  return run.summary.verdict.slos.filter((slo) => slo.scope === `step:${stepId}`);
+}
+
+/** PASS when every endpoint SLO passed, FAIL when one failed, "—" when unscoped. */
+export function stepVerdict(run: ExportRunData, stepId: string): string {
+  const slos = slosForStep(run, stepId);
+  if (slos.length === 0) return "—";
+  return slos.every((slo) => slo.passed) ? "PASS" : "FAIL";
+}
+
+export function sortedStepIds(run: ExportRunData): string[] {
+  return Object.keys(run.summary.steps).sort((a, b) => a.localeCompare(b));
+}
+
+export function sortedGroupIds(run: ExportRunData): string[] {
+  return Object.keys(run.summary.groups).sort((a, b) => a.localeCompare(b));
+}
+
+export interface TimelineRow {
+  elapsedSeconds: number;
+  point: ExportRunData["timeline"][number];
+}
+
+/** Adds a numeric elapsed-time column; falls back to 5s spacing for bad timestamps. */
+export function timelineRows(timeline: ExportRunData["timeline"]): TimelineRow[] {
+  const sorted = timeline.slice().sort((a, b) => {
+    const left = Date.parse(a.ts);
+    const right = Date.parse(b.ts);
+    if (Number.isFinite(left) && Number.isFinite(right)) return left - right;
+    return 0;
+  });
+  const first = Date.parse(sorted[0]?.ts ?? "");
+  const rows: TimelineRow[] = [];
+  sorted.forEach((point, index) => {
+    const parsed = Date.parse(point.ts);
+    const elapsed =
+      Number.isFinite(first) && Number.isFinite(parsed) ? Math.max(0, (parsed - first) / 1000) : index * 5;
+    rows.push({ elapsedSeconds: elapsed, point });
+  });
+  return rows;
+}
+
+export function safeSheetName(raw: string, used: Set<string>): string {
+  const cleaned = raw
+    .replace(/[[\]:*?/\\]/g, " ")
+    .replace(/['']/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 31);
+  const base = cleaned || "Sheet";
+  let name = base;
+  let suffix = 2;
+  while (used.has(name.toLowerCase())) {
+    const tag = ` (${suffix})`;
+    name = `${base.slice(0, 31 - tag.length)}${tag}`;
+    suffix += 1;
+  }
+  used.add(name.toLowerCase());
+  return name;
+}
