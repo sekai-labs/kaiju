@@ -810,6 +810,14 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export interface AgentActivityRun {
+  id: string;
+  planName: string | null;
+  status: string;
+  startedAt?: string | null;
+  endedAt?: string | null;
+}
+
 export interface AgentDto {
   id: string;
   name: string;
@@ -820,4 +828,8 @@ export interface AgentDto {
   status: string;
   lastHeartbeatAt: string | null;
   createdAt: string;
+  currentRun: AgentActivityRun | null;
+  lastRun: AgentActivityRun | null;
+  completedCount: number;
+  failedCount: number;
 }
