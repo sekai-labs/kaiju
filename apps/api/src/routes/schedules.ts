@@ -44,7 +44,7 @@ interface ScheduleRow {
 function nextRunAt(cron: string, from = new Date()): Date {
   let expression: Cron;
   try {
-    expression = new Cron(cron);
+    expression = new Cron(cron, { timezone: "UTC" });
   } catch (error) {
     throw badRequest(`Invalid cron expression "${cron}": ${error instanceof Error ? error.message : "parse error"}`);
   }
