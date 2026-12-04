@@ -75,7 +75,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   app.get("/api", async () => ({
     name: "kaiju",
     tagline: "Release the kaiju on your API.",
-    version: "0.1.0",
+    version: "0.2.0",
     docs: "/api/plans/schema",
   }));
 

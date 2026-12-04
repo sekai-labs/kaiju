@@ -308,7 +308,7 @@ describe("runAgent one-shot", () => {
     const heartbeat = server.state.requests.find((request) => request.path === "/api/agents/heartbeat");
     expect(heartbeat).toBeDefined();
     expect(heartbeat!.headers.authorization).toBe(`Bearer ${REGISTERED_TOKEN}`);
-    expect(heartbeat!.body).toMatchObject({ version: "0.1.0" });
+    expect(heartbeat!.body).toMatchObject({ version: "0.2.0" });
 
     expect(server.state.requests.some((request) => request.path === `/api/runs/${RUN_ID}/agent-samples`)).toBe(true);
     expect(server.state.requests.some((request) => request.path === `/api/runs/${RUN_ID}/logs`)).toBe(true);

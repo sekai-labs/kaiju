@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import type { AgentConfig, ResolvedAgentConfig } from "./types.js";
 
-export const AGENT_VERSION = "0.1.0";
+export const AGENT_VERSION = "0.2.0";
 export const DEFAULT_HEARTBEAT_MS = 15_000;
 export const DEFAULT_POLL_MS = 3_000;
 export const DEFAULT_HEALTH_MS = 5_000;

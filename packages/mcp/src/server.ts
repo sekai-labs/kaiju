@@ -70,7 +70,7 @@ const patchOperationSchema = z.object({
 export function createKaijuMcpServer(config: KaijuMcpConfig): McpServer {
   const client = new KaijuClient({ baseUrl: config.baseUrl, token: config.token });
   const server = new McpServer(
-    { name: "kaiju", version: "0.1.0" },
+    { name: "kaiju", version: "0.2.0" },
     {
       instructions:
         "kaiju is a load-testing platform. Plans are JSON data validated by the schema resource. " +
