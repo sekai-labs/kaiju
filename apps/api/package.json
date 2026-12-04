@@ -5,12 +5,12 @@
   "type": "module",
   "main": "src/index.ts",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts",
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
     "build": "tsup src/index.ts --format esm --clean --no-splitting",
-    "migrate": "tsx src/migrate.ts",
-    "seed": "tsx src/seed.ts",
-    "test": "vitest run test"
+    "migrate": "bun src/migrate.ts",
+    "seed": "bun src/seed.ts",
+    "test": "vitest run --root ../.. apps/api/test"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",

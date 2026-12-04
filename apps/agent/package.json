@@ -9,9 +9,10 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "start": "tsx src/main.ts",
+    "start": "bun src/main.ts",
+    "dev": "bun src/main.ts",
     "build": "tsup src/index.ts --format esm --dts --clean",
-    "test": "vitest run test"
+    "test": "vitest run --root ../.. apps/agent/test"
   },
   "dependencies": {
     "@kaiju/runner": "workspace:*",

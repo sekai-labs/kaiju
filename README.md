@@ -5,7 +5,7 @@
 kaiju wraps k6 in a self-hostable platform: import an OpenAPI spec, pick endpoints, define
 plans as validated JSON, run them on agent workers, and read the results on dashboards, through
 the REST API, or in Excel exports. The same plan JSON is edited by the UI, REST API, CLI and
-MCP server.
+MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds and tests.
 
 ## What is here
 
@@ -44,7 +44,7 @@ docker compose up --build
 Seed the demo project (admin, plan, synthetic runs, baseline, demo agent token):
 
 ```bash
-docker compose run --rm api pnpm --filter @kaiju/api seed
+docker compose run --rm api bun run --cwd apps/api seed
 ```
 
 Log in with `admin@kaiju.local` / `kaiju-admin`. The compose agent uses
@@ -58,28 +58,28 @@ host-run API use `http://localhost:4100/openapi.json`.
 ## Quickstart (local development)
 
 ```bash
-pnpm install
+bun install
 docker compose -f infra/docker-compose.dev.yml up -d   # Timescale on :5433
-pnpm --filter @kaiju/api migrate
-pnpm --filter @kaiju/api seed
+bun run migrate
+bun run seed
 
-pnpm dev:sample      # sample API on :4100
-KAIJU_ALLOW_PRIVATE_IMPORT=1 pnpm dev:api   # API on :4000 (private import for the demo)
-pnpm dev:web         # Vite UI on :5173
-KAIJU_AGENT_TOKEN=agent_dev_kaiju_demo_agent_token pnpm dev:agent
+bun run dev:sample   # sample API on :4100
+KAIJU_ALLOW_PRIVATE_IMPORT=1 bun run dev:api   # API on :4000 (private import for the demo)
+bun run dev:web      # Vite UI on :5173
+KAIJU_AGENT_TOKEN=agent_dev_kaiju_demo_agent_token bun run dev:agent
 ```
 
 Run a plan locally without the server:
 
 ```bash
-pnpm kaiju validate packages/schema/examples/plan.json
-pnpm kaiju run packages/schema/examples/plan.json
+bun run kaiju validate packages/schema/examples/plan.json
+bun run kaiju run packages/schema/examples/plan.json
 ```
 
-`kaiju run` validates the plan, runs the generic k6 script, aggregates 5s windows and prints
+`bun run kaiju` validates the plan, runs the generic k6 script, aggregates 5s windows and prints
 per-group/per-step summaries plus the SLO verdict. `kaiju agent start --server <url> --token
-<agent-token>` runs the distributed worker (also available as `KAIJU_AGENT_TOKEN=... pnpm
---filter @kaiju/agent start`).
+<agent-token>` runs the distributed worker (also available as `KAIJU_AGENT_TOKEN=... bun run
+--cwd apps/agent start`).
 
 ## Architecture
 
@@ -181,7 +181,7 @@ management. Resources expose the plan/environment/auth/suite/campaign schemas an
 ## Tests
 
 ```bash
-pnpm test
+bun test
 ```
 
 Covers plan validation/defaults, k6 option/threshold compilation, histogram merge invariants,

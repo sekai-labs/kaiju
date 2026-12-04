@@ -8,7 +8,7 @@
   },
   "main": "src/index.ts",
   "scripts": {
-    "dev": "tsx src/index.ts",
+    "dev": "bun src/index.ts",
     "build": "tsup src/index.ts --format esm --clean"
   },
   "dependencies": {

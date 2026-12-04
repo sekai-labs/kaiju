@@ -11,7 +11,7 @@
   },
   "scripts": {
     "build": "tsup src/index.ts --format esm --dts --clean",
-    "test": "vitest run test"
+    "test": "vitest run --root ../.. packages/schema/test"
   },
   "dependencies": {
     "zod": "^3.23.8",

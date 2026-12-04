@@ -82,10 +82,11 @@ run row makes the decision auditable and avoids a second queue state machine.
 instances do not double-trigger. CI uses the same schedule row with an `x-kaiju-secret`
 webhook header.
 
-## D17 — Docker runs the TypeScript sources via tsx
-The API, agent and sample images install the workspace and run `tsx`/pnpm scripts. This keeps
-workspace package imports and migrations straightforward for a self-hosted tool; bundling
-with tsup remains available but is not required. Images are built from the same lockfile.
+## D17 — Docker runs the TypeScript sources via Bun
+The API, agent and sample images install the workspace with Bun and run TypeScript sources
+directly with `bun`. Bun's TypeScript execution keeps workspace imports and migrations
+straightforward for a self-hosted tool; bundling with tsup remains available but is not
+required. Images are built from the same `bun.lock`.
 
 ## D18 — Webhook secrets are compared, not hashed
 The CI webhook needs the raw secret to compare against the caller, so `webhook_secret` is

@@ -570,7 +570,7 @@ async function main(): Promise<void> {
   console.log(`  password: ${ADMIN_PASSWORD}`);
   console.log(`  plan:     ${plan.name} (${planId})`);
   console.log(`  agent:    demo-agent token ${AGENT_TOKEN}`);
-  console.log(`  sample API: ${SAMPLE_BASE_URL} (pnpm dev:sample)`);
+  console.log(`  sample API: ${SAMPLE_BASE_URL} (bun run dev:sample)`);
 }
 
 main()

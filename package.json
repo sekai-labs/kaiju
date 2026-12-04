@@ -6,20 +6,25 @@
   "license": "MIT",
   "type": "module",
   "engines": { "node": ">=20" },
+  "packageManager": "bun@1.4.5",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
   "scripts": {
-    "build": "pnpm -r --filter './packages/**' build && pnpm -r --filter './apps/**' build",
-    "test": "vitest run",
+    "build": "turbo run build",
+    "test": "turbo run test --concurrency=1",
     "test:watch": "vitest",
-    "typecheck": "tsc -b --pretty",
-    "dev:api": "pnpm --filter @kaiju/api dev",
-    "dev:web": "pnpm --filter @kaiju/web dev",
-    "dev:sample": "pnpm --filter @kaiju/sample-api dev",
-    "dev:agent": "pnpm --filter @kaiju/agent start",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dev:api": "turbo run dev --filter=@kaiju/api",
+    "dev:web": "turbo run dev --filter=@kaiju/web",
+    "dev:sample": "turbo run dev --filter=@kaiju/sample-api",
+    "dev:agent": "turbo run dev --filter=@kaiju/agent",
     "db:up": "docker compose -f infra/docker-compose.dev.yml up -d",
     "db:down": "docker compose -f infra/docker-compose.dev.yml down",
-    "migrate": "pnpm --filter @kaiju/api migrate",
-    "seed": "pnpm --filter @kaiju/api seed",
-    "kaiju": "pnpm --filter @kaiju/cli exec tsx src/index.ts"
+    "migrate": "turbo run migrate --filter=@kaiju/api",
+    "seed": "turbo run seed --filter=@kaiju/api",
+    "kaiju": "bun apps/cli/src/index.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
