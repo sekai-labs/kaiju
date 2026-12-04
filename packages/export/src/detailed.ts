@@ -3,6 +3,7 @@ import type { Worksheet } from "exceljs";
 import { Buffer } from "node:buffer";
 import type { ScopeSummary } from "@kaiju/runner";
 import {
+  observedRpm,
   runVerdict,
   safeSheetName,
   sortedStepIds,
@@ -264,9 +265,9 @@ function writeMetadataGrid(worksheet: Worksheet, run: ExportRunData, overall: Sc
     ["Plan VUs", targetVus(run, overall), INT],
     ["Duration", formatDuration(overall.durationSeconds)],
     ["Target RPS", targetRps(run) ?? "Unthrottled"],
-    ["Measured", `${overall.durationSeconds.toFixed(1)}s`],
+    ["Measured RPS", overall.rps, DEC],
+    ["Measured RPM", observedRpm(overall.requests, overall.durationSeconds), DEC],
     ["Warm-up", `${run.run.warmupSeconds}s`],
-    ["Thresholds", thresholdLabel(run)],
   ];
   cells.forEach(([label, value, numFmt], index) => {
     const labelCol = index * 2 + 1;
@@ -286,6 +287,23 @@ function writeMetadataGrid(worksheet: Worksheet, run: ExportRunData, overall: Sc
     valueCell.border = BORDER;
   });
   worksheet.getRow(3).height = 22;
+
+  worksheet.mergeCells(4, 2, 4, 14);
+  const thresholdLabelCell = put(worksheet, 4, 1, "Thresholds", undefined, {
+    fill: META_LABEL,
+    color: "FF1E293B",
+    bold: true,
+    align: "left",
+  });
+  thresholdLabelCell.border = BORDER;
+  const thresholdValueCell = put(worksheet, 4, 2, thresholdLabel(run), undefined, {
+    fill: WHITE,
+    color: "FF0F172A",
+    align: "left",
+  });
+  thresholdValueCell.border = BORDER;
+  for (let column = 2; column <= 14; column += 1) worksheet.getCell(4, column).border = BORDER;
+  worksheet.getRow(4).height = 20;
 }
 
 function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: ScopeSummary): void {
@@ -302,7 +320,7 @@ function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: 
     { label: "Successes", value: successful, fmt: INT, bg: "FFDCFCE7", fg: "FF166534" },
     { label: "Failures", value: overall.failures, fmt: INT, bg: failPalette.bg, fg: failPalette.fg },
     { label: "Failure %", value: failureRate, fmt: PCT, bg: failPalette.bg, fg: failPalette.fg },
-    { label: "Aggregate RPS", value: overall.rps, fmt: DEC, bg: "FFF8FAFC", fg: "FF0F172A" },
+    { label: "Observed RPS", value: overall.rps, fmt: DEC, bg: "FFF8FAFC", fg: "FF0F172A" },
     { label: "Peak endpoint p99", value: p99, fmt: MS, bg: "FFF8FAFC", fg: "FF0F172A" },
   ];
 
@@ -403,7 +421,7 @@ function writeEndpointTable(
   totalFailures: number,
   startRow: number,
 ): number {
-  sectionCell(worksheet, startRow, "ENDPOINT PERFORMANCE & FAILURE BREAKDOWN", 14);
+  sectionCell(worksheet, startRow, "ENDPOINT PERFORMANCE & FAILURE BREAKDOWN", 15);
   const headerRow = startRow + 1;
   headerCells(worksheet, headerRow, [
     "Method",
@@ -414,18 +432,19 @@ function writeEndpointTable(
     "Failures",
     "Failure %",
     "Observed RPS",
+    "Observed RPM",
     "p50",
     "p95",
     "p99",
     "% of Total Failures",
     "Status / category counts",
     "Failure breakdown",
-  ], 14);
+  ], 15);
 
   let row = headerRow + 1;
   if (endpoints.length === 0) {
     put(worksheet, row, 1, "No endpoint data recorded");
-    worksheet.mergeCells(row, 1, row, 14);
+    worksheet.mergeCells(row, 1, row, 15);
     return row;
   }
 
@@ -443,6 +462,7 @@ function writeEndpointTable(
       [summary.failures, INT, "right"],
       [endpoint.failureRate, PCT, "right"],
       [summary.rps, DEC, "right"],
+      [observedRpm(summary.requests, summary.durationSeconds), DEC, "right"],
       [summary.p50, MS, "right"],
       [summary.p95, MS, "right"],
       [summary.p99, MS, "right"],
@@ -462,7 +482,7 @@ function writeEndpointTable(
     row += 1;
   });
 
-  worksheet.autoFilter = `A${headerRow}:N${row - 1}`;
+  worksheet.autoFilter = `A${headerRow}:O${row - 1}`;
   return row - 1;
 }
 
@@ -495,7 +515,7 @@ function buildDetailedStageSheet(
   const endpointStart = distributionEnd + 2;
   writeEndpointTable(worksheet, endpoints, overall.failures, endpointStart);
 
-  setWidths(worksheet, [12, 42, 34, 13, 12, 12, 11, 14, 11, 11, 11, 14, 44, 52]);
+  setWidths(worksheet, [12, 42, 34, 13, 12, 12, 11, 14, 14, 11, 11, 11, 14, 44, 52]);
   worksheet.views = [{ state: "frozen", ySplit: 3 }];
 }
 
@@ -510,6 +530,7 @@ interface PlanTotals {
   timeouts: number;
   dropped: number;
   observedRps: number;
+  observedRpm: number | null;
   peakP95: number | null;
   peakP99: number | null;
 }
@@ -530,6 +551,7 @@ function planTotals(run: ExportRunData, label: string): PlanTotals {
     timeouts: overall.timeouts,
     dropped: run.run.droppedIterations || overall.dropped,
     observedRps: overall.rps,
+    observedRpm: observedRpm(requests, overall.durationSeconds),
     peakP95: peak(
       endpoints.map((endpoint) => endpoint.summary),
       "p95",
@@ -550,16 +572,16 @@ function buildDetailedComparisonSheet(
   const plans = runs.map((run, index) => planTotals(run, labels[index]));
   const targets = Array.from(new Set(runs.map((run) => redactSecrets(run.target)).filter(Boolean)));
 
-  bannerCell(worksheet, 1, "kaiju report — API benchmark plan comparison", 17);
+  bannerCell(worksheet, 1, "kaiju report — API benchmark plan comparison", 18);
   subtitleCell(
     worksheet,
     2,
     `Target: ${targets.join(", ") || "unspecified"}  |  Plans compared: ${plans.length}`,
-    17,
+    18,
   );
   worksheet.getRow(3).height = 8;
 
-  sectionCell(worksheet, 4, "STAGE SUMMARY", 11);
+  sectionCell(worksheet, 4, "STAGE SUMMARY", 12);
   const stageHeader = 5;
   headerCells(worksheet, stageHeader, [
     "Stage",
@@ -570,10 +592,11 @@ function buildDetailedComparisonSheet(
     "Failures",
     "Timeouts",
     "Dropped",
-    "Aggregate observed req/s",
+    "Observed RPS",
+    "Observed RPM",
     "Peak p95",
     "Peak p99",
-  ], 11);
+  ], 12);
 
   let row = stageHeader + 1;
   plans.forEach((plan, index) => {
@@ -590,6 +613,7 @@ function buildDetailedComparisonSheet(
       [plan.timeouts, INT, "right"],
       [plan.dropped, INT, "right"],
       [plan.observedRps, DEC, "right"],
+      [plan.observedRpm, DEC, "right"],
       [plan.peakP95, DEC, "right"],
       [plan.peakP99, DEC, "right"],
     ];
@@ -607,7 +631,7 @@ function buildDetailedComparisonSheet(
   });
 
   row += 1;
-  sectionCell(worksheet, row, "ENDPOINT COMPARISON ACROSS STAGES", 17);
+  sectionCell(worksheet, row, "ENDPOINT COMPARISON ACROSS STAGES", 18);
   row += 1;
   const endpointHeader = row;
   headerCells(worksheet, endpointHeader, [
@@ -624,11 +648,12 @@ function buildDetailedComparisonSheet(
     "Failure %",
     "% of Plan Failures",
     "Observed RPS",
+    "Observed RPM",
     "p50",
     "p95",
     "p99",
     "Status counts",
-  ], 17);
+  ], 18);
   row += 1;
 
   let endpointRowsWritten = 0;
@@ -653,6 +678,7 @@ function buildDetailedComparisonSheet(
         [endpoint.failureRate, PCT, "right"],
         [share, PCT, "right"],
         [summary.rps, DEC, "right"],
+        [observedRpm(summary.requests, summary.durationSeconds), DEC, "right"],
         [summary.p50, MS, "right"],
         [summary.p95, MS, "right"],
         [summary.p99, MS, "right"],
@@ -675,14 +701,14 @@ function buildDetailedComparisonSheet(
 
   if (endpointRowsWritten === 0) {
     put(worksheet, row, 1, "No endpoint data recorded");
-    worksheet.mergeCells(row, 1, row, 17);
+    worksheet.mergeCells(row, 1, row, 18);
     row += 1;
   }
   if (endpointRowsWritten > 0) {
-    worksheet.autoFilter = `A${endpointHeader}:Q${row - 1}`;
+    worksheet.autoFilter = `A${endpointHeader}:R${row - 1}`;
   }
 
-  setWidths(worksheet, [22, 8, 11, 12, 9, 38, 30, 12, 12, 11, 11, 14, 14, 11, 11, 11, 44]);
+  setWidths(worksheet, [22, 8, 11, 12, 9, 38, 30, 12, 12, 11, 11, 14, 14, 14, 11, 11, 11, 44]);
   worksheet.views = [{ state: "frozen", ySplit: 2 }];
   return worksheet;
 }

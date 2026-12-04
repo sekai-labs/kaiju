@@ -1,4 +1,4 @@
-import { stageLabel } from "./helpers.js";
+import { observedRpm, stageLabel, targetRps } from "./helpers.js";
 import { redactSecrets } from "./sanitize.js";
 import type { ExportRunData } from "./types.js";
 
@@ -31,6 +31,9 @@ const HEADERS = [
   "generatorLimited",
   "sloTotal",
   "sloFailed",
+  // Appended for backwards compatibility: existing columns keep their order.
+  "targetRps",
+  "rpm",
 ];
 
 function csvValue(value: unknown): string {
@@ -76,6 +79,8 @@ export function buildCsv(runs: ExportRunData[]): string {
       run.generatorLimited,
       slos.length,
       slos.filter((slo) => !slo.passed).length,
+      targetRps(data),
+      observedRpm(overall.requests, overall.durationSeconds),
     ];
     lines.push(values.map(csvValue).join(","));
   }

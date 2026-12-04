@@ -11,6 +11,7 @@ import {
   buildCsv,
   buildJson,
   buildWorkbook,
+  observedRpm,
   type ExportRunData,
   type TimelinePoint,
 } from "../src/index.js";
@@ -260,6 +261,16 @@ function findRow(worksheet: ExcelJS.Worksheet, column: number, text: string): nu
   return -1;
 }
 
+describe("rate helpers", () => {
+  it("computes observed RPM from requests and duration", () => {
+    expect(observedRpm(1200, 30)).toBe(2400);
+    expect(observedRpm(0, 30)).toBe(0);
+    expect(observedRpm(100, 0)).toBeNull();
+    expect(observedRpm(null, 30)).toBeNull();
+    expect(observedRpm(100, Number.NaN)).toBeNull();
+  });
+});
+
 describe("classic Excel export", () => {
   let dir: string;
   let file: string;
@@ -402,8 +413,9 @@ describe("detailed benchmark Excel export", () => {
     expect(cellText(sheet, stageHeader, 1)).toBe("Stage");
     expect(cellText(sheet, stageHeader, 2)).toBe("VUs");
     expect(cellText(sheet, stageHeader, 6)).toBe("Failures");
-    expect(cellText(sheet, stageHeader, 9)).toBe("Aggregate observed req/s");
-    expect(cellText(sheet, stageHeader, 11)).toBe("Peak p99");
+    expect(cellText(sheet, stageHeader, 9)).toBe("Observed RPS");
+    expect(cellText(sheet, stageHeader, 10)).toBe("Observed RPM");
+    expect(cellText(sheet, stageHeader, 12)).toBe("Peak p99");
 
     const firstStage = stageHeader + 1;
     expect(cellText(sheet, firstStage, 1)).toContain("Stage A");
@@ -413,7 +425,12 @@ describe("detailed benchmark Excel export", () => {
       runs[0].summary.overall.requests - runs[0].summary.overall.failures,
     );
     expect(sheet.getCell(firstStage, 6).value).toBe(runs[0].summary.overall.failures);
+    expect(sheet.getCell(firstStage, 9).value).toBe(runs[0].summary.overall.rps);
     expect(sheet.getCell(firstStage, 9).numFmt).toBe('#,##0.00');
+    expect(sheet.getCell(firstStage, 10).value).toBe(
+      observedRpm(runs[0].summary.overall.requests, runs[0].summary.overall.durationSeconds),
+    );
+    expect(sheet.getCell(firstStage, 10).numFmt).toBe('#,##0.00');
 
     const endpointSection = findRow(sheet, 1, "ENDPOINT COMPARISON ACROSS STAGES");
     expect(endpointSection).toBeGreaterThan(0);
@@ -423,15 +440,16 @@ describe("detailed benchmark Excel export", () => {
     expect(cellText(sheet, endpointHeader, 7)).toBe("Name");
     expect(cellText(sheet, endpointHeader, 11)).toBe("Failure %");
     expect(cellText(sheet, endpointHeader, 12)).toBe("% of Plan Failures");
-    expect(cellText(sheet, endpointHeader, 17)).toBe("Status counts");
-    expect(sheet.autoFilter).toBe(`A${endpointHeader}:Q${sheet.rowCount}`);
+    expect(cellText(sheet, endpointHeader, 14)).toBe("Observed RPM");
+    expect(cellText(sheet, endpointHeader, 18)).toBe("Status counts");
+    expect(sheet.autoFilter).toBe(`A${endpointHeader}:R${sheet.rowCount}`);
 
     const healthRow = findRow(sheet, 6, "/health");
     expect(healthRow).toBeGreaterThan(0);
     expect(cellText(sheet, healthRow, 1)).toBe("Stage A");
     expect(cellText(sheet, healthRow, 5)).toBe("GET");
     expect(cellText(sheet, healthRow, 7)).toBe("check health");
-    expect(cellText(sheet, healthRow, 17)).toContain("server_error");
+    expect(cellText(sheet, healthRow, 18)).toContain("server_error");
 
     const orderRow = findRow(sheet, 6, "/api/create-order");
     expect(cellText(sheet, orderRow, 5)).toBe("POST");
@@ -457,11 +475,16 @@ describe("detailed benchmark Excel export", () => {
     expect(cellText(sheet, 3, 6)).toBe("30s");
     expect(cellText(sheet, 3, 7)).toBe("Target RPS");
     expect(sheet.getCell(3, 8).value).toBe(20);
-    expect(cellText(sheet, 3, 9)).toBe("Measured");
-    expect(cellText(sheet, 3, 11)).toBe("Warm-up");
-    expect(cellText(sheet, 3, 12)).toBe("10s");
-    expect(cellText(sheet, 3, 13)).toBe("Thresholds");
-    expect(cellText(sheet, 3, 14)).toContain("p95");
+    expect(cellText(sheet, 3, 9)).toBe("Measured RPS");
+    expect(sheet.getCell(3, 10).value).toBe(runs[0].summary.overall.rps);
+    expect(cellText(sheet, 3, 11)).toBe("Measured RPM");
+    expect(sheet.getCell(3, 12).value).toBe(
+      observedRpm(runs[0].summary.overall.requests, runs[0].summary.overall.durationSeconds),
+    );
+    expect(cellText(sheet, 3, 13)).toBe("Warm-up");
+    expect(cellText(sheet, 3, 14)).toBe("10s");
+    expect(cellText(sheet, 4, 1)).toBe("Thresholds");
+    expect(cellText(sheet, 4, 2)).toContain("p95");
 
     expect(cellText(sheet, 5, 1)).toBe("KPI SUMMARY");
     expect(cellText(sheet, 6, 1)).toBe("Endpoints");
@@ -476,8 +499,29 @@ describe("detailed benchmark Excel export", () => {
     expect(sheet.getCell(7, 7).value).toBe(runs[0].summary.overall.failures);
     expect(cellText(sheet, 6, 9)).toBe("Failure %");
     expect(sheet.getCell(7, 9).numFmt).toBe("0.00%");
-    expect(cellText(sheet, 6, 11)).toBe("Aggregate RPS");
+    expect(cellText(sheet, 6, 11)).toBe("Observed RPS");
     expect(cellText(sheet, 6, 13)).toBe("Peak endpoint p99");
+  });
+
+  it("writes RPM cells alongside RPS in the stage summary and run metadata", async () => {
+    const workbook = await readBack(buffer);
+    const comparison = workbook.getWorksheet("Plan comparison")!;
+    const stageHeader = findRow(comparison, 1, "STAGE SUMMARY") + 1;
+    expect(cellText(comparison, stageHeader, 9)).toBe("Observed RPS");
+    expect(cellText(comparison, stageHeader, 10)).toBe("Observed RPM");
+    const firstStage = stageHeader + 1;
+    const expectedRpm = observedRpm(
+      runs[0].summary.overall.requests,
+      runs[0].summary.overall.durationSeconds,
+    );
+    expect(comparison.getCell(firstStage, 9).value).toBe(runs[0].summary.overall.rps);
+    expect(comparison.getCell(firstStage, 10).value).toBe(expectedRpm);
+
+    const sheet = workbook.getWorksheet("Stage A")!;
+    expect(cellText(sheet, 3, 9)).toBe("Measured RPS");
+    expect(cellText(sheet, 3, 11)).toBe("Measured RPM");
+    expect(sheet.getCell(3, 10).value).toBe(runs[0].summary.overall.rps);
+    expect(sheet.getCell(3, 12).value).toBe(expectedRpm);
   });
 
   it("excludes 2xx/3xx categories from the failure distribution", async () => {
@@ -535,6 +579,7 @@ describe("detailed benchmark Excel export", () => {
       "Failures",
       "Failure %",
       "Observed RPS",
+      "Observed RPM",
       "p50",
       "p95",
       "p99",
@@ -553,16 +598,21 @@ describe("detailed benchmark Excel export", () => {
     expect(sheet.getCell(healthRow, 5).value).toBe(health.requests - health.failures);
     expect(sheet.getCell(healthRow, 6).value).toBe(health.failures);
     expect(sheet.getCell(healthRow, 7).numFmt).toBe("0.00%");
-    expect(sheet.getCell(healthRow, 9).numFmt).toBe('#,##0.00" ms"');
-    expect(sheet.getCell(healthRow, 12).numFmt).toBe("0.00%");
-    expect(cellText(sheet, healthRow, 13)).toContain("200:");
-    expect(cellText(sheet, healthRow, 14)).toBe("None (0.00%)");
+    expect(sheet.getCell(healthRow, 8).value).toBe(health.rps);
+    expect(sheet.getCell(healthRow, 9).value).toBe(
+      observedRpm(health.requests, health.durationSeconds),
+    );
+    expect(sheet.getCell(healthRow, 9).numFmt).toBe('#,##0.00');
+    expect(sheet.getCell(healthRow, 10).numFmt).toBe('#,##0.00" ms"');
+    expect(sheet.getCell(healthRow, 13).numFmt).toBe("0.00%");
+    expect(cellText(sheet, healthRow, 14)).toContain("200:");
+    expect(cellText(sheet, healthRow, 15)).toBe("None (0.00%)");
 
-    expect(sheet.autoFilter).toBe(`A${header}:N${sheet.rowCount}`);
+    expect(sheet.autoFilter).toBe(`A${header}:O${sheet.rowCount}`);
     expect(sheet.views[0].state).toBe("frozen");
     const failingRow = findRow(sheet, 2, "/api/list-products");
-    expect(cellText(sheet, failingRow, 13)).toContain("500:");
-    expect(cellText(sheet, failingRow, 14)).toContain("server_error");
+    expect(cellText(sheet, failingRow, 14)).toContain("500:");
+    expect(cellText(sheet, failingRow, 15)).toContain("server_error");
     expect(sheet.getCell(failingRow, 6).fill).toMatchObject({
       type: "pattern",
       fgColor: { argb: "FFFEF3C7" },
@@ -585,8 +635,18 @@ describe("CSV and JSON helpers", () => {
     expect(lines).toHaveLength(runs.length + 1);
     expect(lines[0]).toContain("runId");
     expect(lines[0]).toContain("sloFailed");
+    expect(lines[0]).toContain("targetRps");
+    expect(lines[0]).toContain("rpm");
     expect(lines[1]).toContain("run-1");
     expect(lines[1]).toContain("Stage");
+
+    const headers = lines[0].split(",");
+    const values = lines[1].split(",");
+    expect(Number(values[headers.indexOf("targetRps")])).toBe(20);
+    expect(Number(values[headers.indexOf("rpm")])).toBeCloseTo(
+      observedRpm(runs[0].summary.overall.requests, runs[0].summary.overall.durationSeconds)!,
+      6,
+    );
   });
 
   it("builds a redacted JSON document", () => {
@@ -598,6 +658,14 @@ describe("CSV and JSON helpers", () => {
     expect(JSON.stringify(parsed)).not.toContain("SECRETVALUE");
     expect(JSON.stringify(parsed)).not.toContain("hunter2");
     expect(parsed.runs[0].summary.overall.requests).toBe(runs[0].summary.overall.requests);
+    expect(parsed.runs[0].rate).toEqual({
+      targetRps: 20,
+      observedRps: runs[0].summary.overall.rps,
+      observedRpm: observedRpm(
+        runs[0].summary.overall.requests,
+        runs[0].summary.overall.durationSeconds,
+      ),
+    });
   });
 });
 
