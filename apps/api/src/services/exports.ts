@@ -2,6 +2,7 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCsv, buildJson, buildWorkbook, type ExportRunData, type PlanStepMeta } from "@kaiju/export";
 import type { Plan } from "@kaiju/schema";
+import { durationToMs } from "@kaiju/runner";
 import { config } from "../config.js";
 import { many, one, query } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -106,6 +107,27 @@ function planStepMeta(plan: Plan): Record<string, PlanStepMeta> {
   return meta;
 }
 
+/**
+ * Configured arrival-rate target for an exported run. The run's plan snapshot already has
+ * campaign/suite overrides applied, so summing the snapshot is the actual target the agent
+ * received. VU/iteration executors have no rate target.
+ */
+export function planTargetRps(plan: Plan): { targetRps: number | null; rateControlled: boolean } {
+  let total = 0;
+  let rateControlled = false;
+  for (const group of plan.groups) {
+    if (group.executor === "constant-arrival-rate") {
+      rateControlled = true;
+      total += group.rate / (durationToMs(group.timeUnit) / 1000);
+    } else if (group.executor === "ramping-arrival-rate") {
+      rateControlled = true;
+      const peak = Math.max(group.startRate, ...group.stages.map((stage) => stage.target));
+      total += peak / (durationToMs(group.timeUnit) / 1000);
+    }
+  }
+  return { targetRps: rateControlled ? Math.round(total * 1000) / 1000 : null, rateControlled };
+}
+
 export async function buildExportData(projectId: string, runIds: string[]): Promise<ExportRunData[]> {
   const data: ExportRunData[] = [];
   for (const runId of runIds) {
@@ -113,6 +135,7 @@ export async function buildExportData(projectId: string, runIds: string[]): Prom
     const timeline = await getTimeline(runId, { phase: "test" });
     const errors = await getErrors(runId, { limit: 1000 });
     const meta = run.env_snapshot_meta as { baseUrl?: string } | null;
+    const rate = planTargetRps(run.plan_snapshot);
     data.push({
       run: {
         id: run.id,
@@ -126,6 +149,8 @@ export async function buildExportData(projectId: string, runIds: string[]): Prom
         droppedIterations: summary.overall.dropped,
         mode: run.mode,
         cell: run.cell,
+        targetRps: rate.targetRps,
+        rateControlled: rate.rateControlled,
         k6Version: run.k6_version,
         generatorLimited: summary.generatorLimited,
         status: run.status,

@@ -9,6 +9,7 @@ import {
   sortedStepIds,
   stageLabel,
   targetRps,
+  targetRpsLabel,
   targetVus,
 } from "./helpers.js";
 import { formatCell, redactSecrets } from "./sanitize.js";
@@ -264,7 +265,7 @@ function writeMetadataGrid(worksheet: Worksheet, run: ExportRunData, overall: Sc
     ["Execution mode", `${run.run.mode}${cellText ? ` · ${cellText}` : ""}`],
     ["Plan VUs", targetVus(run, overall), INT],
     ["Duration", formatDuration(overall.durationSeconds)],
-    ["Target RPS", targetRps(run) ?? "Unthrottled"],
+    ["Target RPS", targetRpsLabel(run)],
     ["Measured RPS", overall.rps, DEC],
     ["Measured RPM", observedRpm(overall.requests, overall.durationSeconds), DEC],
     ["Warm-up", `${run.run.warmupSeconds}s`],
@@ -606,7 +607,7 @@ function buildDetailedComparisonSheet(
     const values: Array<[Scalar, string | undefined, "left" | "right" | "center"]> = [
       [`${plan.label} (${plan.run.run.id})`, undefined, "left"],
       [targetVus(plan.run, plan.overall), INT, "right"],
-      [targetRps(plan.run) ?? "Unthrottled", "#,##0.##", "right"],
+      [targetRpsLabel(plan.run), "#,##0.##", "right"],
       [plan.requests, INT, "right"],
       [plan.successes, INT, "right"],
       [plan.failures, INT, "right"],

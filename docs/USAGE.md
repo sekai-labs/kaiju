@@ -210,8 +210,10 @@ Use **Export** from a run, a campaign, or selected runs on the Runs page.
   **SLO verdict**.
 - Per-run sheet: KPI tiles, metadata, failure distribution, endpoint performance.
 - Rate columns are labelled **Target RPS**, **Observed RPS** and **Observed RPM**; per-run
-  metadata shows Measured RPS and Measured RPM. CSV appends `targetRps`/`rpm`; JSON adds a
-  `rate` object per run.
+  metadata shows Measured RPS and Measured RPM. Target RPS is read from the run's immutable
+  plan snapshot (campaign overrides already applied); VU/iteration plans show **VU-based**
+  instead of a misleading rate. CSV appends `targetRps`/`rpm`; JSON adds a `rate` object per
+  run.
 - `classic` template remains available through the API (`template: "classic"`).
 - Formats: `xlsx`, `csv`, `json`; optional raw windows.
 

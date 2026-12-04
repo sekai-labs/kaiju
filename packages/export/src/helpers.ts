@@ -33,7 +33,16 @@ export function stageLabel(run: ExportRunData, index: number): string {
 }
 
 export function targetRps(run: ExportRunData): number | null {
-  return cellNumber(run.run.cell, ["targetRps", "rps", "rate", "target_rps"]);
+  return run.run.targetRps ?? cellNumber(run.run.cell, ["targetRps", "rps", "rate", "target_rps"]);
+}
+
+/**
+ * Human-readable target rate. VU/iteration plans have no RPS target, so they must not be
+ * labelled "Unthrottled" next to a measured RPS.
+ */
+export function targetRpsLabel(run: ExportRunData): string | number {
+  if (run.run.rateControlled === false) return "VU-based";
+  return targetRps(run) ?? "Unthrottled";
 }
 
 /**

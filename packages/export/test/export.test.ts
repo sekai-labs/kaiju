@@ -12,6 +12,7 @@ import {
   buildJson,
   buildWorkbook,
   observedRpm,
+  targetRpsLabel,
   type ExportRunData,
   type TimelinePoint,
 } from "../src/index.js";
@@ -196,6 +197,8 @@ function makeRun(config: RunConfig): ExportRunData {
       droppedIterations: 12 + index,
       mode: "campaign",
       cell: { stage: label, vus: 5 + index * 5, targetRps: 20 + index * 20, token: SECRET_TOKEN },
+      targetRps: 20 + index * 20,
+      rateControlled: true,
       k6Version: "2.4.0",
       generatorLimited: false,
       status: "completed",
@@ -268,6 +271,14 @@ describe("rate helpers", () => {
     expect(observedRpm(100, 0)).toBeNull();
     expect(observedRpm(null, 30)).toBeNull();
     expect(observedRpm(100, Number.NaN)).toBeNull();
+  });
+
+  it("labels VU-based plans without an RPS target", () => {
+    const [run] = makeRuns(1);
+    expect(targetRpsLabel(run)).toBe(20);
+    expect(
+      targetRpsLabel({ ...run, run: { ...run.run, targetRps: null, rateControlled: false } }),
+    ).toBe("VU-based");
   });
 });
 
@@ -420,6 +431,7 @@ describe("detailed benchmark Excel export", () => {
     const firstStage = stageHeader + 1;
     expect(cellText(sheet, firstStage, 1)).toContain("Stage A");
     expect(sheet.getCell(firstStage, 2).value).toBe(5);
+    expect(sheet.getCell(firstStage, 3).value).toBe(20);
     expect(sheet.getCell(firstStage, 4).value).toBe(runs[0].summary.overall.requests);
     expect(sheet.getCell(firstStage, 5).value).toBe(
       runs[0].summary.overall.requests - runs[0].summary.overall.failures,

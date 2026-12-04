@@ -219,8 +219,10 @@ Heatmap, SLO and optional Raw follow. `template: "classic"` selects the previous
 
 Rate columns are explicit: the stage summary and endpoint tables show **Target RPS**,
 **Observed RPS** and **Observed RPM**; the per-run metadata grid shows Target RPS, Measured
-RPS and Measured RPM. CSV appends `targetRps` and `rpm` columns without renaming existing
-ones, and JSON adds a `rate: {targetRps, observedRps, observedRpm}` object per run.
+RPS and Measured RPM. Target RPS is derived from the run's plan snapshot, so campaign
+overrides are reflected; VU/iteration plans show `VU-based` rather than a target rate. CSV
+appends `targetRps` and `rpm` columns without renaming existing ones, and JSON adds a
+`rate: {targetRps, observedRps, observedRpm}` object per run.
 
 ## Scheduling and CI
 

@@ -50,6 +50,10 @@ export interface ExportRunData {
     droppedIterations: number;
     mode: string;
     cell: Record<string, unknown> | null;
+    /** Sum of arrival-rate targets in requests per second, or null for VU/iteration plans. */
+    targetRps: number | null;
+    /** True when at least one group is controlled by an arrival-rate executor. */
+    rateControlled: boolean;
     k6Version: string | null;
     generatorLimited: boolean;
     status: string;

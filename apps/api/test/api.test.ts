@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXAMPLE_PLAN } from "@kaiju/schema";
 import type { ScopeStats } from "@kaiju/runner";
+import { normalizePlan } from "@kaiju/runner";
 import { buildApp } from "../src/app.js";
 import { hashPassword, signJwt } from "../src/crypto.js";
 import { closePool, one } from "../src/db.js";
-import { drainExportJobs } from "../src/services/exports.js";
+import { drainExportJobs, planTargetRps } from "../src/services/exports.js";
 import { drainSchedules } from "../src/routes/schedules.js";
 
 const projectId = randomUUID();
@@ -354,6 +355,28 @@ describe("API integration", () => {
     });
     expect(rejected.statusCode).toBe(400);
     expect(rejected.json().error.message).toContain("constant-arrival-rate");
+  });
+
+  it("derives the export target rate from arrival-rate groups", () => {
+    const plan = normalizePlan(structuredClone(EXAMPLE_PLAN));
+    expect(planTargetRps(plan).rateControlled).toBe(true);
+    expect(planTargetRps(plan).targetRps).toBeGreaterThan(0);
+    const rate = planTargetRps({
+      ...plan,
+      groups: [
+        {
+          ...plan.groups[0],
+          executor: "constant-arrival-rate",
+          matrix: false,
+          rate: 200,
+          timeUnit: "1s",
+          duration: "1m",
+          preAllocatedVUs: 5,
+          maxVUs: 20,
+        },
+      ],
+    });
+    expect(rate).toEqual({ targetRps: 200, rateControlled: true });
   });
 
   it("exports a completed run to xlsx", async () => {
