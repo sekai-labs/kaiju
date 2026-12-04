@@ -5,7 +5,9 @@
   "description": "Release the kaiju on your API. Distributed k6 load testing, plans as data.",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "packageManager": "bun@1.4.5",
   "workspaces": [
     "apps/*",
@@ -28,10 +30,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
-    "tsx": "^4.19.2",
     "tsup": "^8.3.5",
+    "turbo": "^2.11.13",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"
-  },
-  "packageManager": "pnpm@9.15.9"
+  }
 }
