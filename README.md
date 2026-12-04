@@ -22,8 +22,9 @@ MCP server.
   resync with removed-in-use warnings.
 - **Campaigns and suites.** VU × rate grids, repeats with variance/drift, probes, capacity
   curve, breakpoint gating, sequential/parallel suites.
-- **Exports.** ExcelJS Classic workbook (Summary, Timeline, Errors, Heatmap, SLO, optional Raw,
-  plan comparison) plus CSV/JSON.
+- **Exports.** ExcelJS benchmark workbook (Plan comparison, per-stage KPI/failure/endpoint
+  detail, Timeline, Errors, Heatmap, SLO, optional Raw), plus CSV/JSON. A legacy `classic`
+  template remains available.
 - **MCP.** Streamable HTTP server with ~20 tools for plan editing, OpenAPI import, runs,
   results, comparison and exports.
 - **Guardrails.** Kill switch, VU/duration/rate limits, target allowlist, metadata-IP blocking,
@@ -108,7 +109,7 @@ per-group/per-step summaries plus the SLO verdict. `kaiju agent start --server <
 | `@kaiju/histogram` | Fixed logarithmic, exactly mergeable latency histograms |
 | `@kaiju/runner` | Generic k6 script, plan→options compiler, metric aggregation, summaries |
 | `@kaiju/importer` | SSRF-safe OpenAPI import and auth-flow detection |
-| `@kaiju/export` | ExcelJS reports (Classic template) and CSV/JSON |
+| `@kaiju/export` | ExcelJS benchmark reports and CSV/JSON |
 | `@kaiju/mcp` | Streamable HTTP MCP server |
 | `@kaiju/api` | Fastify API, queue, ingest, summaries, campaigns, suites, schedules |
 | `@kaiju/web` | React + ECharts UI |

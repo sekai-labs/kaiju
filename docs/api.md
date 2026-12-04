@@ -201,8 +201,11 @@ stage's SLO verdict.
 | GET | `/api/exports/:id` | job status (`queued|running|done|failed`) |
 | GET | `/api/exports/:id/download` | file stream with `content-disposition` |
 
-Rate limit: 10 export jobs per project per minute. Workbook sheets: Summary, Timeline,
-Errors, Heatmap, SLO, Raw (optional), Plan comparison.
+Rate limit: 10 export jobs per project per minute. The default `benchmark` template writes
+an Excel report modeled on the Python API benchmark report: Plan comparison first (stage
+summary + endpoint comparison), then one sheet per run with title/subtitle strips, metadata
+grid, KPI tiles, failure distribution and endpoint performance tables. Timeline, Errors,
+Heatmap, SLO and optional Raw follow. `template: "classic"` selects the previous layout.
 
 ## Scheduling and CI
 
