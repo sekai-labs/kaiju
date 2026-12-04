@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import type { ErrorSample, StepRow, TimelinePoint } from "../src/api/types";
+import { countRangeErrors, filterStepsByRange, selectTimelineRange } from "../src/lib/timeline";
+
+function point(index: number): TimelinePoint {
+  return {
+    ts: new Date(Date.UTC(2026, 0, 1, 12, 0, index)).toISOString(),
+    requests: 100,
+    rps: 20,
+    failures: 1,
+    errorRate: 0.01,
+    timeouts: 0,
+    p50: 100,
+    p95: 200,
+    p99: 300,
+    vus: 10,
+    dropped: 0,
+  };
+}
+
+function step(stepId: string): StepRow {
+  return {
+    stepId,
+    scope: "step",
+    groupId: "g",
+    requests: 100,
+    failures: 1,
+    timeouts: 0,
+    dropped: 0,
+    iterations: 50,
+    vus: 10,
+    errorRate: 0.01,
+    timeoutRate: 0,
+    rps: 10,
+    durationSeconds: 10,
+    p50: 100,
+    p90: 150,
+    p95: 200,
+    p99: 300,
+    avg: 120,
+    min: 10,
+    max: 400,
+    histogram: [0, 1],
+    timing: { blocked: 1, connecting: 1, tls: 0, sending: 1, waiting: 1, receiving: 1 },
+    responseBytes: 100,
+    responseSizeAvg: 1,
+    status: { "200": { count: 99, category: "2xx" } },
+    clipped: false,
+  };
+}
+
+const items = Array.from({ length: 5 }, (_, index) => point(index));
+
+describe("selectTimelineRange", () => {
+  it("marks the full window", () => {
+    const range = selectTimelineRange(items, 0, 100);
+    expect(range.startIndex).toBe(0);
+    expect(range.endIndex).toBe(4);
+    expect(range.points).toHaveLength(5);
+    expect(range.full).toBe(true);
+    expect(range.from).toBe(items[0].ts);
+    expect(range.to).toBe(items[4].ts);
+  });
+
+  it("maps percentages to inclusive indices", () => {
+    const range = selectTimelineRange(items, 50, 100);
+    expect(range.startIndex).toBe(2);
+    expect(range.endIndex).toBe(4);
+    expect(range.points.map((entry) => entry.ts)).toEqual(items.slice(2).map((entry) => entry.ts));
+    expect(range.full).toBe(false);
+  });
+
+  it("swaps reversed percentages and clamps out-of-range input", () => {
+    const range = selectTimelineRange(items, 120, -20);
+    expect(range.startPercent).toBe(0);
+    expect(range.endPercent).toBe(100);
+    expect(range.points).toHaveLength(5);
+  });
+
+  it("handles an empty timeline", () => {
+    const range = selectTimelineRange([], 10, 90);
+    expect(range.points).toEqual([]);
+    expect(range.from).toBeNull();
+    expect(range.endIndex).toBe(-1);
+    expect(range.full).toBe(true);
+  });
+});
+
+describe("filterStepsByRange", () => {
+  const steps = [step("a"), step("b")];
+  const errors: ErrorSample[] = [
+    {
+      ts: items[1].ts,
+      stepId: "a",
+      groupId: "g",
+      status: 500,
+      category: "5xx",
+      errorCode: null,
+      method: "GET",
+      endpoint: "GET /a",
+      snippet: "boom",
+    },
+    {
+      ts: items[4].ts,
+      stepId: "b",
+      groupId: "g",
+      status: 500,
+      category: "5xx",
+      errorCode: null,
+      method: "GET",
+      endpoint: "GET /b",
+      snippet: "boom",
+    },
+  ];
+
+  it("returns every step for the full range", () => {
+    expect(filterStepsByRange(steps, errors, selectTimelineRange(items, 0, 100))).toHaveLength(2);
+  });
+
+  it("keeps only steps with errors inside the selected window", () => {
+    const filtered = filterStepsByRange(steps, errors, selectTimelineRange(items, 50, 100));
+    expect(filtered.map((entry) => entry.stepId)).toEqual(["b"]);
+    expect(filterStepsByRange(steps, [], selectTimelineRange(items, 50, 100))).toEqual([]);
+  });
+
+  it("counts error samples inclusively", () => {
+    const range = selectTimelineRange(items, 0, 25);
+    expect(range.from).toBe(items[0].ts);
+    expect(range.to).toBe(items[1].ts);
+    expect(countRangeErrors(errors, range)).toBe(1);
+  });
+});

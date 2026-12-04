@@ -1,0 +1,221 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../api/client";
+import type { PlanSummary, RunComparison, RunDto } from "../api/types";
+import { useResource } from "../hooks/useResource";
+import { BaselineBadge, GeneratorBadge, RegressionBadge, StatusBadge, VerdictBadge } from "../components/StatusBadges";
+import { Button, EmptyState, LoadingBlock, Panel, Select } from "../components/ui";
+import { Icon } from "../components/Icon";
+import { formatDateTime, formatDecimal, formatDuration, runDuration, shortId } from "../lib/format";
+import { PageHeader } from "./PageHeader";
+import { ErrorState } from "./ErrorState";
+
+const STATUS_OPTIONS = [
+  { value: "", label: "All statuses" },
+  { value: "queued", label: "Queued" },
+  { value: "running", label: "Running" },
+  { value: "completed", label: "Completed" },
+  { value: "failed", label: "Failed" },
+  { value: "cancelled", label: "Cancelled" },
+];
+
+function regressionCount(comparison: RunComparison | null): number {
+  if (!comparison) return 0;
+  const metricRegressions = Object.values(comparison.metrics).filter((metric) => metric.regression).length;
+  return Math.max(comparison.regressions.length, metricRegressions);
+}
+
+export function RunsPage() {
+  const initialPlan = new URLSearchParams(window.location.search).get("planId") ?? "";
+  const [plan, setPlan] = useState(initialPlan);
+  const [status, setStatus] = useState("");
+
+  const plans = useResource((signal) => api.listPlans(signal), []);
+  const runs = useResource(async (signal) => {
+    const page = await api.listRuns({ planId: plan || undefined, status: status || undefined, limit: 100 });
+    const comparisons = new Map<string, RunComparison | null>();
+    await Promise.all(
+      page.items
+        .filter((item) => item.status === "completed")
+        .map(async (item) => {
+          try {
+            comparisons.set(item.id, await api.getComparison(item.id, undefined, signal));
+          } catch {
+            comparisons.set(item.id, null);
+          }
+        }),
+    );
+    return { page, comparisons };
+  }, [plan, status]);
+
+  const pinnedByPlan = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const item of plans.data?.items ?? []) map.set(item.id, item.pinnedBaselineRunId);
+    return map;
+  }, [plans.data]);
+
+  const sorted = useMemo(() => {
+    const items = [...(runs.data?.page.items ?? [])];
+    items.sort((a, b) => (b.startedAt ?? b.createdAt).localeCompare(a.startedAt ?? a.createdAt));
+    return items;
+  }, [runs.data]);
+
+  const activeFilters = Boolean(plan || status);
+
+  function resetFilters() {
+    setPlan("");
+    setStatus("");
+  }
+
+  return (
+    <div className="page">
+      <PageHeader
+        title="Runs"
+        eyebrow="Execution history"
+        description="Every k6 execution, its verdict, and how it moved against the plan baseline."
+        actions={
+          <Link to="/plans" className="btn btn-primary btn-md">
+            <Icon name="play" size={14} />
+            <span>Launch from a plan</span>
+          </Link>
+        }
+      />
+
+      <div className="filter-bar" role="search" aria-label="Run filters">
+        <label className="filter-field">
+          <span>Plan</span>
+          <Select value={plan} onChange={(event) => setPlan(event.target.value)} aria-label="Filter by plan">
+            <option value="">All plans</option>
+            {(plans.data?.items ?? []).map((item: PlanSummary) => (
+              <option key={item.id} value={item.id}>
+                {item.name} · v{item.version ?? "?"}
+              </option>
+            ))}
+          </Select>
+        </label>
+        <label className="filter-field">
+          <span>Status</span>
+          <Select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
+            {STATUS_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </Select>
+        </label>
+        {activeFilters && (
+          <Button variant="ghost" size="sm" icon={<Icon name="x" size={13} />} onClick={resetFilters}>
+            Clear
+          </Button>
+        )}
+        <div className="filter-spacer" />
+        {runs.data && (
+          <span className="result-count">
+            {runs.data.page.total} run{runs.data.page.total === 1 ? "" : "s"}
+            {activeFilters ? " matching" : ""}
+          </span>
+        )}
+        <Button
+          variant="ghost"
+          size="sm"
+          icon={<Icon name="refresh" size={14} />}
+          onClick={() => { runs.reload(); plans.reload(); }}
+          aria-label="Refresh runs"
+        >
+          Refresh
+        </Button>
+      </div>
+
+      {runs.error !== null && <ErrorState error={runs.error} onRetry={runs.reload} />}
+
+      <Panel className="table-panel" bodyClassName="table-panel-body">
+        {runs.loading && !runs.data ? (
+          <LoadingBlock rows={8} />
+        ) : sorted.length === 0 ? (
+          <EmptyState
+            icon={<Icon name="runs" size={26} />}
+            title={activeFilters ? "No runs match these filters" : "No runs yet"}
+            description={
+              activeFilters
+                ? "Clear the plan and status filters to see the full execution history."
+                : "Open a plan and launch it against an environment to record the first run."
+            }
+            action={
+              activeFilters ? (
+                <Button variant="default" onClick={resetFilters}>Clear filters</Button>
+              ) : (
+                <Link to="/plans" className="btn btn-primary btn-md">Go to plans</Link>
+              )
+            }
+          />
+        ) : (
+          <div className="table-scroll">
+            <table className="data-table runs-table">
+              <caption className="sr-only">Runs, newest first</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Run</th>
+                  <th scope="col">Plan</th>
+                  <th scope="col">Environment</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Verdict</th>
+                  <th scope="col" className="num">RPS</th>
+                  <th scope="col">Signals</th>
+                  <th scope="col">Baseline</th>
+                  <th scope="col" className="num">Duration</th>
+                  <th scope="col" aria-label="Open" />
+                </tr>
+              </thead>
+              <tbody>
+                {sorted.map((run: RunDto) => {
+                  const comparison = runs.data?.comparisons.get(run.id) ?? null;
+                  const pinned = run.planId ? pinnedByPlan.get(run.planId) === run.id : false;
+                  const regressions = regressionCount(comparison);
+                  const duration = runDuration(run);
+                  return (
+                    <tr key={run.id}>
+                      <td className="cell-run">
+                        <Link to={`/runs/${run.id}`} className="run-link mono">
+                          {shortId(run.id)}
+                        </Link>
+                        <span className="cell-sub">{formatDateTime(run.startedAt ?? run.createdAt)}</span>
+                      </td>
+                      <td>
+                        <span className="cell-strong">{run.planName ?? "—"}</span>
+                        <span className="cell-sub">v{run.planVersion ?? "?"} · {shortId(run.planVersionId)}</span>
+                      </td>
+                      <td>{run.environmentName ?? <span className="muted">none</span>}</td>
+                      <td><StatusBadge status={run.status} /></td>
+                      <td><VerdictBadge verdict={run.verdict} /></td>
+                      <td className="num mono">{run.achievedRps === null ? "—" : formatDecimal(run.achievedRps, 1)}</td>
+                      <td>
+                        <div className="badge-row">
+                          <GeneratorBadge limited={run.generatorLimited} />
+                          {run.cancelRequested && <span className="badge badge-warn">cancel requested</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="badge-row">
+                          <BaselineBadge pinned={pinned} />
+                          <RegressionBadge count={regressions} />
+                          {!pinned && regressions === 0 && run.status === "completed" && (
+                            <span className="muted">clean</span>
+                          )}
+                          {run.status !== "completed" && <span className="muted">—</span>}
+                        </div>
+                      </td>
+                      <td className="num mono">{duration === null ? "—" : formatDuration(duration)}</td>
+                      <td className="cell-action">
+                        <Link to={`/runs/${run.id}`} className="icon-btn" aria-label={`Open run ${shortId(run.id)}`}>
+                          <Icon name="chevronRight" size={15} />
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
