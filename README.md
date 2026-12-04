@@ -63,9 +63,9 @@ pnpm --filter @kaiju/api migrate
 pnpm --filter @kaiju/api seed
 
 pnpm dev:sample      # sample API on :4100
-pnpm dev:api         # API on :4000
+KAIJU_ALLOW_PRIVATE_IMPORT=1 pnpm dev:api   # API on :4000 (private import for the demo)
 pnpm dev:web         # Vite UI on :5173
-pnpm dev:agent       # agent against http://localhost:4000
+KAIJU_AGENT_TOKEN=agent_dev_kaiju_demo_agent_token pnpm dev:agent
 ```
 
 Run a plan locally without the server:
