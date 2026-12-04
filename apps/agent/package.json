@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "start": "tsx src/main.ts",
     "build": "tsup src/index.ts --format esm --dts --clean",
     "test": "vitest run test"
   },

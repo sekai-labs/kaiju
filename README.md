@@ -3,26 +3,78 @@
 **Release the kaiju on your API.** Distributed k6 load testing, plans as data, results you can read.
 
 kaiju wraps k6 in a self-hostable platform: import an OpenAPI spec, pick endpoints, define
-plans as validated JSON, run them on agent workers, and read the results on dashboards or in
-Excel exports. The same plan JSON is edited by the UI, REST API, CLI and MCP server.
+plans as validated JSON, run them on agent workers, and read the results on dashboards, through
+the REST API, or in Excel exports. The same plan JSON is edited by the UI, REST API, CLI and
+MCP server.
 
-## Status
+## What is here
 
-Phase 1 complete: JSON Schema plan format, generic k6 runner, local agent CLI.
-See `PROGRESS.md` for the current phase and `DECISIONS.md` for recorded tradeoffs.
+- **Plans are data.** No generated k6 code. One generic `runner.js` compiles any validated
+  plan into k6 scenarios. Plans use groups (scenarios), weighted steps, reusable blocks,
+  extraction, datasets, SLOs and auto-abort.
+- **Immutable plan versions.** Every saved edit creates a version with a hash; runs store the
+  plan and encrypted environment snapshot they actually executed.
+- **Distributed agents.** Postgres queue (`FOR UPDATE SKIP LOCKED`), agent heartbeats,
+  cancel/stop, VU limits, live 5s metric windows, SSE dashboard updates.
+- **Exactly mergeable latency histograms.** Percentiles are computed from 137-bucket log
+  histograms merged across agents and windows; they are never averaged.
+- **OpenAPI import.** SSRF-safe fetch, endpoint catalog with tags/search, auth-flow detection,
+  resync with removed-in-use warnings.
+- **Campaigns and suites.** VU × rate grids, repeats with variance/drift, probes, capacity
+  curve, breakpoint gating, sequential/parallel suites.
+- **Exports.** ExcelJS Classic workbook (Summary, Timeline, Errors, Heatmap, SLO, optional Raw,
+  plan comparison) plus CSV/JSON.
+- **MCP.** Streamable HTTP server with ~20 tools for plan editing, OpenAPI import, runs,
+  results, comparison and exports.
+- **Guardrails.** Kill switch, VU/duration/rate limits, target allowlist, metadata-IP blocking,
+  approval threshold for large non-admin runs, audit log, rate-limited run/export creation.
 
-## Quickstart (local)
+## Quickstart (Docker)
+
+```bash
+docker compose up --build
+```
+
+- UI: <http://localhost:8080>
+- API: <http://localhost:4000>
+- MCP: `http://localhost:8080/mcp`
+- Sample API: <http://localhost:4100> (also serves `/openapi.json`)
+
+Seed the demo project (admin, plan, synthetic runs, baseline, demo agent token):
+
+```bash
+docker compose run --rm api pnpm --filter @kaiju/api seed
+```
+
+Log in with `admin@kaiju.local` / `kaiju-admin`. The compose agent uses
+`agent_dev_kaiju_demo_agent_token`; change `KAIJU_AGENT_TOKEN` and
+`KAIJU_JWT_SECRET`/`KAIJU_SECRET` for anything other than local use.
+
+## Quickstart (local development)
 
 ```bash
 pnpm install
-pnpm dev:sample            # bundled sample API on :4100
-pnpm kaiju run packages/schema/examples/plan.json \
-  --env packages/schema/examples/env.local.json
+docker compose -f infra/docker-compose.dev.yml up -d   # Timescale on :5433
+pnpm --filter @kaiju/api migrate
+pnpm --filter @kaiju/api seed
+
+pnpm dev:sample      # sample API on :4100
+pnpm dev:api         # API on :4000
+pnpm dev:web         # Vite UI on :5173
+pnpm dev:agent       # agent against http://localhost:4000
 ```
 
-The CLI validates the plan, writes it and its environment to a temp dir, runs the generic
-`packages/runner/k6/runner.js` under k6, aggregates the metric stream into 5s windows and
-prints per-group/per-step summaries plus the SLO verdict.
+Run a plan locally without the server:
+
+```bash
+pnpm kaiju validate packages/schema/examples/plan.json
+pnpm kaiju run packages/schema/examples/plan.json
+```
+
+`kaiju run` validates the plan, runs the generic k6 script, aggregates 5s windows and prints
+per-group/per-step summaries plus the SLO verdict. `kaiju agent start --server <url> --token
+<agent-token>` runs the distributed worker (also available as `KAIJU_AGENT_TOKEN=... pnpm
+--filter @kaiju/agent start`).
 
 ## Architecture
 
@@ -40,7 +92,7 @@ prints per-group/per-step summaries plus the SLO verdict.
               └──────┬──────┘  5s windows    └──────────────┘
                      │
               ┌──────▼──────┐
-              │ TimescaleDB │────▶ dashboards / Excel
+              │ TimescaleDB │────▶ dashboards / Excel / MCP
               └─────────────┘
 ```
 
@@ -51,21 +103,65 @@ prints per-group/per-step summaries plus the SLO verdict.
 | `@kaiju/schema` | Plan/environment/auth/suite/campaign zod schemas + JSON Schema |
 | `@kaiju/histogram` | Fixed logarithmic, exactly mergeable latency histograms |
 | `@kaiju/runner` | Generic k6 script, plan→options compiler, metric aggregation, summaries |
-| `@kaiju/importer` | SSRF-safe OpenAPI import |
+| `@kaiju/importer` | SSRF-safe OpenAPI import and auth-flow detection |
 | `@kaiju/export` | ExcelJS reports (Classic template) and CSV/JSON |
 | `@kaiju/mcp` | Streamable HTTP MCP server |
-| `@kaiju/api` | Fastify API, queue, ingest, dashboards data |
+| `@kaiju/api` | Fastify API, queue, ingest, summaries, campaigns, suites, schedules |
 | `@kaiju/web` | React + ECharts UI |
 | `@kaiju/agent` | Worker that claims runs and supervises k6 |
 | `@kaiju/cli` | `kaiju` binary |
 | `@kaiju/sample-api` | Bundled target API for demos and tests |
 
-## Plan format
+## Plans
 
-Plans are data. A plan has groups (k6 scenarios), steps (HTTP requests) with optional
-variable extraction, reusable step blocks, datasets, SLOs and an auto-abort policy.
-The canonical schema is `packages/schema/src/plan.ts`; the generated JSON Schema is
-served by the API and MCP server. See `packages/schema/examples/plan.json`.
+Plans are validated data. A plan has groups (k6 scenarios), steps (HTTP requests) with
+optional variable extraction, reusable step blocks, datasets, SLOs and an auto-abort policy.
+The canonical schema is `packages/schema/src/plan.ts`; JSON Schema is served at
+`GET /api/plans/schema` and as MCP resources. Examples live in
+`packages/schema/examples/`.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "Checkout load",
+  "baseUrl": "http://localhost:4100",
+  "groups": [
+    {
+      "id": "checkout",
+      "name": "Checkout",
+      "executor": "constant-arrival-rate",
+      "rate": 20,
+      "duration": "2m",
+      "steps": [{ "id": "create-order", "method": "POST", "path": "/orders", "weight": 1 }]
+    }
+  ],
+  "slos": [{ "id": "p95", "metric": "p95", "op": "<", "target": 300, "scope": "overall" }]
+}
+```
+
+## MCP
+
+```bash
+claude mcp add --transport http kaiju http://localhost:8080/mcp \
+  --header "Authorization: Bearer kaiju_..."
+```
+
+Create an API token in the UI (`Settings → API tokens`) or with `POST /api/tokens`. The MCP
+server is stateless and rate-limits run creation through the API. Tools cover
+`import_openapi`, `list_endpoints`, `create_plan`, `update_plan` (RFC 6902 JSON Patch),
+`validate_plan`, `add_group`, `add_step`, `set_auth`, `create_suite`, `run_plan`,
+`get_run_status`, `stop_run`, `get_results`, `compare_runs`, `export_run`, and schedule
+management. Resources expose the plan/environment/auth/suite/campaign schemas and examples.
+
+## Safety
+
+- k6 only targets the plan base URL; the API enforces a project target allowlist, blocks
+  private/metadata hosts on import, and limits VUs/duration/rate.
+- Secrets and datasets are AES-256-GCM encrypted at rest. DTOs expose secret **keys**, never
+  values; logs and exports redact them.
+- Agent tokens can only register/heartbeat/claim/ingest; they never receive DB credentials.
+- Large runs from non-admins require approval above `settings.approvalVuThreshold`.
+- Run/export/schedule/webhook creation is rate limited.
 
 ## Tests
 
@@ -73,9 +169,16 @@ served by the API and MCP server. See `packages/schema/examples/plan.json`.
 pnpm test
 ```
 
-Covered in phase 1: plan validation and defaults, plan→k6 options, SLO→threshold
-compilation, histogram merge invariants, 5s aggregation and warm-up exclusion, and a
-real k6 end-to-end run against the sample API.
+Covers plan validation/defaults, k6 option/threshold compilation, histogram merge invariants,
+5s aggregation, a real k6 end-to-end run, OpenAPI import/auth detection, Excel cell layout,
+agent protocol, API routes (plans, ingest, summary, exports, schedules/webhooks), MCP JSON
+Patch, and web client/timeline helpers.
+
+## Docs
+
+- [`docs/api.md`](docs/api.md) — REST contract, DTOs, agent protocol, MCP.
+- [`PROGRESS.md`](PROGRESS.md) — phase checklist.
+- [`DECISIONS.md`](DECISIONS.md) — recorded tradeoffs.
 
 ## License
 

@@ -31,6 +31,163 @@ async function readBody(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** OpenAPI document served at /openapi.json so the importer can be demoed locally. */
+function openApiSpec(origin: string): Record<string, unknown> {
+  return {
+    openapi: "3.0.3",
+    info: { title: "Kaiju sample API", version: "1.0.0", description: "Local demo API for kaiju load tests." },
+    servers: [{ url: origin }],
+    tags: [
+      { name: "catalog", description: "Read-only product catalog" },
+      { name: "orders", description: "Order creation" },
+      { name: "auth", description: "Demo authentication" },
+    ],
+    paths: {
+      "/health": {
+        get: {
+          operationId: "getHealth",
+          tags: ["catalog"],
+          summary: "Health check",
+          responses: { "200": { description: "OK" } },
+        },
+      },
+      "/products": {
+        get: {
+          operationId: "listProducts",
+          tags: ["catalog"],
+          summary: "List products",
+          parameters: [
+            { name: "limit", in: "query", schema: { type: "integer", default: 20, maximum: 100 } },
+          ],
+          responses: {
+            "200": {
+              description: "Product page",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      items: {
+                        type: "array",
+                        items: { $ref: "#/components/schemas/Product" },
+                      },
+                      total: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/products/{id}": {
+        get: {
+          operationId: "getProduct",
+          tags: ["catalog"],
+          summary: "Get one product",
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "integer" } }],
+          responses: {
+            "200": {
+              description: "Product",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Product" } } },
+            },
+            "404": { description: "Not found" },
+          },
+        },
+      },
+      "/orders": {
+        post: {
+          operationId: "createOrder",
+          tags: ["orders"],
+          summary: "Create an order",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/NewOrder" } } },
+          },
+          responses: {
+            "201": {
+              description: "Created",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Order" } } },
+            },
+            "422": { description: "Unknown product" },
+          },
+        },
+      },
+      "/login": {
+        post: {
+          operationId: "login",
+          tags: ["auth"],
+          summary: "Exchange credentials for a bearer token",
+          requestBody: {
+            required: true,
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Login" } } },
+          },
+          responses: {
+            "200": {
+              description: "Token",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: { token: { type: "string" }, expiresIn: { type: "integer" } },
+                  },
+                },
+              },
+            },
+            "401": { description: "Invalid credentials" },
+          },
+        },
+      },
+      "/secure/profile": {
+        get: {
+          operationId: "getProfile",
+          tags: ["auth"],
+          summary: "Current user profile",
+          security: [{ bearerAuth: [] }],
+          responses: { "200": { description: "Profile" }, "401": { description: "Unauthorized" } },
+        },
+      },
+    },
+    components: {
+      securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } },
+      schemas: {
+        Product: {
+          type: "object",
+          required: ["id", "name", "price"],
+          properties: {
+            id: { type: "integer" },
+            name: { type: "string" },
+            price: { type: "number" },
+            tags: { type: "array", items: { type: "string" } },
+          },
+        },
+        NewOrder: {
+          type: "object",
+          required: ["productId", "quantity"],
+          properties: {
+            productId: { type: "integer", example: 1 },
+            quantity: { type: "integer", minimum: 1, example: 2 },
+          },
+        },
+        Order: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            productId: { type: "integer" },
+            quantity: { type: "integer" },
+            status: { type: "string" },
+          },
+        },
+        Login: {
+          type: "object",
+          required: ["username", "password"],
+          properties: { username: { type: "string" }, password: { type: "string" } },
+        },
+      },
+    },
+  };
+}
+
 /**
  * Tiny API used for local development, tests and demos. No external calls.
  * Endpoints: /health /products /products/:id /orders /slow /error /login /secure/profile
@@ -52,6 +209,11 @@ export async function createSampleServer(port = 0): Promise<SampleServer> {
         "access-control-allow-methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
       });
       response.end();
+      return;
+    }
+
+    if (url.pathname === "/openapi.json" && method === "GET") {
+      json(response, 200, openApiSpec(`http://${request.headers.host ?? `localhost:${port}`}`));
       return;
     }
 

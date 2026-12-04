@@ -94,7 +94,7 @@ describe("plan -> k6 options", () => {
       ...makePlan().groups[0],
       id: "g",
       name: "g",
-      steps: [{ id: "s", method: "GET" as const, path: "/", weight: 1 }],
+      steps: [{ id: "s", method: "GET" as const, path: "/", weight: 1, extract: [], auth: true }],
     };
     const groups = [
       { ...base, executor: "ramping-vus" as const, startVUs: 1, stages: [{ target: 10, duration: "10s" }] },
@@ -111,7 +111,7 @@ describe("plan -> k6 options", () => {
 
   it("expands reusable blocks into steps", () => {
     const plan = makePlan();
-    plan.blocks = [{ id: "common", steps: [{ id: "health", method: "GET", path: "/health", weight: 1 }] }];
+    plan.blocks = [{ id: "common", steps: [{ id: "health", method: "GET", path: "/health", weight: 1, extract: [], auth: true }] }];
     plan.groups[0].steps = [{ block: "common" }, ...plan.groups[0].steps];
     const built = buildOptions(plan);
     const group = built.groups.find((candidate) => candidate.id === "browse");

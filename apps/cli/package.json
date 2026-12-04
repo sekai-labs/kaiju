@@ -12,6 +12,7 @@
     "build": "tsup src/index.ts --format esm --clean --banner.js \"#!/usr/bin/env node\""
   },
   "dependencies": {
+    "@kaiju/agent": "workspace:*",
     "@kaiju/runner": "workspace:*",
     "@kaiju/schema": "workspace:*"
   }

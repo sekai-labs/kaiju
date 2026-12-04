@@ -1,4 +1,4 @@
-import type { ZodError, ZodType } from "zod";
+import { z, type ZodError, type ZodTypeAny } from "zod";
 
 export class HttpError extends Error {
   constructor(
@@ -36,7 +36,7 @@ export function tooManyRequests(message: string): HttpError {
   return new HttpError(429, "rate_limited", message);
 }
 
-export function parseBody<T>(schema: ZodType<T>, body: unknown): T {
+export function parseBody<S extends ZodTypeAny>(schema: S, body: unknown): z.infer<S> {
   const result = schema.safeParse(body);
   if (result.success) return result.data;
   const error: ZodError = result.error;

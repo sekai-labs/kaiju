@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const nullableString = z.string().nullable().optional();
+const nullableString = z.string().nullable();
 
 const statusCountSchema = z.object({
   key: z.string(),
@@ -32,9 +32,9 @@ const scopeStatsSchema = z.object({
   durationSum: z.number(),
   durationMin: z.number(),
   durationMax: z.number(),
-  p50: z.number().nullable().optional(),
-  p95: z.number().nullable().optional(),
-  p99: z.number().nullable().optional(),
+  p50: z.number().nullable(),
+  p95: z.number().nullable(),
+  p99: z.number().nullable(),
   timing: timingSchema,
   timingCount: z.number().int().min(0),
   responseBytes: z.number(),

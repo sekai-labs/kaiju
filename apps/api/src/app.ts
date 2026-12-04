@@ -14,6 +14,10 @@ import { registerAgentRoutes } from "./routes/agents.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
 import { registerCampaignRoutes } from "./routes/campaigns.js";
 import { registerSuiteRoutes } from "./routes/suites.js";
+import { registerOpenApiRoutes } from "./routes/openapi.js";
+import { registerExportRoutes } from "./routes/exports.js";
+import { registerMcpRoutes } from "./routes/mcp.js";
+import { registerScheduleRoutes } from "./routes/schedules.js";
 import { registerOrchestration } from "./services/orchestrator.js";
 
 export interface BuildAppOptions {
@@ -46,19 +50,13 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     const statusCode = (error as { statusCode?: number }).statusCode;
     if (statusCode && statusCode < 500) {
       reply.code(statusCode).send({
-        error: { code: "bad_request", message: error.message },
+        error: { code: "bad_request", message: error instanceof Error ? error.message : String(error) },
       });
       return;
     }
     request.log.error({ err: error }, "unhandled request error");
     reply.code(500).send({
       error: { code: "internal_error", message: "Internal server error" },
-    });
-  });
-
-  app.setNotFoundHandler((request, reply) => {
-    reply.code(404).send({
-      error: { code: "not_found", message: `Route ${request.method} ${request.url} not found` },
     });
   });
 
@@ -78,7 +76,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     name: "kaiju",
     tagline: "Release the kaiju on your API.",
     version: "0.1.0",
-    docs: "/api/openapi.json",
+    docs: "/api/plans/schema",
   }));
 
   await registerAuthRoutes(app);
@@ -89,20 +87,26 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await registerSettingsRoutes(app);
   await registerCampaignRoutes(app);
   await registerSuiteRoutes(app);
+  await registerOpenApiRoutes(app);
+  await registerExportRoutes(app);
+  await registerMcpRoutes(app);
+  await registerScheduleRoutes(app);
   registerOrchestration();
 
   const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
-  if (existsSync(webDist)) {
+  const hasWeb = existsSync(webDist);
+  if (hasWeb) {
     await app.register(staticPlugin, { root: webDist, prefix: "/" });
-    app.setNotFoundHandler((request, reply) => {
-      if (request.method === "GET" && !request.url.startsWith("/api")) {
-        return reply.sendFile("index.html");
-      }
-      reply.code(404).send({
-        error: { code: "not_found", message: `Route ${request.method} ${request.url} not found` },
-      });
-    });
   }
+
+  app.setNotFoundHandler((request, reply) => {
+    if (hasWeb && request.method === "GET" && !request.url.startsWith("/api")) {
+      return reply.sendFile("index.html");
+    }
+    reply.code(404).send({
+      error: { code: "not_found", message: `Route ${request.method} ${request.url} not found` },
+    });
+  });
 
   return app;
 }

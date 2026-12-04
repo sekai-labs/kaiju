@@ -69,7 +69,7 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
     projectId: payload.projectId,
     role: payload.role,
     email: payload.email,
-    scopes: ["read", "write", "run"],
+    scopes: ["read", "write", "run", "mcp"],
   };
 }
 

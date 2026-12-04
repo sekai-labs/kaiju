@@ -2,9 +2,10 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authenticate, authenticateAny, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
-import { many, one } from "../db.js";
+import { many, one, query } from "../db.js";
 import { badRequest, notFound, parseBody } from "../errors.js";
 import { ingestAgentSamples, ingestBatch } from "../ingest.js";
+import { enforceRateLimit } from "../services/rate-limit.js";
 import {
   computeAndStoreSummary,
   getComparison,
@@ -63,7 +64,7 @@ const annotationSchema = z.object({
 const listQuerySchema = z.object({
   planId: z.string().uuid().optional(),
   campaignId: z.string().uuid().optional(),
-  status: z.enum(["queued", "running", "completed", "failed", "cancelled"]).optional(),
+  status: z.enum(["queued", "pending", "running", "completed", "failed", "cancelled"]).optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
@@ -71,6 +72,7 @@ const listQuerySchema = z.object({
 export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/runs", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request, reply) => {
     const body = parseBody(createRunSchema, request.body);
+    enforceRateLimit(request.auth!.projectId, "run.create", 30, 60_000);
     const dto = await createRun({
       projectId: request.auth!.projectId,
       userId: request.auth!.userId,
@@ -133,7 +135,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     const { id } = request.params as { id: string };
     await getRunRow(id, request.auth!.projectId);
     const summary = (await getStoredSummary(id)) ?? (await computeAndStoreSummary(id));
-    const items = Object.entries(summary.steps).map(([stepId, step]) => ({ stepId, ...step }));
+    const items = Object.entries(summary.steps).map(([stepId, step]) => ({ ...step, stepId }));
     items.sort((a, b) => b.requests - a.requests);
     return { items, groups: summary.groups };
   });
@@ -283,6 +285,18 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
         userId: request.auth!.userId,
         createdAt: row?.created_at.toISOString(),
       };
+    },
+  );
+
+  app.get(
+    "/api/approvals",
+    { preHandler: [authenticate, requireRole("admin")] },
+    async (request) => {
+      const rows = await many<RunRow>(
+        "select * from runs where project_id = $1 and status = 'pending' order by created_at desc limit 200",
+        [request.auth!.projectId],
+      );
+      return { items: rows.map(runToDto) };
     },
   );
 

@@ -10,7 +10,7 @@ export class K6JsonStream {
   private remainder = "";
   private decoder = new StringDecoder("utf8");
   private timer: NodeJS.Timeout | null = null;
-  private reading = false;
+  private active: Promise<void> | null = null;
   private closed = false;
 
   constructor(
@@ -26,9 +26,17 @@ export class K6JsonStream {
     this.timer.unref?.();
   }
 
-  async drain(): Promise<void> {
-    if (this.reading || this.closed) return;
-    this.reading = true;
+  /** Read all bytes available now. Concurrent calls share one read. */
+  drain(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    if (this.active) return this.active;
+    this.active = this.readAvailable().finally(() => {
+      this.active = null;
+    });
+    return this.active;
+  }
+
+  private async readAvailable(): Promise<void> {
     try {
       const handle = await open(this.path, "r");
       try {
@@ -47,18 +55,21 @@ export class K6JsonStream {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") throw error;
-    } finally {
-      this.reading = false;
     }
   }
 
+  /** Drain until the file stops growing, then flush the decoder and remainder. */
   async stop(): Promise<void> {
     if (this.closed) return;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
-    await this.drain();
+    for (let pass = 0; pass < 5; pass += 1) {
+      const before = this.offset;
+      await this.drain();
+      if (this.offset === before) break;
+    }
     this.remainder += this.decoder.end();
     this.processLines();
     if (this.remainder.trim().length > 0) {

@@ -6,6 +6,7 @@ import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one, withTransaction } from "../db.js";
 import { badRequest, notFound, parseBody } from "../errors.js";
+import type { RunRow } from "../types.js";
 
 const createSchema = z.object({
   name: z.string().min(1).max(200),

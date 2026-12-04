@@ -73,7 +73,7 @@ EnvironmentDto:
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/api/runs` | `{planVersionId, environmentId?, overrides?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. Applies guardrails, stores encrypted env snapshot, queues `run.execute`. |
+| POST | `/api/runs` | `{planVersionId, environmentId?, overrides?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. Applies guardrails, stores encrypted env snapshot, queues the run for an agent (or `pending` above the approval threshold). |
 | GET | `/api/runs` | `?planId&campaignId&status&limit&offset` → `{items,total}` |
 | GET | `/api/runs/:id` | `{run, summary, comparison, annotations}` |
 | GET | `/api/runs/:id/summary` | `RunSummary` (shape below) |

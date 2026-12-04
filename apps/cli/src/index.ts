@@ -14,6 +14,7 @@ import {
   type Plan,
 } from "@kaiju/schema";
 import { runK6, buildOptions, applyOverrides, type RunSummary, type WindowBatch } from "@kaiju/runner";
+import { commandAgent } from "./agent.js";
 
 type FlagValue = string | boolean | string[];
 
@@ -202,6 +203,7 @@ Usage:
   kaiju run <plan.json> [options]      Run a plan with the local k6 agent
   kaiju validate <plan.json>           Validate a plan against the JSON Schema
   kaiju schema [plan|environment|auth|suite|campaign]
+  kaiju agent start --server <url> --token <token> [options]
 
 Run options:
   --env <env.json>        Environment file (baseUrl, variables, secrets, auth, datasets)
@@ -216,6 +218,16 @@ Run options:
   --json                  Print the merged summary as JSON
   --dry-run               Print compiled k6 options and exit
   --verbose               Stream k6 logs and 5s window updates
+
+Agent options:
+  --server <url>          kaiju API base URL
+  --token <token>         agent token (agent_...) or an API/JWT token for self-registration
+  --name <name>           agent name (defaults to hostname)
+  --region <region>       region label
+  --labels k=v,k2=v2      extra labels
+  --max-vus <n>           maximum VUs this agent accepts
+  --k6 <path>             k6 binary
+  --once                  claim and run one job, then exit
 `;
 }
 
@@ -361,6 +373,9 @@ async function main(): Promise<void> {
         break;
       case "schema":
         code = commandSchema(args);
+        break;
+      case "agent":
+        code = await commandAgent(args.positional, args.flags);
         break;
       case "help":
       default:

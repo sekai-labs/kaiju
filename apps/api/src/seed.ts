@@ -4,7 +4,7 @@ import type { Plan } from "@kaiju/schema";
 import { validateAuthProfile, validatePlan } from "@kaiju/schema";
 import { addValue, createBuckets, mergeBuckets, percentile } from "@kaiju/histogram";
 import type { ScopeStats, WindowBatch } from "@kaiju/runner";
-import { encryptJson, hashPassword } from "./crypto.js";
+import { encryptJson, hashPassword, hashToken } from "./crypto.js";
 import { closePool, one, query } from "./db.js";
 import { ingestAgentSamples, ingestBatch } from "./ingest.js";
 import { completeRun, createRun } from "./services/runs.js";
@@ -12,6 +12,7 @@ import type { RunDto } from "./types.js";
 
 const ADMIN_EMAIL = process.env.KAIJU_SEED_EMAIL ?? "admin@kaiju.local";
 const ADMIN_PASSWORD = process.env.KAIJU_SEED_PASSWORD ?? "kaiju-admin";
+const AGENT_TOKEN = process.env.KAIJU_SEED_AGENT_TOKEN ?? "agent_dev_kaiju_demo_agent_token";
 
 interface RunScenario {
   label: string;
@@ -361,7 +362,7 @@ async function ensureAuthProfile(projectId: string, userId: string): Promise<str
 }
 
 function demoPlan(): Plan {
-  const plan: Plan = {
+  const plan = {
     schemaVersion: 1,
     name: "Demo API load (5m)",
     description: "Seed plan used by the demo dashboard: steady browsing plus checkout traffic.",
@@ -521,9 +522,20 @@ async function seedRun(
   return completed.run;
 }
 
+async function ensureAgent(projectId: string): Promise<void> {
+  await query(
+    `insert into agents (project_id, name, region, labels, max_vus, status, token_hash)
+     values ($1, 'demo-agent', 'local', $2, 200, 'offline', $3)
+     on conflict (project_id, name) do update
+       set token_hash = excluded.token_hash, max_vus = excluded.max_vus`,
+    [projectId, JSON.stringify({ runtime: "docker" }), hashToken(AGENT_TOKEN)],
+  );
+}
+
 async function main(): Promise<void> {
   const { projectId, userId } = await ensureProject();
   const environmentId = await ensureEnvironment(projectId, userId);
+  await ensureAgent(projectId);
   await ensureAuthProfile(projectId, userId);
   await query(
     "update environments set auth_profile_id = (select id from auth_profiles where project_id = $1 and name = 'Demo login') where id = $2",
@@ -555,6 +567,7 @@ async function main(): Promise<void> {
   console.log(`  email:    ${ADMIN_EMAIL}`);
   console.log(`  password: ${ADMIN_PASSWORD}`);
   console.log(`  plan:     ${plan.name} (${planId})`);
+  console.log(`  agent:    demo-agent token ${AGENT_TOKEN}`);
   console.log(`  sample API: http://localhost:4100 (pnpm dev:sample)`);
 }
 
