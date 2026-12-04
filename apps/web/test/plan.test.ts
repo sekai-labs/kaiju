@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   EXECUTORS,
   EXECUTOR_FIELDS,
+  SELECTIONS,
   TEST_TYPES,
   applyTestType,
   defaultGroup,
@@ -95,6 +96,10 @@ describe("test type presets", () => {
     for (const preset of TEST_TYPES) {
       const timeout = testTypeTimeout(preset.value);
       expect(timeout).toMatch(/^\d+(?:\.\d+)?(ms|s|m|h)$/);
+      const next = applyTestType(group, preset.value);
+      expect(next.id).toBe("browse");
+      expect(next.name).toBe("Browse");
+      expect(next.steps).toEqual(group.steps);
     }
     expect(durationToSeconds(testTypeTimeout("soak"))).toBeGreaterThanOrEqual(60 * 60);
   });

@@ -10,12 +10,17 @@ MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds 
 ## What is here
 
 - **Plans are data.** No generated k6 code. One generic `runner.js` compiles any validated
-  plan into k6 scenarios. Plans use groups (scenarios), weighted steps, reusable blocks,
-  extraction, datasets, SLOs and auto-abort.
+  plan into k6 scenarios. Plans use groups (scenarios), step selection modes
+  (`sequential`, `weighted`, `random`, `round-robin`, `shuffle`, `parallel`), per-endpoint
+  rate groups, reusable blocks, setup/teardown, extraction, datasets, SLOs and auto-abort.
 - **Immutable plan versions.** Every saved edit creates a version with a hash; runs store the
   plan and encrypted environment snapshot they actually executed.
 - **Distributed agents.** Postgres queue (`FOR UPDATE SKIP LOCKED`), agent heartbeats,
-  cancel/stop, VU limits, live 5s metric windows, SSE dashboard updates.
+  cancel/stop, VU limits, live 5s metric windows, SSE dashboard updates. A plan can run on one
+  agent or shard one run across all/selected agents with k6 execution segments; metrics merge
+  into one summary.
+- **SSO.** Local email/password plus Google, GitHub and custom OIDC (Pocket ID, Keycloak,
+  Authentik) configured in Settings; state + PKCE, no external auth service required.
 - **Exactly mergeable latency histograms.** Percentiles are computed from 137-bucket log
   histograms merged across agents and windows; they are never averaged.
 - **OpenAPI import.** SSRF-safe fetch, endpoint catalog with tags/search, auth-flow detection,
