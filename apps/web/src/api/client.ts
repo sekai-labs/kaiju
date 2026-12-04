@@ -4,6 +4,9 @@ import type {
   AuditEntry,
   AuthProfileConfig,
   AuthProfileDto,
+  AuthProviderDto,
+  AuthProviderInput,
+  AuthProviderSummary,
   CampaignDetail,
   CampaignInput,
   CampaignSummary,
@@ -256,6 +259,26 @@ export const api = {
 
   me(signal?: AbortSignal): Promise<MeResponse> {
     return request<MeResponse>("/api/me", { signal });
+  },
+
+  listPublicProviders(signal?: AbortSignal): Promise<{ items: AuthProviderSummary[] }> {
+    return request<{ items: AuthProviderSummary[] }>("/api/auth/providers", { auth: false, signal });
+  },
+
+  listAuthProviders(signal?: AbortSignal): Promise<{ items: AuthProviderDto[] }> {
+    return request<{ items: AuthProviderDto[] }>("/api/auth/providers", { signal });
+  },
+
+  createAuthProvider(body: AuthProviderInput): Promise<AuthProviderDto> {
+    return request<AuthProviderDto>("/api/auth/providers", { method: "POST", body });
+  },
+
+  updateAuthProvider(id: string, body: Partial<AuthProviderInput>): Promise<AuthProviderDto> {
+    return request<AuthProviderDto>(`/api/auth/providers/${id}`, { method: "PATCH", body });
+  },
+
+  deleteAuthProvider(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/auth/providers/${id}`, { method: "DELETE" });
   },
 
   /* -------------------------------- runs -------------------------------- */

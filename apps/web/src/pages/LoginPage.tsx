@@ -1,12 +1,26 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
-import { errorMessage } from "../api/client";
+import { api, errorMessage } from "../api/client";
+import type { AuthProviderSummary } from "../api/types";
 import { Button, Field, FormError, Input } from "../components/ui";
 import { Icon } from "../components/Icon";
 
+function ssoErrorMessage(code: string): string {
+  switch (code) {
+    case "access_denied":
+      return "The identity provider cancelled the sign-in.";
+    case "invalid_state":
+      return "This sign-in link expired or was already used. Start again.";
+    case "oauth_failed":
+      return "The identity provider could not complete sign-in.";
+    default:
+      return "Single sign-on failed. Try again or use your password.";
+  }
+}
+
 export function LoginPage() {
-  const { login } = useAuth();
+  const { login, loginWithToken } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/runs";
@@ -14,6 +28,43 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [providers, setProviders] = useState<AuthProviderSummary[]>([]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const token = params.get("token");
+    const oauthError = params.get("error");
+    const returnTo = params.get("returnTo");
+    if (token || oauthError) {
+      window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+    if (token) {
+      setCompleting(true);
+      loginWithToken(token)
+        .then(() => {
+          const target = returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : from;
+          navigate(target, { replace: true });
+        })
+        .catch((cause: unknown) => setError(cause))
+        .finally(() => setCompleting(false));
+    } else if (oauthError) {
+      setError(new Error(ssoErrorMessage(oauthError)));
+    }
+
+    let cancelled = false;
+    api
+      .listPublicProviders()
+      .then((response) => {
+        if (!cancelled) setProviders(response.items);
+      })
+      .catch(() => {
+        // Password sign-in remains available when provider discovery fails.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [loginWithToken, navigate, from]);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -75,6 +126,26 @@ export function LoginPage() {
             </FormError>
           )}
 
+          {completing && <p className="muted login-completing" role="status">Completing single sign-on…</p>}
+
+          {providers.length > 0 && (
+            <div className="login-providers">
+              {providers.map((provider) => (
+                <a
+                  key={provider.id}
+                  className="btn btn-default btn-md login-provider"
+                  href={`/api/auth/oauth/${provider.id}/start?return_to=${encodeURIComponent(from)}`}
+                >
+                  <span className={`provider-glyph provider-glyph-${provider.type}`} aria-hidden="true">
+                    {provider.type === "google" ? "G" : provider.type === "github" ? "GH" : "SSO"}
+                  </span>
+                  <span>Continue with {provider.name}</span>
+                </a>
+              ))}
+              <div className="login-divider" aria-hidden="true"><span>or use email</span></div>
+            </div>
+          )}
+
           <Field label="Email" htmlFor="email" required>
             <Input
               id="email"
@@ -85,7 +156,7 @@ export function LoginPage() {
               onChange={(event) => setEmail(event.target.value)}
               placeholder="operator@example.com"
               required
-              autoFocus
+              autoFocus={providers.length === 0}
             />
           </Field>
 
@@ -108,7 +179,7 @@ export function LoginPage() {
             loading={submitting}
             icon={submitting ? undefined : <Icon name="chevronRight" size={15} />}
             className="login-submit"
-            disabled={!email || !password}
+            disabled={!email || !password || completing}
           >
             Open control plane
           </Button>

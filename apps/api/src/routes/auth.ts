@@ -11,6 +11,7 @@ import {
 import { authenticate, requireRole } from "../auth.js";
 import { many, one } from "../db.js";
 import { conflict, notFound, parseBody, unauthorized } from "../errors.js";
+import { registerOAuthRoutes } from "./oauth.js";
 
 const registerSchema = z.object({
   email: z.string().email(),
@@ -168,4 +169,6 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     if (!result) throw notFound("Token not found");
     return { ok: true };
   });
+
+  await registerOAuthRoutes(app);
 }

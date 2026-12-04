@@ -3023,6 +3023,144 @@ textarea:focus-visible {
   border-top: 1px solid var(--line);
 }
 
+.login-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login-provider {
+  justify-content: flex-start;
+  height: 36px;
+  padding: 0 12px;
+  gap: 10px;
+  text-align: left;
+}
+
+.provider-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  background: var(--bg-deep);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.provider-glyph-google { color: var(--accent); }
+.provider-glyph-github { color: var(--text); }
+.provider-glyph-oidc { color: var(--cyan); }
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 0;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.login-completing {
+  font-size: 11px;
+}
+
+/* ---------------------------- sso settings ------------------------------- */
+
+.sso-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.sso-provider {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.sso-provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sso-provider-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.sso-provider-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sso-provider-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.sso-provider-meta code {
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.sso-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sso-redirect {
+  display: block;
+  margin-top: 3px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--bg-deep);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  word-break: break-all;
+}
+
+.sso-form {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
 .splash {
   min-height: 100vh;
   display: flex;
