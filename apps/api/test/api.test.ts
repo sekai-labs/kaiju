@@ -81,6 +81,20 @@ describe("API integration", () => {
   let versionId = "";
   let runId = "";
 
+  async function createVusOnlyPlanVersion(name: string): Promise<string> {
+    const vusOnly = structuredClone(EXAMPLE_PLAN);
+    vusOnly.name = name;
+    vusOnly.groups = [vusOnly.groups[0]];
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/plans",
+      headers: auth(),
+      payload: { name, plan: vusOnly },
+    });
+    expect(created.statusCode).toBe(201);
+    return created.json().currentVersionId;
+  }
+
   it("rejects invalid plans with schema issues", async () => {
     const response = await app.inject({
       method: "POST",
@@ -273,23 +287,68 @@ describe("API integration", () => {
     expect(fetched.statusCode).toBe(200);
     expect(fetched.json().items[0].label).toBe("smoke");
 
-    const vusOnly = structuredClone(EXAMPLE_PLAN);
-    vusOnly.name = "VU-only plan";
-    vusOnly.groups = [vusOnly.groups[0]];
-    const vusPlan = await app.inject({
-      method: "POST",
-      url: "/api/plans",
-      headers: auth(),
-      payload: { name: "VU-only plan", plan: vusOnly },
-    });
+    const vusVersionId = await createVusOnlyPlanVersion("VU-only plan");
     const rejected = await app.inject({
       method: "POST",
       url: "/api/campaigns",
       headers: auth(),
       payload: {
         name: "Invalid RPS campaign",
-        planVersionId: vusPlan.json().currentVersionId,
+        planVersionId: vusVersionId,
         rpsLevels: [50],
+        repeats: 1,
+      },
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error.message).toContain("constant-arrival-rate");
+  });
+
+  it("expands an arrival-rate plan into the full VU × RPS grid", async () => {
+    const campaign = await app.inject({
+      method: "POST",
+      url: "/api/campaigns",
+      headers: auth(),
+      payload: {
+        name: "Arrival grid campaign",
+        planVersionId: versionId,
+        vuLevels: [5, 10],
+        rpsLevels: [10, 20],
+        repeats: 1,
+        randomize: false,
+      },
+    });
+    expect(campaign.statusCode).toBe(201);
+    expect(campaign.json().runs).toHaveLength(4);
+
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/campaigns/${campaign.json().id}`,
+      headers: auth(),
+    });
+    expect(detail.statusCode).toBe(200);
+    const cells = detail
+      .json()
+      .runs.map((run: { cell: { vus: number | null; rps: number | null } }) => `${run.cell.vus}x${run.cell.rps}`)
+      .sort();
+    expect(cells).toEqual(["10x10", "10x20", "5x10", "5x20"]);
+  });
+
+  it("rejects breakpoint campaigns for VU-only plans", async () => {
+    const vusVersionId = await createVusOnlyPlanVersion("VU-only breakpoint plan");
+    const rejected = await app.inject({
+      method: "POST",
+      url: "/api/campaigns",
+      headers: auth(),
+      payload: {
+        name: "Invalid breakpoint campaign",
+        planVersionId: vusVersionId,
+        breakpoint: {
+          startRps: 1,
+          stepRps: 1,
+          maxRps: 5,
+          stepDuration: "10s",
+          maxVus: 10,
+        },
         repeats: 1,
       },
     });

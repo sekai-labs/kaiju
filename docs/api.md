@@ -110,6 +110,10 @@ vus, errorRate, timeoutRate, rps, durationSeconds, p50, p90, p95, p99, avg, min,
 histogram:number[], timing:{blocked,connecting,tls,sending,waiting,receiving},
 responseBytes, responseSizeAvg, status:{[code]:{count,category}}, clipped}`.
 
+`rps`, `achievedRps` and every throughput field are **requests per second**. Exports also
+report observed requests per minute (`RPM`) alongside RPS; never treat an `RPS` value as
+per-minute.
+
 Verdict: `{status:"pass"|"fail"|"inconclusive", reasons:string[], slos:[{id,metric,op,target,actual,passed,scope,description?,note?}]}`.
 
 Comparison: `{currentRunId, baselineRunId, currentVerdict, baselineVerdict, pinned,
@@ -182,6 +186,12 @@ Cells carry `variance` (median/min/max/stddev) and `drift` when repeated. Capaci
 `{points,maxSustainableRps,kneeRps}`; breakpoint mode gates each stage on the previous
 stage's SLO verdict.
 
+`rpsLevels` and `breakpoint` are requests per second and are only honoured by
+`constant-arrival-rate` / `ramping-arrival-rate` groups (targeted by `matrix: true` when any
+group sets it). If no targeted group uses an arrival-rate executor, campaign creation returns
+400 instead of silently running at whatever the VUs allow. `vuLevels` alone still creates a
+grid for VU/iteration plans.
+
 ## Suites
 
 | Method | Path | Notes |
@@ -206,6 +216,11 @@ an Excel report modeled on the Python API benchmark report: Plan comparison firs
 summary + endpoint comparison), then one sheet per run with title/subtitle strips, metadata
 grid, KPI tiles, failure distribution and endpoint performance tables. Timeline, Errors,
 Heatmap, SLO and optional Raw follow. `template: "classic"` selects the previous layout.
+
+Rate columns are explicit: the stage summary and endpoint tables show **Target RPS**,
+**Observed RPS** and **Observed RPM**; the per-run metadata grid shows Target RPS, Measured
+RPS and Measured RPM. CSV appends `targetRps` and `rpm` columns without renaming existing
+ones, and JSON adds a `rate: {targetRps, observedRps, observedRpm}` object per run.
 
 ## Scheduling and CI
 

@@ -110,8 +110,13 @@ executor manually.
 
 Only `constant-arrival-rate` and `ramping-arrival-rate` groups honour RPS overrides.
 `constant-vus`, `ramping-vus`, `per-vu-iterations` and `shared-iterations` send whatever their
-VUs/iterations allow, so entering RPS for those plans is rejected by the campaign API and
-warned about in the UI. Use a rate-based load preset when you need a target RPS.
+VUs/iterations allow, so entering RPS levels or breakpoint mode for those plans is rejected by
+the campaign API and warned about in the UI. Use a rate-based load preset when you need a
+target RPS.
+
+Exports and run summaries never mix the units: observed throughput is shown as both **RPS**
+and **RPM**, each labelled explicitly. If a run shows about `1 RPS`, that is `60 RPM` — a
+target entered as `200` means `200 RPS` (`12,000 RPM`), not `200 RPM`.
 
 ### Import endpoints from OpenAPI
 
@@ -166,9 +171,12 @@ stage-based benchmarks: 20 RPS → 50 RPS → 100 RPS, smoke → load, etc.
 
 1. **Campaigns → New campaign**.
 2. Pick a plan version and optional environment.
-3. Enter VU levels and RPS levels, e.g. `5, 10, 20` × `10, 25, 50`.
+3. Enter VU levels and RPS levels, e.g. `5, 10, 20` × `10, 25, 50`. RPS levels are
+   requests per second.
 4. Set repeats (variance/drift), enable randomization if order matters.
-5. Optionally add a baseline probe and breakpoint mode.
+5. Optionally add a baseline probe and breakpoint mode. Breakpoint mode requires an
+   arrival-rate group; VU-only plans reject RPS levels and breakpoint mode instead of
+   silently ignoring the rate.
 6. Click **Create campaign (N runs)**.
 
 Campaign detail shows the capacity curve, knee point, endpoint × cell heatmap, variance
@@ -201,6 +209,9 @@ Use **Export** from a run, a campaign, or selected runs on the Runs page.
 - Sheets: **Plan comparison**, one sheet per run, **Timeline**, **Errors**, **Heatmap**,
   **SLO verdict**.
 - Per-run sheet: KPI tiles, metadata, failure distribution, endpoint performance.
+- Rate columns are labelled **Target RPS**, **Observed RPS** and **Observed RPM**; per-run
+  metadata shows Measured RPS and Measured RPM. CSV appends `targetRps`/`rpm`; JSON adds a
+  `rate` object per run.
 - `classic` template remains available through the API (`template: "classic"`).
 - Formats: `xlsx`, `csv`, `json`; optional raw windows.
 

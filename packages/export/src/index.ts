@@ -13,6 +13,7 @@ export { buildClassicWorkbook } from "./workbook.js";
 export { buildDetailedWorkbook } from "./detailed.js";
 export { buildCsv } from "./csv.js";
 export { buildJson } from "./json.js";
+export { observedRpm } from "./helpers.js";
 
 /** Builds the report-style workbook by default; pass `template: "classic"` for the legacy layout. */
 export async function buildWorkbook(

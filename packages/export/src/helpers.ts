@@ -36,6 +36,20 @@ export function targetRps(run: ExportRunData): number | null {
   return cellNumber(run.run.cell, ["targetRps", "rps", "rate", "target_rps"]);
 }
 
+/**
+ * Observed throughput in requests per minute, derived from the request count
+ * and the measured duration. Returns null when the duration is unusable.
+ */
+export function observedRpm(
+  requests: number | null | undefined,
+  durationSeconds: number | null | undefined,
+): number | null {
+  const totalRequests = finiteNumber(requests);
+  const duration = finiteNumber(durationSeconds);
+  if (totalRequests === null || duration === null || duration <= 0) return null;
+  return (totalRequests / duration) * 60;
+}
+
 export function targetVus(run: ExportRunData, summary: ScopeSummary): number {
   const configured = cellNumber(run.run.cell, ["vus", "targetVus", "target_vus"]);
   return configured ?? (summary.vus > 0 ? summary.vus : 0);

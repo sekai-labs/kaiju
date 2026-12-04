@@ -1,3 +1,4 @@
+import { observedRpm, targetRps } from "./helpers.js";
 import { redactSecrets, sanitizeSnippet, sanitizeValue } from "./sanitize.js";
 import type { ExportRunData } from "./types.js";
 
@@ -13,6 +14,12 @@ export function buildJson(runs: ExportRunData[]): string {
         cell: data.run.cell ? sanitizeValue(data.run.cell) : null,
       },
       summary: data.summary,
+      /** Additive rate metadata; existing fields keep their names. */
+      rate: {
+        targetRps: targetRps(data),
+        observedRps: data.summary.overall.rps,
+        observedRpm: observedRpm(data.summary.overall.requests, data.summary.overall.durationSeconds),
+      },
       timeline: data.timeline,
       errors: data.errors.map((error) => ({
         ...error,
