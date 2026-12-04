@@ -559,6 +559,19 @@ export const api = {
     return request<{ items: AgentDto[] }>("/api/agents", { signal });
   },
 
+  registerAgent(body: {
+    name: string;
+    region?: string;
+    maxVus?: number;
+    labels?: Record<string, string>;
+    version?: string;
+  }): Promise<{ agent: AgentDto; token: string; note: string }> {
+    return request<{ agent: AgentDto; token: string; note: string }>("/api/agents/register", {
+      method: "POST",
+      body,
+    });
+  },
+
   /**
    * Subscribes to the agent fleet SSE endpoint. EventSource cannot attach bearer
    * headers, so parse the fetch stream directly.

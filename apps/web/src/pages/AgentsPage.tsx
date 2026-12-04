@@ -1,9 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
+import { api, errorMessage } from "../api/client";
 import type { AgentDto } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Badge, Button, EmptyState, LoadingBlock, Panel, type BadgeTone } from "../components/ui";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  Field,
+  FormError,
+  Input,
+  LoadingBlock,
+  Modal,
+  Panel,
+  type BadgeTone,
+} from "../components/ui";
 import { Icon } from "../components/Icon";
 import { formatDateTime, formatInt, formatRelative } from "../lib/format";
 import { PageHeader } from "./PageHeader";
@@ -28,6 +39,82 @@ export function AgentsPage() {
   const agents = useResource((signal) => api.listAgents(signal), []);
   const [live, setLive] = useState<AgentDto[] | null>(null);
   const [streamError, setStreamError] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [region, setRegion] = useState("local");
+  const [maxVus, setMaxVus] = useState("500");
+  const [labelsText, setLabelsText] = useState("runtime=docker");
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
+  const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  function openAdd(): void {
+    setCreated(null);
+    setFormError(null);
+    setName("");
+    setRegion("local");
+    setMaxVus("500");
+    setLabelsText("runtime=docker");
+    setCopied(false);
+    setAddOpen(true);
+  }
+
+  function closeAdd(): void {
+    setAddOpen(false);
+    setCreated(null);
+    setFormError(null);
+  }
+
+  async function createAgent(): Promise<void> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setFormError(new Error("Agent name is required."));
+      return;
+    }
+    const parsedMaxVus = Number(maxVus);
+    if (!Number.isInteger(parsedMaxVus) || parsedMaxVus < 1) {
+      setFormError(new Error("Max VUs must be a positive integer."));
+      return;
+    }
+    const labels: Record<string, string> = {};
+    for (const pair of labelsText.split(",")) {
+      const part = pair.trim();
+      if (!part) continue;
+      const separator = part.indexOf("=");
+      if (separator === -1) {
+        setFormError(new Error(`Invalid label "${part}"; use key=value.`));
+        return;
+      }
+      labels[part.slice(0, separator).trim()] = part.slice(separator + 1).trim();
+    }
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const result = await api.registerAgent({
+        name: trimmed,
+        region: region.trim() || undefined,
+        maxVus: parsedMaxVus,
+        labels,
+      });
+      setCreated({ name: result.agent.name, token: result.token });
+      agents.reload();
+    } catch (cause) {
+      setFormError(cause);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function copyToken(): Promise<void> {
+    if (!created) return;
+    try {
+      await navigator.clipboard.writeText(created.token);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -53,9 +140,14 @@ export function AgentsPage() {
         eyebrow="Execution fleet"
         description="Agents claim queued runs, stream metric windows and report generator health. This view updates live as work is claimed and finished."
         actions={
-          <Button variant="ghost" icon={<Icon name="refresh" size={14} />} onClick={agents.reload} loading={agents.loading}>
-            Refresh
-          </Button>
+          <>
+            <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={openAdd}>
+              Add agent
+            </Button>
+            <Button variant="ghost" icon={<Icon name="refresh" size={14} />} onClick={agents.reload} loading={agents.loading}>
+              Refresh
+            </Button>
+          </>
         }
       />
 
@@ -180,6 +272,109 @@ export function AgentsPage() {
       <p className="page-footnote">
         <Icon name="shield" size={13} /> Agent tokens are scoped to agent routes and run ingest; they never hold database credentials.
       </p>
+
+      <Modal
+        open={addOpen}
+        onClose={closeAdd}
+        title={created ? "Agent created" : "Add agent"}
+        width={560}
+        footer={
+          created ? (
+            <Button variant="primary" onClick={closeAdd}>
+              Done
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" onClick={closeAdd}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => void createAgent()}
+                loading={submitting}
+                icon={<Icon name="plus" size={14} />}
+              >
+                Create agent
+              </Button>
+            </>
+          )
+        }
+      >
+        {created ? (
+          <div className="agent-created">
+            <p>
+              Agent <strong>{created.name}</strong> was registered. Copy its token now — it is shown once and
+              cannot be retrieved again.
+            </p>
+            <pre className="token-box">{created.token}</pre>
+            <div className="form-actions">
+              <Button variant="default" onClick={() => void copyToken()} icon={<Icon name="check" size={14} />}>
+                {copied ? "Copied" : "Copy token"}
+              </Button>
+            </div>
+            <p className="field-hint">
+              Start it with <span className="mono">KAIJU_AGENT_TOKEN=… KAIJU_AGENT_NAME={created.name}</span>. Rotate
+              the token by registering the same name again.
+            </p>
+          </div>
+        ) : (
+          <div className="agent-form">
+            {formError !== null && (
+              <FormError>
+                <strong>Agent was not created</strong>
+                <p>{errorMessage(formError)}</p>
+              </FormError>
+            )}
+            <Field label="Name" htmlFor="agent-name" hint="Unique per project; used to identify the worker." required>
+              <Input
+                id="agent-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="agent-2"
+                autoFocus
+              />
+            </Field>
+            <div className="agent-form-row">
+              <Field label="Region" htmlFor="agent-region" hint="Free-form, e.g. local or ap-southeast-1.">
+                <Input
+                  id="agent-region"
+                  value={region}
+                  onChange={(event) => setRegion(event.target.value)}
+                  placeholder="local"
+                  className="mono"
+                />
+              </Field>
+              <Field label="Max VUs" htmlFor="agent-max-vus" hint="Largest run this agent will claim.">
+                <Input
+                  id="agent-max-vus"
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={maxVus}
+                  onChange={(event) => setMaxVus(event.target.value)}
+                />
+              </Field>
+            </div>
+            <Field
+              label="Labels"
+              htmlFor="agent-labels"
+              hint="Optional comma-separated key=value pairs."
+            >
+              <Input
+                id="agent-labels"
+                value={labelsText}
+                onChange={(event) => setLabelsText(event.target.value)}
+                placeholder="runtime=docker,network=private"
+                className="mono"
+              />
+            </Field>
+            <p className="field-hint">
+              The agent will poll the orchestration API, claim queued runs up to its VU cap, and stream status,
+              metrics and logs until completion.
+            </p>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

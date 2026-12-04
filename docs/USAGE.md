@@ -182,7 +182,10 @@ Export jobs are queued; the UI polls until the file is ready.
 The running Docker agent is **`kaiju-agent-1`**, online with a 500 VU cap. Its token is stored
 in `.env` as `KAIJU_AGENT_TOKEN`.
 
-Add another agent:
+Add an agent from the UI: **Agents → Add agent**, enter name/region/max VUs/labels, then copy
+the token shown once and start the worker with it.
+
+Add another agent from the API:
 
 ```bash
 # 1. Create the agent and receive a write-once token
