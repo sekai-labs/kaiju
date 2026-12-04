@@ -18,9 +18,7 @@ export const EXECUTOR_FIELDS: Record<string, string[]> = {
   "shared-iterations": ["vus", "iterations", "maxDuration"],
 };
 
-const ALL_EXECUTOR_FIELDS = Array.from(new Set(Object.values(EXECUTOR_FIELDS).flat())).filter(
-  (field) => field !== "timeUnit",
-);
+const ALL_EXECUTOR_FIELDS = Array.from(new Set(Object.values(EXECUTOR_FIELDS).flat()));
 
 export function stripExecutorFields(group: PlanGroup): PlanGroup {
   const copy: PlanGroup = { ...group };
@@ -145,10 +143,16 @@ export function testTypeTimeout(type: TestType): string {
     case "spike":
       return "5m";
     case "soak":
-      return "1h5m";
+      return "65m";
     case "breakpoint":
       return "12m";
   }
+}
+
+/** Keep the current timeout when it already covers the preset, otherwise adopt the preset timeout. */
+export function presetTimeout(current: string | undefined, type: TestType): string {
+  const next = testTypeTimeout(type);
+  return durationToSeconds(current ?? "0s") >= durationToSeconds(next) ? current ?? next : next;
 }
 
 export function newPlanJson(): PlanJson {

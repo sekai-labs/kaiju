@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { TEST_TYPES, applyTestType, defaultGroup, plannedTargetRps, testTypeTimeout } from "../src/lib/plan";
+import {
+  EXECUTORS,
+  EXECUTOR_FIELDS,
+  TEST_TYPES,
+  applyTestType,
+  defaultGroup,
+  durationToSeconds,
+  plannedTargetRps,
+  presetTimeout,
+  testTypeTimeout,
+} from "../src/lib/plan";
+
+const EXECUTOR_FIELD_NAMES = Array.from(new Set(Object.values(EXECUTOR_FIELDS).flat()));
 
 describe("test type presets", () => {
   it("builds k6-native load shapes", () => {
@@ -41,9 +53,58 @@ describe("test type presets", () => {
     expect(next.duration).toBe("1m");
   });
 
-  it("defines every documented preset with a timeout", () => {
+  it("preserves steps and ids for every preset", () => {
+    const group = defaultGroup("constant-vus", "browse");
+    group.name = "Browse";
+    group.steps = [
+      { id: "home", method: "GET", path: "/", weight: 1, bodyType: "none" },
+      { id: "checkout", method: "POST", path: "/checkout", weight: 2, bodyType: "json", body: { cart: 1 } },
+    ];
     for (const preset of TEST_TYPES) {
-      expect(testTypeTimeout(preset.value)).toMatch(/^\d+[smh](\d+[smh])?$/);
+      const next = applyTestType(group, preset.value);
+      expect(next.id).toBe("browse");
+      expect(next.name).toBe("Browse");
+      expect(next.steps).toEqual(group.steps);
     }
+  });
+
+  it("leaves only fields valid for the target executor", () => {
+    for (const source of EXECUTORS) {
+      for (const preset of TEST_TYPES) {
+        const next = applyTestType(defaultGroup(source.value, "g"), preset.value);
+        const allowed = EXECUTOR_FIELDS[next.executor] ?? [];
+        for (const field of EXECUTOR_FIELD_NAMES) {
+          if (field in next) expect(allowed).toContain(field);
+        }
+      }
+    }
+  });
+
+  it("drops arrival-rate timeUnit when switching to a VU preset", () => {
+    const arrival = defaultGroup("constant-arrival-rate", "g");
+    expect(arrival.timeUnit).toBe("1s");
+    const smoke = applyTestType(arrival, "smoke");
+    expect(smoke.executor).toBe("constant-vus");
+    expect("timeUnit" in smoke).toBe(false);
+    expect("rate" in smoke).toBe(false);
+    expect("preAllocatedVUs" in smoke).toBe(false);
+    expect("maxVUs" in smoke).toBe(false);
+  });
+
+  it("defines every documented preset with a schema-valid timeout", () => {
+    for (const preset of TEST_TYPES) {
+      const timeout = testTypeTimeout(preset.value);
+      expect(timeout).toMatch(/^\d+(?:\.\d+)?(ms|s|m|h)$/);
+    }
+    expect(durationToSeconds(testTypeTimeout("soak"))).toBeGreaterThanOrEqual(60 * 60);
+  });
+
+  it("extends the plan timeout only when the preset needs longer", () => {
+    expect(presetTimeout("1m", "smoke")).toBe("2m");
+    expect(presetTimeout("30m", "smoke")).toBe("30m");
+    expect(presetTimeout("10m", "soak")).toBe("65m");
+    expect(presetTimeout("2h", "soak")).toBe("2h");
+    expect(presetTimeout(undefined, "average-load")).toBe("10m");
+    expect(durationToSeconds(presetTimeout("10m", "soak"))).toBeGreaterThan(durationToSeconds("1h"));
   });
 });
