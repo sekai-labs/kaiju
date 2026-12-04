@@ -62,3 +62,20 @@ export function durationToMs(value: string | number): number;
 export function msToDuration(ms: number): string;
 export function sloExpression(slo: { metric: string; op: string; value: number }): string;
 export function metricForSlo(slo: { metric: string; group?: string; step?: string }): string;
+
+declare const planLib: {
+  buildOptions: typeof buildOptions;
+  applyOverrides: typeof applyOverrides;
+  normalizePlan: typeof normalizePlan;
+  resolveSteps: typeof resolveSteps;
+  buildThresholds: typeof buildThresholds;
+  buildUrl: typeof buildUrl;
+  substitute: typeof substitute;
+  getByPath: typeof getByPath;
+  durationToMs: typeof durationToMs;
+  msToDuration: typeof msToDuration;
+  sloExpression: typeof sloExpression;
+  metricForSlo: typeof metricForSlo;
+};
+
+export default planLib;
