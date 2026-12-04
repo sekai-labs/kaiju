@@ -1,6 +1,6 @@
 import { mergeBuckets, percentile } from "@kaiju/histogram";
 import type { Plan, Slo } from "@kaiju/schema";
-import { durationToMs } from "../k6/plan.js";
+import { durationToMs, resolveSteps } from "../k6/plan.js";
 import type {
   AgentSample,
   RunSummary,
@@ -151,6 +151,11 @@ function targetRps(plan: Plan): number | null {
     } else if (group.executor === "ramping-arrival-rate") {
       const maxTarget = Math.max(group.startRate, ...group.stages.map((stage) => stage.target));
       total += maxTarget / (durationToMs(group.timeUnit) / 1000);
+    } else if (group.executor === "per-endpoint-rate") {
+      const unitSeconds = durationToMs(group.timeUnit) / 1000;
+      for (const step of resolveSteps(plan, group)) {
+        if (typeof step.rate === "number") total += step.rate / unitSeconds;
+      }
     } else if (group.executor === "per-vu-iterations" || group.executor === "shared-iterations") {
       // Iteration-based executors have no rate target; skip.
       continue;

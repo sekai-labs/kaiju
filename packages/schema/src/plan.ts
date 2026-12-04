@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { StepBlockSchema, StepRefSchema } from "./http.js";
+import { StepBlockSchema, StepRefSchema, type StepBlock } from "./http.js";
 
 export const DurationSchema = z
   .string()
@@ -30,7 +30,9 @@ const groupBase = {
   tags: z.record(z.string()).optional(),
   steps: z.array(StepRefSchema).min(1),
   /** sequential = every iteration runs every step; weighted = one step per iteration, chosen by weight. */
-  selection: z.enum(["sequential", "weighted"]).default("sequential"),
+  selection: z
+    .enum(["sequential", "weighted", "random", "round-robin", "shuffle", "parallel"])
+    .default("sequential"),
   /** Default think time after each iteration (or step in sequential mode when step has none). */
   thinkTime: DurationSchema.optional(),
   dataset: z.string().optional(),
@@ -77,6 +79,17 @@ const RampingArrivalGroup = z
   })
   .strict();
 
+const PerEndpointRateGroup = z
+  .object({
+    ...groupBase,
+    executor: z.literal("per-endpoint-rate"),
+    duration: DurationSchema,
+    timeUnit: DurationSchema.default("1s"),
+    preAllocatedVUs: z.number().int().min(1),
+    maxVUs: z.number().int().min(1),
+  })
+  .strict();
+
 const PerVuIterationsGroup = z
   .object({
     ...groupBase,
@@ -102,6 +115,7 @@ export const GroupSchema = z.discriminatedUnion("executor", [
   RampingVusGroup,
   ConstantArrivalGroup,
   RampingArrivalGroup,
+  PerEndpointRateGroup,
   PerVuIterationsGroup,
   SharedIterationsGroup,
 ]);
@@ -169,6 +183,10 @@ export const PlanSchema = z
     /** Auth profile name from the environment; can be overridden per step. */
     authProfile: z.string().optional(),
     groups: z.array(GroupSchema).min(1),
+    /** Steps executed once before all scenarios, tagged phase=warmup. */
+    setup: z.array(StepRefSchema).default([]),
+    /** Steps executed once after all scenarios, tagged phase=warmup. */
+    teardown: z.array(StepRefSchema).default([]),
     blocks: z.array(StepBlockSchema).default([]),
     datasets: z.array(DatasetSchema).default([]),
     slos: z.array(SloSchema).default([]),
@@ -199,14 +217,23 @@ export const PlanSchema = z
           path: ["groups", index, "maxVUs"],
         });
       }
+      if (group.executor === "per-endpoint-rate" && group.maxVUs < group.preAllocatedVUs) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Group "${group.id}": maxVUs must be >= preAllocatedVUs`,
+          path: ["groups", index, "maxVUs"],
+        });
+      }
     });
 
     const blockIds = new Set<string>();
+    const blockById = new Map<string, StepBlock>();
     plan.blocks.forEach((block, index) => {
       if (blockIds.has(block.id)) {
         ctx.addIssue({ code: "custom", message: `Duplicate block id "${block.id}"`, path: ["blocks", index, "id"] });
       }
       blockIds.add(block.id);
+      blockById.set(block.id, block);
     });
 
     const stepIds = new Set<string>();
@@ -217,21 +244,42 @@ export const PlanSchema = z
       stepIds.add(stepId);
     };
     plan.blocks.forEach((block, bi) => block.steps.forEach((step, si) => checkStep(step.id, ["blocks", bi, "steps", si, "id"])));
-    plan.groups.forEach((group, gi) =>
-      group.steps.forEach((ref, si) => {
+    const checkRefs = (refs: typeof plan.setup, path: (string | number)[], owner: string) => {
+      refs.forEach((ref, si) => {
         if ("block" in ref) {
           if (!blockIds.has(ref.block)) {
             ctx.addIssue({
               code: "custom",
-              message: `Group "${group.id}" references unknown block "${ref.block}"`,
-              path: ["groups", gi, "steps", si, "block"],
+              message: `${owner} references unknown block "${ref.block}"`,
+              path: [...path, si, "block"],
             });
           }
         } else {
-          checkStep(ref.id, ["groups", gi, "steps", si, "id"]);
+          checkStep(ref.id, [...path, si, "id"]);
         }
-      }),
-    );
+      });
+    };
+    plan.groups.forEach((group, gi) => checkRefs(group.steps, ["groups", gi, "steps"], `Group "${group.id}"`));
+    checkRefs(plan.setup, ["setup"], "Setup");
+    checkRefs(plan.teardown, ["teardown"], "Teardown");
+
+    // per-endpoint-rate compiles one scenario per resolved step, so every step
+    // (including steps expanded from a block) must declare its own rate.
+    plan.groups.forEach((group, gi) => {
+      if (group.executor !== "per-endpoint-rate") return;
+      group.steps.forEach((ref, si) => {
+        const steps = "block" in ref ? blockById.get(ref.block)?.steps ?? [] : [ref];
+        steps.forEach((step) => {
+          if (step.rate === undefined) {
+            ctx.addIssue({
+              code: "custom",
+              message: `Step "${step.id}" in group "${group.id}" requires a rate for per-endpoint-rate`,
+              path: "block" in ref ? ["groups", gi, "steps", si, "block"] : ["groups", gi, "steps", si, "rate"],
+            });
+          }
+        });
+      });
+    });
 
     const groupIdList = new Set(plan.groups.map((g) => g.id));
     plan.slos.forEach((slo, index) => {
@@ -277,6 +325,19 @@ export const PlanSchema = z
         }
       });
     });
+    const checkStandaloneDatasets = (refs: typeof plan.setup, path: string) => {
+      refs.forEach((ref, index) => {
+        if (!("block" in ref) && ref.dataset && !datasetNames.has(ref.dataset)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `Step "${ref.id}" references undeclared dataset "${ref.dataset}"`,
+            path: [path, index, "dataset"],
+          });
+        }
+      });
+    };
+    checkStandaloneDatasets(plan.setup, "setup");
+    checkStandaloneDatasets(plan.teardown, "teardown");
   });
 
 export type Plan = z.infer<typeof PlanSchema>;
