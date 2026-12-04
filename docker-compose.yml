@@ -25,6 +25,7 @@ services:
       KAIJU_DATA_DIR: /data
       KAIJU_ALLOW_PRIVATE_IMPORT: ${KAIJU_ALLOW_PRIVATE_IMPORT:-1}
       KAIJU_AUTO_MIGRATE: "1"
+      KAIJU_SEED_BASE_URL: http://sample-api:4100
       NODE_ENV: production
     volumes:
       - kaiju-data:/data

@@ -50,6 +50,10 @@ Log in with `admin@kaiju.local` / `kaiju-admin`. The compose agent uses
 `agent_dev_kaiju_demo_agent_token`; change `KAIJU_AGENT_TOKEN` and
 `KAIJU_JWT_SECRET`/`KAIJU_SECRET` for anything other than local use.
 
+Inside compose, import the bundled spec with
+`http://sample-api:4100/openapi.json` (the API container resolves that name). From a
+host-run API use `http://localhost:4100/openapi.json`.
+
 ## Quickstart (local development)
 
 ```bash

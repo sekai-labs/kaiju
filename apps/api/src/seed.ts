@@ -13,6 +13,7 @@ import type { RunDto } from "./types.js";
 const ADMIN_EMAIL = process.env.KAIJU_SEED_EMAIL ?? "admin@kaiju.local";
 const ADMIN_PASSWORD = process.env.KAIJU_SEED_PASSWORD ?? "kaiju-admin";
 const AGENT_TOKEN = process.env.KAIJU_SEED_AGENT_TOKEN ?? "agent_dev_kaiju_demo_agent_token";
+const SAMPLE_BASE_URL = process.env.KAIJU_SEED_BASE_URL ?? "http://localhost:4100";
 
 interface RunScenario {
   label: string;
@@ -315,7 +316,7 @@ async function ensureEnvironment(projectId: string, userId: string): Promise<str
   const row = await one<{ id: string }>(
     `insert into environments (project_id, name, base_url, variables, secrets_encrypted, datasets_encrypted,
                                allowed_hosts, timeout, created_by)
-     values ($1,'Sample API','http://localhost:4100',$2,$3,$4,$5,'10m',$6)
+     values ($1,'Sample API',$7,$2,$3,$4,$5,'10m',$6)
      on conflict (project_id, name) do update set
        base_url = excluded.base_url, variables = excluded.variables,
        secrets_encrypted = excluded.secrets_encrypted,
@@ -327,8 +328,9 @@ async function ensureEnvironment(projectId: string, userId: string): Promise<str
       JSON.stringify({ apiVersion: "v1" }),
       encryptJson({}),
       encryptJson(datasets),
-      ["localhost", "127.0.0.1"],
+      ["localhost", "127.0.0.1", "sample-api"],
       userId,
+      SAMPLE_BASE_URL,
     ],
   );
   if (!row) throw new Error("Failed to seed environment");
@@ -369,7 +371,7 @@ function demoPlan(): Plan {
     timeout: "10m",
     requestTimeout: "10s",
     warmup: "30s",
-    baseUrl: "http://localhost:4100",
+    baseUrl: SAMPLE_BASE_URL,
     variables: { apiVersion: "v1" },
     defaults: { headers: { Accept: "application/json", "X-Kaiju": "demo" }, thinkTime: "0s" },
     authProfile: "Demo login",
@@ -568,7 +570,7 @@ async function main(): Promise<void> {
   console.log(`  password: ${ADMIN_PASSWORD}`);
   console.log(`  plan:     ${plan.name} (${planId})`);
   console.log(`  agent:    demo-agent token ${AGENT_TOKEN}`);
-  console.log(`  sample API: http://localhost:4100 (pnpm dev:sample)`);
+  console.log(`  sample API: ${SAMPLE_BASE_URL} (pnpm dev:sample)`);
 }
 
 main()
