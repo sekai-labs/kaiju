@@ -206,11 +206,24 @@ export async function createCampaign(
   input: CampaignInput,
   requesterRole: string | null = null,
 ): Promise<CampaignDetail> {
-  const version = await one<{ id: string; plan_id: string }>(
-    "select id, plan_id from plan_versions where id = $1 and project_id = $2",
+  const version = await one<{ id: string; plan_id: string; plan: { groups?: Array<{ executor?: string; matrix?: boolean }> } }>(
+    "select id, plan_id, plan from plan_versions where id = $1 and project_id = $2",
     [input.planVersionId, projectId],
   );
   if (!version) throw notFound("Plan version not found");
+  const groups = version.plan.groups ?? [];
+  const targeted = groups.some((group) => group.matrix === true)
+    ? groups.filter((group) => group.matrix === true)
+    : groups;
+  const rateCapable = targeted.some(
+    (group) => group.executor === "constant-arrival-rate" || group.executor === "ramping-arrival-rate",
+  );
+  if (!rateCapable && (input.rpsLevels.length > 0 || input.breakpoint)) {
+    throw badRequest(
+      "RPS levels and breakpoint mode require a constant-arrival-rate or ramping-arrival-rate group. " +
+        "This plan only has VU/iteration executors, so the configured rate would be ignored.",
+    );
+  }
   if (input.environmentId) {
     const env = await one("select id from environments where id = $1 and project_id = $2", [
       input.environmentId,

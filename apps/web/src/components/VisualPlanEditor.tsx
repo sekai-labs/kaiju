@@ -6,10 +6,15 @@ import { KeyValueEditor } from "./KeyValueEditor";
 import {
   EXECUTORS,
   EXECUTOR_FIELDS,
+  TEST_TYPES,
+  applyTestType,
   defaultGroup,
   defaultStep,
+  durationToSeconds,
   isBlockRef,
+  testTypeTimeout,
   uniqueId,
+  type TestType,
 } from "../lib/plan";
 import { classNames } from "../lib/format";
 
@@ -75,6 +80,18 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
 
   function changeBlock(index: number, patch: Partial<StepBlock>) {
     onChange({ ...plan, blocks: (plan.blocks ?? []).map((block, i) => (i === index ? { ...block, ...patch } : block)) });
+  }
+
+  function applyPreset(index: number, type: TestType) {
+    const group = plan.groups[index];
+    const next = applyTestType(group, type);
+    const timeout = testTypeTimeout(type);
+    const keepTimeout = durationToSeconds(plan.timeout ?? "0s") >= durationToSeconds(timeout);
+    onChange({
+      ...plan,
+      timeout: keepTimeout ? plan.timeout : timeout,
+      groups: plan.groups.map((candidate, i) => (i === index ? next : candidate)),
+    });
   }
 
   return (
@@ -226,6 +243,21 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
                   checked={Boolean(group.matrix)}
                   onChange={(matrix) => patchGroup(groupIndex, matrix ? { matrix: true } : { matrix: undefined })}
                 />
+              </div>
+
+              <div className="test-type-row">
+                <span className="test-type-label">Load preset</span>
+                {TEST_TYPES.map((type) => (
+                  <button
+                    key={type.value}
+                    type="button"
+                    className="badge badge-neutral test-type-chip"
+                    title={type.hint}
+                    onClick={() => applyPreset(groupIndex, type.value)}
+                  >
+                    {type.label}
+                  </button>
+                ))}
               </div>
 
               <div className="steps-editor">

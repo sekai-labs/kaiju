@@ -84,6 +84,35 @@ Useful step fields: `query`, `body`, `bodyType`, `headers`, `extract`, `expect`,
 `thinkTime`, `weight`, `auth` and `dataset`. See **Schema** in the plan editor for the full
 contract.
 
+### Load presets (k6 test types)
+
+Each group has a **Load preset** row matching the k6 testing guides:
+
+| Preset | Shape |
+|---|---|
+| **Smoke** | 1 VU for 1m — prove the script and target work |
+| **Average load** | ramp to 10 VUs, hold 5m, ramp down |
+| **Stress** | ramp 10 → 25 → 50 VUs, then down |
+| **Spike** | 5 VUs → 100 VUs for 10s → recovery |
+| **Soak** | 20 VUs for 1h |
+| **Breakpoint** | ramping arrival rate 1 → 100 RPS in steps |
+
+Presets preserve the group's steps, id and name. The plan timeout is extended automatically
+when the preset needs longer. After applying one you can still edit every field or switch the
+executor manually.
+
+### RPS vs RPM
+
+`rate` and campaign **RPS levels** are **requests per second**, not per minute:
+
+- `200 RPS` = 12,000 requests/minute
+- `200 RPM` = 3.33 RPS
+
+Only `constant-arrival-rate` and `ramping-arrival-rate` groups honour RPS overrides.
+`constant-vus`, `ramping-vus`, `per-vu-iterations` and `shared-iterations` send whatever their
+VUs/iterations allow, so entering RPS for those plans is rejected by the campaign API and
+warned about in the UI. Use a rate-based load preset when you need a target RPS.
+
 ### Import endpoints from OpenAPI
 
 1. Open **Import**.

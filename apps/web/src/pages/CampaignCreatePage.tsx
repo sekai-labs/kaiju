@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { CampaignInput, EnvironmentDto, PlanSummary } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Button, Checkbox, Field, FormError, Input, LoadingBlock, Panel, Select } from "../components/ui";
+import { Button, Checkbox, Field, FormError, InlineNotice, Input, LoadingBlock, Panel, Select } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
@@ -47,6 +47,12 @@ export function CampaignCreatePage() {
   const vuLevels = useMemo(() => parseLevels(vuText), [vuText]);
   const rpsLevels = useMemo(() => parseLevels(rpsText), [rpsText]);
   const selectedPlan = plans.data?.items.find((plan: PlanSummary) => plan.id === planId) ?? null;
+  const planSupportsRate = Boolean(
+    selectedPlan?.plan?.groups?.some(
+      (group) => group.executor === "constant-arrival-rate" || group.executor === "ramping-arrival-rate",
+    ),
+  );
+  const rateMismatch = Boolean(selectedPlan) && !planSupportsRate && (rpsLevels.length > 0 || breakpointEnabled);
 
   const runEstimate = breakpointEnabled
     ? Math.max(0, Math.floor((maxRps - startRps) / Math.max(1, stepRps)) + 1)
@@ -171,10 +177,21 @@ export function CampaignCreatePage() {
               <Field label="VU levels" htmlFor="campaign-vus" hint="Comma or space separated integers ≥ 1. Empty means only RPS levels.">
                 <Input id="campaign-vus" value={vuText} onChange={(event) => setVuText(event.target.value)} className="mono" placeholder="5, 10, 20" />
               </Field>
-              <Field label="RPS levels" htmlFor="campaign-rps" hint="Comma or space separated integers ≥ 1. Empty means only VU levels.">
+              <Field
+                label="RPS levels"
+                htmlFor="campaign-rps"
+                hint="Requests per second (not per minute). Only constant/ramping arrival-rate groups honour this."
+              >
                 <Input id="campaign-rps" value={rpsText} onChange={(event) => setRpsText(event.target.value)} className="mono" placeholder="10, 25, 50" />
               </Field>
             </div>
+
+            {rateMismatch && (
+              <InlineNotice tone="warn">
+                This plan uses VU/iteration executors, so RPS levels and breakpoint mode would be ignored.
+                Apply a rate-based load preset in the plan editor, or use VU levels only.
+              </InlineNotice>
+            )}
 
             <div className="campaign-options">
               <Checkbox

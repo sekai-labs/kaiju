@@ -272,6 +272,29 @@ describe("API integration", () => {
     });
     expect(fetched.statusCode).toBe(200);
     expect(fetched.json().items[0].label).toBe("smoke");
+
+    const vusOnly = structuredClone(EXAMPLE_PLAN);
+    vusOnly.name = "VU-only plan";
+    vusOnly.groups = [vusOnly.groups[0]];
+    const vusPlan = await app.inject({
+      method: "POST",
+      url: "/api/plans",
+      headers: auth(),
+      payload: { name: "VU-only plan", plan: vusOnly },
+    });
+    const rejected = await app.inject({
+      method: "POST",
+      url: "/api/campaigns",
+      headers: auth(),
+      payload: {
+        name: "Invalid RPS campaign",
+        planVersionId: vusPlan.json().currentVersionId,
+        rpsLevels: [50],
+        repeats: 1,
+      },
+    });
+    expect(rejected.statusCode).toBe(400);
+    expect(rejected.json().error.message).toContain("constant-arrival-rate");
   });
 
   it("exports a completed run to xlsx", async () => {

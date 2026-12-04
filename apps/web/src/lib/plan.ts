@@ -63,6 +63,94 @@ export function defaultStep(id = "step-1"): PlanStep {
   return { id, method: "GET", path: "/", weight: 1, bodyType: "none" };
 }
 
+export type TestType = "smoke" | "average-load" | "stress" | "spike" | "soak" | "breakpoint";
+
+export const TEST_TYPES: Array<{ value: TestType; label: string; hint: string }> = [
+  { value: "smoke", label: "Smoke", hint: "1 VU for 1 minute: verify the script and target work." },
+  { value: "average-load", label: "Average load", hint: "Ramp to expected load, hold, then ramp down." },
+  { value: "stress", label: "Stress", hint: "Ramp beyond expected load to find the limit." },
+  { value: "spike", label: "Spike", hint: "Sudden surge then recovery." },
+  { value: "soak", label: "Soak", hint: "Moderate load for one hour to expose leaks." },
+  { value: "breakpoint", label: "Breakpoint", hint: "Ramp arrival rate until the system breaks." },
+];
+
+export function applyTestType(group: PlanGroup, type: TestType): PlanGroup {
+  const base = stripExecutorFields(group);
+  switch (type) {
+    case "smoke":
+      return { ...base, executor: "constant-vus", vus: 1, duration: "1m", thinkTime: "0s" };
+    case "average-load":
+      return {
+        ...base,
+        executor: "ramping-vus",
+        startVUs: 0,
+        stages: [
+          { target: 10, duration: "2m" },
+          { target: 10, duration: "5m" },
+          { target: 0, duration: "1m" },
+        ],
+      };
+    case "stress":
+      return {
+        ...base,
+        executor: "ramping-vus",
+        startVUs: 0,
+        stages: [
+          { target: 10, duration: "2m" },
+          { target: 25, duration: "3m" },
+          { target: 50, duration: "3m" },
+          { target: 0, duration: "2m" },
+        ],
+      };
+    case "spike":
+      return {
+        ...base,
+        executor: "ramping-vus",
+        startVUs: 5,
+        stages: [
+          { target: 5, duration: "1m" },
+          { target: 100, duration: "10s" },
+          { target: 5, duration: "1m" },
+          { target: 0, duration: "1m" },
+        ],
+      };
+    case "soak":
+      return { ...base, executor: "constant-vus", vus: 20, duration: "1h", thinkTime: "1s" };
+    case "breakpoint":
+      return {
+        ...base,
+        executor: "ramping-arrival-rate",
+        startRate: 1,
+        timeUnit: "1s",
+        stages: [
+          { target: 10, duration: "2m" },
+          { target: 25, duration: "2m" },
+          { target: 50, duration: "2m" },
+          { target: 100, duration: "2m" },
+        ],
+        preAllocatedVUs: 10,
+        maxVUs: 200,
+      };
+  }
+}
+
+export function testTypeTimeout(type: TestType): string {
+  switch (type) {
+    case "smoke":
+      return "2m";
+    case "average-load":
+      return "10m";
+    case "stress":
+      return "12m";
+    case "spike":
+      return "5m";
+    case "soak":
+      return "1h5m";
+    case "breakpoint":
+      return "12m";
+  }
+}
+
 export function newPlanJson(): PlanJson {
   return {
     schemaVersion: 1,
