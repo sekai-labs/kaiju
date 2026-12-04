@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { CampaignInput, EnvironmentDto, PlanSummary } from "../api/types";
@@ -41,6 +41,7 @@ export function CampaignCreatePage() {
   const [stepDuration, setStepDuration] = useState("1m");
   const [maxVus, setMaxVus] = useState(200);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<unknown>(null);
 
   const vuLevels = useMemo(() => parseLevels(vuText), [vuText]);
@@ -53,7 +54,8 @@ export function CampaignCreatePage() {
       (probeEnabled ? (vuLevels.length || 1) * (rpsLevels.length || 1) * 2 : 0);
 
   async function submit() {
-    if (!selectedPlan?.currentVersionId) return;
+    if (submittingRef.current || !selectedPlan?.currentVersionId) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     const input: CampaignInput = {
@@ -83,6 +85,7 @@ export function CampaignCreatePage() {
     } catch (cause) {
       setError(cause);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -235,7 +238,7 @@ export function CampaignCreatePage() {
             )}
           </Panel>
 
-          <div className="form-actions">
+          <div className="form-actions form-actions-sticky">
             <Button
               variant="primary"
               onClick={submit}
