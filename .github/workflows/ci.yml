@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_USER: kaiju
+          POSTGRES_PASSWORD: kaiju
+          POSTGRES_DB: kaiju
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U kaiju -d kaiju"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgres://kaiju:kaiju@localhost:5432/kaiju
+      KAIJU_JWT_SECRET: ci-jwt-secret-not-for-production
+      KAIJU_SECRET: ci-encryption-secret-not-for-production
+      KAIJU_DATA_DIR: ${{ runner.temp }}/kaiju-data
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run build
+
+      - name: Apply migrations
+        run: bun run migrate
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test
+        run: bun run test

@@ -60,6 +60,22 @@ Inside compose, import the bundled spec with
 `http://sample-api:4100/openapi.json` (the API container resolves that name). From a
 host-run API use `http://localhost:4100/openapi.json`.
 
+### Published images
+
+`.github/workflows/docker-ghcr.yml` builds and pushes one image per app to GHCR on pushes to
+`main`, `v*` tags, and manual dispatch:
+
+```text
+ghcr.io/<owner>/kaiju-api
+ghcr.io/<owner>/kaiju-web
+ghcr.io/<owner>/kaiju-agent
+ghcr.io/<owner>/kaiju-sample-api
+```
+
+Tags include the branch/tag, short commit SHA, SemVer (`v0.2.0` → `0.2.0`, `0.2`), and
+`latest` on the default branch. Pull requests build the images but do not push. CI runs
+typecheck, build, migrations and tests against a TimescaleDB service.
+
 ## Quickstart (local development)
 
 ```bash
