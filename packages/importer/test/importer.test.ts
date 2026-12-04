@@ -198,6 +198,62 @@ const swaggerSpec = {
   },
 };
 
+// `scheme: "Bearer"` plus `bearerFormat` makes swagger-parser reject the document; lowercasing
+// only the scheme is enough to make the rest of this spec valid.
+const capitalizedSchemeSpec = {
+  openapi: "3.0.4",
+  info: { title: "Capitalized API", version: "1.0.0" },
+  servers: [{ url: "https://caps.test/api" }],
+  components: {
+    securitySchemes: {
+      CookieAuth: { type: "apiKey", in: "cookie", name: "accessToken" },
+      Bearer: { type: "http", scheme: "Bearer", bearerFormat: "JWT" },
+    },
+  },
+  security: [{ CookieAuth: [] }, { Bearer: [] }],
+  paths: {
+    "/things": {
+      get: {
+        operationId: "listThings",
+        responses: { "200": { description: "OK" } },
+      },
+    },
+    "/auth/login": {
+      post: {
+        operationId: "login",
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: { email: { type: "string" }, password: { type: "string" } },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "OK",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    value: {
+                      type: "object",
+                      properties: { accessToken: { type: "string" } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 function minimalEndpoint(overrides: Partial<OpenApiEndpoint> = {}): OpenApiEndpoint {
   return {
     id: "get-widgets",
@@ -245,6 +301,11 @@ describe("OpenAPI importer", () => {
       if (path === "/swagger.json") {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify(swaggerSpec));
+        return;
+      }
+      if (path === "/capitalized.json") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(capitalizedSchemeSpec));
         return;
       }
       if (path === "/redirect-1") {
@@ -425,6 +486,38 @@ describe("OpenAPI importer", () => {
       contentType: "application/json",
       schema: { type: "object", properties: { ok: { type: "boolean" } } },
     });
+  });
+
+  it("normalizes a capitalized HTTP auth scheme so the document validates", async () => {
+    const catalog = await importOpenApi(`${baseUrl}/capitalized.json`, { allowPrivateHosts: true });
+
+    expect(catalog.title).toBe("Capitalized API");
+    expect(catalog.specVersion).toBe("3.0.4");
+    expect(catalog.baseUrl).toBe("https://caps.test/api");
+    expect(catalog.endpoints.map((entry) => entry.id)).toEqual(["get-things", "post-auth-login"]);
+    expect(catalog.securitySchemes.Bearer).toEqual({
+      type: "http",
+      scheme: "bearer",
+      bearerFormat: "JWT",
+    });
+  });
+
+  it("preserves a cookie apiKey scheme and falls through to bearer detection", async () => {
+    const catalog = await importOpenApi(`${baseUrl}/capitalized.json`, { allowPrivateHosts: true });
+
+    expect(catalog.securitySchemes.CookieAuth).toEqual({
+      type: "apiKey",
+      in: "cookie",
+      name: "accessToken",
+    });
+    expect(catalog.endpoints[0]?.security).toEqual([["CookieAuth"], ["Bearer"]]);
+
+    const profile = detectAuthProfile(catalog);
+    expect(profile).not.toBeNull();
+    expect(AuthProfileConfigSchema.safeParse(profile).success).toBe(true);
+    expect(profile?.apply).toMatchObject({ type: "bearer", header: "Authorization", prefix: "Bearer " });
+    expect(profile?.login).toMatchObject({ method: "POST", path: "/auth/login", bodyType: "json" });
+    expect(profile?.extract).toEqual([{ var: "token", from: "body", jsonPath: "$.value.accessToken" }]);
   });
 
   it("follows redirects, revalidating each hop", async () => {
