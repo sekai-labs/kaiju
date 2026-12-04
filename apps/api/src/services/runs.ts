@@ -212,7 +212,9 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
   const vus = planVuDemand(plan);
   const approvalRequired = vus > settings.approvalVuThreshold && input.requesterRole !== "admin";
   const initialStatus = approvalRequired ? "pending" : "queued";
-  const distribution = normalizeDistribution(input.distribution);
+  const distribution = normalizeDistribution(
+    input.distribution ?? (plan.distribution as RunDistribution | undefined),
+  );
   const shardCount = distribution.mode === "single" ? 0 : await resolveShardCount(input.projectId, distribution);
 
   const created = await withTransaction(async (client) => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { Executor, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
+import type { Executor, PlanDistribution, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "./ui";
 import { Icon } from "./Icon";
 import { KeyValueEditor } from "./KeyValueEditor";
@@ -20,7 +20,15 @@ import { classNames } from "../lib/format";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange: (next: PlanJson) => void }) {
+export function VisualPlanEditor({
+  plan,
+  agents = [],
+  onChange,
+}: {
+  plan: PlanJson;
+  agents?: Array<{ id: string; name: string; status: string; labels: Record<string, unknown> }>;
+  onChange: (next: PlanJson) => void;
+}) {
   function patchGroup(index: number, patch: Partial<PlanGroup>) {
     onChange({ ...plan, groups: plan.groups.map((group, i) => (i === index ? { ...group, ...patch } : group)) });
   }
@@ -65,6 +73,11 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
 
   function patchLifecycle(kind: "setup" | "teardown", steps: Array<PlanStep | { block: string }>) {
     onChange({ ...plan, [kind]: steps });
+  }
+
+  const distribution = plan.distribution ?? { mode: "single" as const };
+  function patchDistribution(patch: Partial<PlanDistribution>) {
+    onChange({ ...plan, distribution: { ...distribution, ...patch } });
   }
 
   function addLifecycleStep(kind: "setup" | "teardown") {
@@ -389,6 +402,72 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
             )}
           </article>
         ))}
+      </section>
+
+      <section className="editor-section">
+        <h3 className="editor-section-title">Agent distribution</h3>
+        <p className="section-hint">
+          Single runs use one agent. All/selected modes split one run into k6 execution segments
+          across agents; metrics merge into one summary.
+        </p>
+        <div className="form-grid form-grid-2">
+          <Field label="Mode" htmlFor="plan-distribution">
+            <Select
+              id="plan-distribution"
+              value={distribution.mode}
+              onChange={(event) =>
+                patchDistribution({
+                  mode: event.target.value as PlanDistribution["mode"],
+                  ...(event.target.value === "single" ? { agentIds: undefined, shards: undefined } : {}),
+                })
+              }
+            >
+              <option value="single">Single agent</option>
+              <option value="all">All matching agents</option>
+              <option value="agents">Selected agents</option>
+            </Select>
+          </Field>
+          {distribution.mode !== "single" && (
+            <Field label="Shards" htmlFor="plan-shards" hint="Optional. Defaults to the number of matching online agents.">
+              <Input
+                id="plan-shards"
+                type="number"
+                min={1}
+                max={16}
+                value={distribution.shards ?? ""}
+                placeholder="auto"
+                className="mono"
+                onChange={(event) =>
+                  patchDistribution({
+                    shards: event.target.value ? Math.max(1, Math.min(16, Number(event.target.value))) : undefined,
+                  })
+                }
+              />
+            </Field>
+          )}
+        </div>
+        {distribution.mode === "agents" && (
+          <div className="distribution-agents">
+            {agents.length === 0 && <p className="muted">No agents registered.</p>}
+            {agents.map((agent) => {
+              const selected = (distribution.agentIds ?? []).includes(agent.id);
+              return (
+                <Checkbox
+                  key={agent.id}
+                  label={`${agent.name} · ${agent.status}`}
+                  hint={Object.keys(agent.labels).length > 0 ? JSON.stringify(agent.labels) : undefined}
+                  checked={selected}
+                  onChange={(checked) => {
+                    const ids = new Set(distribution.agentIds ?? []);
+                    if (checked) ids.add(agent.id);
+                    else ids.delete(agent.id);
+                    patchDistribution({ agentIds: [...ids] });
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
       </section>
 
       {(plan.blocks?.length ?? 0) > 0 && (

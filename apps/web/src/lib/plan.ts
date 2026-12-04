@@ -179,6 +179,7 @@ export function newPlanJson(): PlanJson {
     variables: {},
     defaults: { thinkTime: "0s" },
     groups: [defaultGroup("constant-vus", "group-1")],
+    distribution: { mode: "single" },
     setup: [],
     teardown: [],
     datasets: [],

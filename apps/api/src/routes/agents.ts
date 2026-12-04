@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { planVuDemand } from "@kaiju/runner";
 import { authenticate, authenticateAgent, requireRole } from "../auth.js";
 import { generateToken, hashToken } from "../crypto.js";
 import { many, one } from "../db.js";
@@ -199,29 +200,22 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
       return null;
     }
     const { run, shard } = claimed;
-    if (!shard) {
-      const demand = await one<{ demand: number }>(
-        `select coalesce(sum(
-           case
-             when g->>'executor' in ('constant-vus','per-vu-iterations','shared-iterations') then (g->>'vus')::int
-             when g->>'executor' = 'ramping-vus' then greatest(
-               coalesce((g->>'startVUs')::int, 0),
-               coalesce((select max((s->>'target')::int) from jsonb_array_elements(g->'stages') s), 0)
-             )
-             else (g->>'maxVUs')::int
-           end
-         ), 0)::int as demand
-         from jsonb_array_elements($1::jsonb -> 'groups') g`,
-        [JSON.stringify(run.plan_snapshot)],
-      );
-      if (agent && demand && demand.demand > agent.max_vus) {
+    const demand = planVuDemand(run.plan_snapshot);
+    const required = shard ? Math.ceil(demand / Math.max(1, shard.shard_count)) : demand;
+    if (agent && required > agent.max_vus) {
+      if (shard) {
+        await one(
+          "update run_shards set status = 'queued', agent_id = null, updated_at = now() where id = $1",
+          [shard.id],
+        );
+      } else {
         await one(
           "update runs set status = 'queued', agent_id = null, updated_at = now() where id = $1",
           [run.id],
         );
-        await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
-        return { skipped: true, reason: `Run needs ${demand.demand} VUs, agent allows ${agent.max_vus}` };
       }
+      await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
+      return { skipped: true, reason: `Run needs ${required} VUs, agent allows ${agent.max_vus}` };
     }
     await one("update agents set status = 'busy' where id = $1", [request.auth!.agentId]);
     return getRunWork(request.auth!.projectId, run.id, shard);

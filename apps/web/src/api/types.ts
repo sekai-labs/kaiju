@@ -241,6 +241,20 @@ export interface AuthProfileDto {
 
 /* -------------------------------- runs ---------------------------------- */
 
+export interface RunShardDto {
+  id: string;
+  shardIndex: number;
+  shardCount: number;
+  agentId: string | null;
+  agentName: string | null;
+  status: RunStatus | string;
+  executionSegment: string | null;
+  executionSegmentSequence: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  error: string | null;
+}
+
 export interface RunDto {
   id: string;
   projectId: string;
@@ -278,6 +292,8 @@ export interface RunDto {
   abortReason: string | null;
   createdAt: string;
   plan: PlanJson;
+  distribution?: PlanDistribution;
+  shards?: RunShardDto[];
 }
 
 export interface TimelinePoint {

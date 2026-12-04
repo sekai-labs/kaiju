@@ -64,6 +64,7 @@ export function RunDetailPage() {
   const data = bundle.data;
   const timeline = data?.timeline ?? [];
   const run = data?.detail.run;
+  const shards = run?.shards ?? [];
   const summary = data?.detail.summary ?? null;
   const comparison = data?.detail.comparison ?? null;
   const steps = data?.steps ?? [];
@@ -419,13 +420,33 @@ export function RunDetailPage() {
               <Fact label="Warmup" value={formatDuration(run.warmupSeconds)} />
               <Fact label="Request timeout" value={summary ? formatMs(summary.requestTimeoutMs) : "—"} />
               <Fact label="Environment" value={run.environmentName ?? "none"} />
-              <Fact label="Agent" value={run.agentName ?? "unassigned"} />
+              <Fact label="Agent" value={run.agentName ?? (shards.length > 1 ? `${shards.length} shards` : "unassigned")} />
               <Fact label="k6" value={<span className="mono">{run.k6Version ?? "—"}</span>} />
               <Fact label="Build" value={<span className="mono">{run.buildSha ?? "—"}</span>} />
               <Fact label="Plan version" value={<span className="mono">v{run.planVersion ?? "?"}</span>} />
               <Fact label="Created" value={formatDateTime(run.createdAt)} />
             </dl>
           </Panel>
+          {shards.length > 1 && (
+            <Panel title="Agent shards" subtitle="One k6 execution segment per shard; all metrics merge into this run.">
+              <ul className="group-list">
+                {shards.map((shard) => (
+                  <li key={shard.id}>
+                    <div className="group-head">
+                      <span className="cell-strong mono">
+                        {shard.shardIndex + 1}/{shard.shardCount}
+                      </span>
+                      <StatusBadge status={shard.status} />
+                    </div>
+                    <div className="group-meta mono">
+                      <span>{shard.agentName ?? "unassigned"}</span>
+                      <span>{shard.executionSegment ?? "—"}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
           <Panel title="Groups">
             {summary && Object.keys(summary.groups).length > 0 ? (
               <ul className="group-list">
