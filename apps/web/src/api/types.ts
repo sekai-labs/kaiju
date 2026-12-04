@@ -27,6 +27,43 @@ export interface MeResponse {
   project: ProjectSummary | null;
 }
 
+/* --------------------------------- auth ---------------------------------- */
+
+export type AuthProviderType = "google" | "github" | "oidc";
+export type DefaultRole = "admin" | "member" | "viewer";
+
+export interface AuthProviderSummary {
+  id: string;
+  name: string;
+  type: AuthProviderType;
+}
+
+export interface AuthProviderDto extends AuthProviderSummary {
+  projectId: string;
+  issuer: string | null;
+  clientId: string;
+  scopes: string[];
+  enabled: boolean;
+  autoCreateUsers: boolean;
+  defaultRole: DefaultRole;
+  hasClientSecret: boolean;
+  redirectUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthProviderInput {
+  name: string;
+  type: AuthProviderType;
+  issuer?: string | null;
+  clientId: string;
+  clientSecret?: string;
+  scopes?: string[];
+  enabled?: boolean;
+  autoCreateUsers?: boolean;
+  defaultRole?: DefaultRole;
+}
+
 export interface Issue {
   path?: string | Array<string | number>;
   message: string;

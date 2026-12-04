@@ -9,6 +9,7 @@ interface AuthContextValue {
   user: User | null;
   project: ProjectSummary | null;
   login: (email: string, password: string) => Promise<void>;
+  loginWithToken: (token: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -75,9 +76,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  /** Complete an SSO sign-in with a token issued by the OAuth callback. */
+  const loginWithToken = useCallback(async (token: string) => {
+    setToken(token);
+    setTokenState(token);
+    try {
+      const me = await api.me();
+      if (!me.user) {
+        logout();
+        throw new Error("SSO token did not resolve to a user");
+      }
+      setUser(me.user);
+      setProject(me.project);
+      setStatus("authenticated");
+    } catch (error) {
+      logout();
+      throw error;
+    }
+  }, [logout]);
+
   const value = useMemo(
-    () => ({ status, user, project, login, logout }),
-    [status, user, project, login, logout],
+    () => ({ status, user, project, login, loginWithToken, logout }),
+    [status, user, project, login, loginWithToken, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
