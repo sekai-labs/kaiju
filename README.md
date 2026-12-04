@@ -146,8 +146,18 @@ claude mcp add --transport http kaiju http://localhost:8080/mcp \
   --header "Authorization: Bearer kaiju_..."
 ```
 
-Create an API token in the UI (`Settings → API tokens`) or with `POST /api/tokens`. The MCP
-server is stateless and rate-limits run creation through the API. Tools cover
+Create an API token with the REST API (the token value is returned once):
+
+```bash
+JWT=$(curl -s -X POST http://localhost:4000/api/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
+curl -s -X POST http://localhost:4000/api/tokens \
+  -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
+  -d '{"name":"claude","scopes":["read","write","run","mcp"]}'
+```
+
+The MCP server is stateless and rate-limits run creation through the API. Tools cover
 `import_openapi`, `list_endpoints`, `create_plan`, `update_plan` (RFC 6902 JSON Patch),
 `validate_plan`, `add_group`, `add_step`, `set_auth`, `create_suite`, `run_plan`,
 `get_run_status`, `stop_run`, `get_results`, `compare_runs`, `export_run`, and schedule

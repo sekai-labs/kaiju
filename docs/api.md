@@ -154,11 +154,6 @@ Work payload: `{run: RunDto, plan, env:{baseUrl,variables,secrets,auth,datasets}
 - Cloud metadata hosts are always rejected.
 - Plan overrides (campaign cells) are compiled and re-validated against the plan JSON Schema.
 
-## Phase 2 note
-
-Still to add: `/api/exports`, `/api/openapi/*`, `/api/campaigns`, `/api/suites`, `/mcp`.
-The web app consumes only the routes above.
-
 ## OpenAPI import
 
 | Method | Path | Notes |
@@ -179,7 +174,7 @@ demo only).
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET/POST | `/api/campaigns` | create `{name, planVersionId, environmentId?, vuLevels[], rpsLevels[], repeats, randomize, baselineProbe?, breakpoint?}` |
-| GET | `/api/campaigns/:id` | `{campaign, runs, cells, probes, capacity, heatmap}` |
+| GET | `/api/campaigns/:id` | CampaignDetail: campaign fields + `runs`, `cells`, `probes`, `capacity`, `heatmap` |
 | POST | `/api/campaigns/:id/stop` | cancels queued/running campaign runs |
 
 Cells carry `variance` (median/min/max/stddev) and `drift` when repeated. Capacity returns

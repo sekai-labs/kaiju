@@ -176,9 +176,9 @@ describe("API integration", () => {
   it("holds large non-admin runs for approval and releases or rejects them", async () => {
     const plan = structuredClone(EXAMPLE_PLAN);
     plan.name = "Approval smoke";
-    plan.groups[0] = { ...plan.groups[0], vus: 200 };
+    plan.groups[0].vus = 200;
     for (const group of plan.groups.slice(1)) {
-      if ("maxVUs" in group) group.maxVUs = Math.min(Number(group.maxVUs ?? 10), 10);
+      if ("maxVUs" in group && typeof group.maxVUs === "number") group.maxVUs = Math.min(group.maxVUs, 10);
       if ("vus" in group) group.vus = 1;
     }
     const createdPlan = await app.inject({

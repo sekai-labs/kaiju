@@ -295,7 +295,7 @@ export class AgentHttpClient {
   /** Returns false when the logs endpoint is unavailable (404/405). */
   async log(runId: string, entry: LogEntry): Promise<boolean> {
     try {
-      await this.request("POST", `/api/runs/${encodeURIComponent(runId)}/logs`, entry);
+      await this.request("POST", `/api/runs/${encodeURIComponent(runId)}/logs`, { logs: [entry] });
       return true;
     } catch (error) {
       if (error instanceof AgentHttpError && (error.status === 404 || error.status === 405)) {

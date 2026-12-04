@@ -59,6 +59,35 @@ afterEach(async () => {
 });
 
 describe("AgentHttpClient", () => {
+  it("sends log entries as a batch the API accepts", async () => {
+    let received = "";
+    const server = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        received = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("server did not bind");
+    servers.push({
+      url: `http://127.0.0.1:${address.port}`,
+      counts: new Map(),
+      close: () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections?.();
+        }),
+    });
+    const client = clientFor({ url: `http://127.0.0.1:${address.port}`, counts: new Map(), close: async () => {} });
+    const entry = { ts: "2026-01-01T00:00:00.000Z", level: "warn" as const, message: "slow request" };
+    expect(await client.log("11111111-1111-1111-1111-111111111111", entry)).toBe(true);
+    expect(JSON.parse(received)).toEqual({ logs: [entry] });
+  });
+
   it("retries 5xx responses with exponential backoff", async () => {
     const server = await startServer((_req, res, count) => {
       if (count < 3) {
