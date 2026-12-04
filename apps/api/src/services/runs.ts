@@ -11,7 +11,6 @@ import {
   type EnvSnapshot,
 } from "./environments.js";
 import { enforceGuardrails, loadGuardrails, planVuDemand } from "./guardrails.js";
-import { enqueue } from "./queue.js";
 import { computeAndStoreSummary, getComparison, getRunRow, getStoredSummary } from "../summaries.js";
 import { runToDto, type RunDetail, type RunDto, type RunRow } from "../types.js";
 
@@ -27,7 +26,10 @@ export interface CreateRunInput {
   cell?: Record<string, unknown> | null;
   campaignId?: string | null;
   suiteId?: string | null;
+  suiteRunId?: string | null;
+  suiteItemIndex?: number | null;
   parentRunId?: string | null;
+  requesterRole?: string | null;
   ip?: string | null;
 }
 
@@ -84,14 +86,18 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
     authProfile: environment.auth ? "configured" : null,
   };
   const encryptedEnv = encryptJson(environment);
+  const vus = planVuDemand(plan);
+  const approvalRequired = vus > settings.approvalVuThreshold && input.requesterRole !== "admin";
+  const initialStatus = approvalRequired ? "pending" : "queued";
 
   const row = await one<RunRow>(
     `insert into runs (
-       project_id, plan_id, plan_version_id, environment_id, campaign_id, suite_id, parent_run_id,
-       mode, cell, overrides, labels, build_sha, status, plan_snapshot,
-       env_snapshot_encrypted, env_snapshot_meta, request_timeout_ms, timeout_seconds, warmup_seconds, created_by
+       project_id, plan_id, plan_version_id, environment_id, campaign_id, suite_id, suite_run_id,
+       parent_run_id, mode, cell, overrides, labels, build_sha, status, plan_snapshot,
+       env_snapshot_encrypted, env_snapshot_meta, request_timeout_ms, timeout_seconds, warmup_seconds,
+       suite_item_index, approval_required, created_by
      ) values (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued',$13,$14,$15,$16,$17,$18,$19
+       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23
      ) returning *`,
     [
       input.projectId,
@@ -100,24 +106,27 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
       input.environmentId ?? null,
       input.campaignId ?? null,
       input.suiteId ?? null,
+      input.suiteRunId ?? null,
       input.parentRunId ?? null,
       input.mode ?? "single",
       input.cell ? JSON.stringify(input.cell) : null,
       JSON.stringify(overrides),
       JSON.stringify(input.labels ?? {}),
       input.buildSha ?? null,
+      initialStatus,
       JSON.stringify(plan),
       encryptedEnv,
       JSON.stringify(envMeta),
       durationToMs(plan.requestTimeout),
       Math.ceil(timeoutMs / 1000),
       Math.ceil(warmupMs / 1000),
+      input.suiteItemIndex ?? null,
+      approvalRequired,
       input.userId,
     ],
   );
   if (!row) throw new Error("Failed to create run");
 
-  await enqueue(input.projectId, "run.execute", { runId: row.id });
   await audit({
     projectId: input.projectId,
     userId: input.userId,
@@ -127,8 +136,9 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
     detail: {
       planVersionId: version.id,
       environmentId: input.environmentId ?? null,
-      vus: planVuDemand(plan),
+      vus,
       mode: input.mode ?? "single",
+      approvalRequired,
     },
     ip: input.ip,
   });
@@ -259,6 +269,13 @@ export interface CompleteRunInput {
   status?: "completed" | "failed" | "cancelled";
 }
 
+let runFinishedHandler: ((runId: string) => Promise<void>) | null = null;
+
+/** Registered by the app to advance campaigns and sequential suites. */
+export function setRunFinishedHandler(handler: (runId: string) => Promise<void>): void {
+  runFinishedHandler = handler;
+}
+
 export async function completeRun(
   projectId: string,
   runId: string,
@@ -281,6 +298,11 @@ export async function completeRun(
     [runId, status, input.error ?? null, input.abortReason ?? null, input.k6Version ?? null],
   );
   const summary = await computeAndStoreSummary(runId);
+  if (runFinishedHandler) {
+    await runFinishedHandler(runId).catch((error) => {
+      console.error("run finished handler failed", error);
+    });
+  }
   const updated = await getRunRow(runId, projectId);
   return { run: runToDto(updated), summary };
 }

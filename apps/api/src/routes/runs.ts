@@ -21,7 +21,19 @@ import {
   listRuns,
   stopRun,
 } from "../services/runs.js";
-import type { RunRow } from "../types.js";
+import { runToDto, type RunRow } from "../types.js";
+
+const logBatchSchema = z.object({
+  logs: z
+    .array(
+      z.object({
+        ts: z.string().datetime().optional(),
+        level: z.enum(["debug", "info", "warn", "error"]).default("info"),
+        message: z.string().min(1).max(8000),
+      }),
+    )
+    .max(500),
+});
 
 const createRunSchema = z.object({
   planVersionId: z.string().uuid(),
@@ -71,6 +83,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       cell: body.cell ?? null,
       campaignId: body.campaignId ?? null,
       suiteId: body.suiteId ?? null,
+      requesterRole: request.auth!.role,
       ip: request.ip,
     });
     reply.code(201);
@@ -272,4 +285,132 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       };
     },
   );
+
+  app.post(
+    "/api/runs/:id/approve",
+    { preHandler: [authenticate, requireRole("admin")] },
+    async (request) => {
+      const { id } = request.params as { id: string };
+      const run = await getRunRow(id, request.auth!.projectId);
+      if (!run.approval_required) return runToDto(run);
+      await one(
+        `update runs set approval_required = false, approved_by = $2, approved_at = now(),
+                status = case when status = 'pending' then 'queued' else status end, updated_at = now()
+         where id = $1`,
+        [id, request.auth!.userId],
+      );
+      await audit({
+        projectId: request.auth!.projectId,
+        userId: request.auth!.userId,
+        action: "run.approved",
+        targetType: "run",
+        targetId: id,
+      });
+      return runToDto(await getRunRow(id, request.auth!.projectId));
+    },
+  );
+
+  app.post(
+    "/api/runs/:id/reject",
+    { preHandler: [authenticate, requireRole("admin")] },
+    async (request) => {
+      const { id } = request.params as { id: string };
+      const run = await getRunRow(id, request.auth!.projectId);
+      if (!run.approval_required) throw badRequest("Run is not awaiting approval");
+      await one(
+        `update runs set approval_required = false, status = 'cancelled', ended_at = now(), updated_at = now()
+         where id = $1`,
+        [id],
+      );
+      await audit({
+        projectId: request.auth!.projectId,
+        userId: request.auth!.userId,
+        action: "run.rejected",
+        targetType: "run",
+        targetId: id,
+      });
+      return runToDto(await getRunRow(id, request.auth!.projectId));
+    },
+  );
+
+  app.post("/api/runs/:id/logs", { preHandler: authenticateAny }, async (request) => {
+    const { id } = request.params as { id: string };
+    await getRunRow(id, request.auth!.projectId);
+    const body = parseBody(logBatchSchema, request.body);
+    for (const entry of body.logs) {
+      const ts = entry.ts ? new Date(entry.ts) : new Date();
+      await query(
+        `insert into run_logs (run_id, ts, level, message) values ($1,$2,$3,$4)`,
+        [id, Number.isNaN(ts.getTime()) ? new Date() : ts, entry.level, entry.message],
+      );
+    }
+    return { accepted: body.logs.length };
+  });
+
+  app.get("/api/runs/:id/logs", { preHandler: authenticate }, async (request) => {
+    const { id } = request.params as { id: string };
+    await getRunRow(id, request.auth!.projectId);
+    const url = new URL(request.url, "http://localhost");
+    const limit = Math.min(2000, Math.max(1, Number(url.searchParams.get("limit") ?? 500)));
+    const rows = await many<{ ts: Date; level: string; message: string }>(
+      "select ts, level, message from run_logs where run_id = $1 order by ts asc limit $2",
+      [id, limit],
+    );
+    return {
+      items: rows.map((row) => ({ ts: row.ts.toISOString(), level: row.level, message: row.message })),
+    };
+  });
+
+  app.get("/api/runs/:id/stream", { preHandler: authenticate }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    await getRunRow(id, request.auth!.projectId);
+    reply.hijack();
+    const response = reply.raw;
+    response.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    let timer: NodeJS.Timeout | null = null;
+    let closed = false;
+    const cleanup = (): void => {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer ?? undefined);
+      timer = null;
+      response.end();
+    };
+    request.raw.on("close", cleanup);
+    const push = async (): Promise<void> => {
+      if (closed) return;
+      try {
+        const run = await getRunRow(id, request.auth!.projectId);
+        const summary = await getStoredSummary(id);
+        const points = await getTimeline(id, { phase: "test" });
+        response.write(
+          `event: snapshot\ndata: ${JSON.stringify({
+            serverTime: new Date().toISOString(),
+            status: run.status,
+            verdict: run.verdict,
+            cancelRequested: run.cancel_requested,
+            summary,
+            points: points.slice(-120),
+          })}\n\n`,
+        );
+        if (["completed", "failed", "cancelled"].includes(run.status)) {
+          cleanup();
+        }
+      } catch (error) {
+        response.write(`event: error\ndata: ${JSON.stringify({ message: "stream error" })}\n\n`);
+        request.log.error({ err: error }, "run stream error");
+        cleanup();
+      }
+    };
+    await push();
+    timer = setInterval(() => {
+      void push();
+    }, 2000);
+    timer.unref();
+  });
 }

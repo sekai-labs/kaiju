@@ -12,6 +12,9 @@ import { registerEnvironmentRoutes } from "./routes/environments.js";
 import { registerRunRoutes } from "./routes/runs.js";
 import { registerAgentRoutes } from "./routes/agents.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
+import { registerCampaignRoutes } from "./routes/campaigns.js";
+import { registerSuiteRoutes } from "./routes/suites.js";
+import { registerOrchestration } from "./services/orchestrator.js";
 
 export interface BuildAppOptions {
   logger?: boolean | Record<string, unknown>;
@@ -84,6 +87,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await registerRunRoutes(app);
   await registerAgentRoutes(app);
   await registerSettingsRoutes(app);
+  await registerCampaignRoutes(app);
+  await registerSuiteRoutes(app);
+  registerOrchestration();
 
   const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
   if (existsSync(webDist)) {

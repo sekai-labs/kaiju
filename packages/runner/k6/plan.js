@@ -109,6 +109,20 @@ function scaleStages(stages, targetMax, startValue) {
   });
 }
 
+function scaleStageDurations(stages, totalMs) {
+  var current = (stages || []).reduce(function (sum, stage) {
+    return sum + durationToMs(stage.duration);
+  }, 0);
+  if (!current) return stages;
+  var factor = totalMs / current;
+  return (stages || []).map(function (stage) {
+    return {
+      target: stage.target,
+      duration: msToDuration(Math.max(1000, Math.round(durationToMs(stage.duration) * factor))),
+    };
+  });
+}
+
 /**
  * Apply campaign/matrix overrides. Groups with matrix=true are targeted; if no
  * group is marked, every group is.
@@ -137,6 +151,16 @@ function applyOverrides(plan, overrides) {
         group.rate = overrides.rps;
       } else if (executor === "ramping-arrival-rate") {
         group.stages = scaleStages(group.stages, overrides.rps, group.startRate || 0);
+      }
+    }
+    if (overrides.duration) {
+      var overrideMs = durationToMs(overrides.duration);
+      if (executor === "constant-vus" || executor === "constant-arrival-rate") {
+        group.duration = overrides.duration;
+      } else if (executor === "ramping-vus" || executor === "ramping-arrival-rate") {
+        group.stages = scaleStageDurations(group.stages, overrideMs);
+      } else {
+        group.maxDuration = overrides.duration;
       }
     }
   });

@@ -150,6 +150,8 @@ export const RunOverridesSchema = z
     baseUrl: z.string().url().optional(),
     timeout: DurationSchema.optional(),
     warmup: DurationSchema.optional(),
+    /** Override duration of time-based scenarios (used by baseline probes). */
+    duration: DurationSchema.optional(),
   })
   .strict();
 export type RunOverrides = z.infer<typeof RunOverridesSchema>;

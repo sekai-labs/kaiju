@@ -21,6 +21,10 @@ export interface RunRow {
   verdict: string | null;
   cancel_requested: boolean;
   generator_limited: boolean;
+  approval_required: boolean;
+  approved_at: Date | null;
+  suite_run_id: string | null;
+  suite_item_index: number | null;
   plan_snapshot: Plan;
   env_snapshot_encrypted: string;
   env_snapshot_meta: Record<string, unknown>;
@@ -65,6 +69,10 @@ export interface RunDto {
   verdict: string | null;
   cancelRequested: boolean;
   generatorLimited: boolean;
+  approvalRequired: boolean;
+  approvedAt: string | null;
+  suiteRunId: string | null;
+  suiteItemIndex: number | null;
   timeoutSeconds: number;
   warmupSeconds: number;
   achievedRps: number | null;
@@ -167,6 +175,10 @@ export function runToDto(row: RunRow): RunDto {
     verdict: row.verdict,
     cancelRequested: row.cancel_requested,
     generatorLimited: row.generator_limited,
+    approvalRequired: row.approval_required,
+    approvedAt: row.approved_at?.toISOString() ?? null,
+    suiteRunId: row.suite_run_id,
+    suiteItemIndex: row.suite_item_index,
     timeoutSeconds: row.timeout_seconds,
     warmupSeconds: row.warmup_seconds,
     achievedRps: row.achieved_rps === null ? null : Number(row.achieved_rps),

@@ -473,6 +473,7 @@ async function seedRun(
     buildSha: scenario.buildSha,
     labels: { seed: true, scenario: scenario.label },
     mode: "single",
+    requesterRole: "admin",
   });
   await query("delete from jobs where payload->>'runId' = $1", [run.id]);
   await query("update runs set status = 'running', started_at = $2, created_at = $2 where id = $1", [
