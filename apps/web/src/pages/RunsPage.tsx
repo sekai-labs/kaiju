@@ -1,17 +1,27 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
+import { api, errorMessage } from "../api/client";
 import type { PlanSummary, RunComparison, RunDto } from "../api/types";
+import { useAuth } from "../auth/AuthContext";
 import { useResource } from "../hooks/useResource";
-import { BaselineBadge, GeneratorBadge, RegressionBadge, StatusBadge, VerdictBadge } from "../components/StatusBadges";
-import { Button, EmptyState, LoadingBlock, Panel, Select } from "../components/ui";
+import {
+  ApprovalBadge,
+  BaselineBadge,
+  GeneratorBadge,
+  RegressionBadge,
+  StatusBadge,
+  VerdictBadge,
+} from "../components/StatusBadges";
+import { Button, EmptyState, FormError, LoadingBlock, Modal, Panel, Select } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { ExportDialog } from "../components/ExportDialog";
 import { formatDateTime, formatDecimal, formatDuration, runDuration, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
 const STATUS_OPTIONS = [
   { value: "", label: "All statuses" },
+  { value: "pending", label: "Awaiting approval" },
   { value: "queued", label: "Queued" },
   { value: "running", label: "Running" },
   { value: "completed", label: "Completed" },
@@ -26,9 +36,15 @@ function regressionCount(comparison: RunComparison | null): number {
 }
 
 export function RunsPage() {
+  const { user } = useAuth();
   const initialPlan = new URLSearchParams(window.location.search).get("planId") ?? "";
   const [plan, setPlan] = useState(initialPlan);
   const [status, setStatus] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [exportOpen, setExportOpen] = useState(false);
+  const [busyRun, setBusyRun] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [rejecting, setRejecting] = useState<RunDto | null>(null);
 
   const plans = useResource((signal) => api.listPlans(signal), []);
   const runs = useResource(async (signal) => {
@@ -61,10 +77,53 @@ export function RunsPage() {
   }, [runs.data]);
 
   const activeFilters = Boolean(plan || status);
+  const allSelected = sorted.length > 0 && sorted.every((run) => selected.has(run.id));
+  const canApprove = user?.role === "admin";
 
   function resetFilters() {
     setPlan("");
     setStatus("");
+  }
+
+  function toggleAll(checked: boolean) {
+    setSelected(checked ? new Set(sorted.map((run) => run.id)) : new Set());
+  }
+
+  function toggleOne(id: string) {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function approve(run: RunDto) {
+    setBusyRun(run.id);
+    setActionError(null);
+    try {
+      await api.approveRun(run.id);
+      runs.reload();
+    } catch (cause) {
+      setActionError(cause);
+    } finally {
+      setBusyRun(null);
+    }
+  }
+
+  async function reject() {
+    if (!rejecting) return;
+    setBusyRun(rejecting.id);
+    setActionError(null);
+    try {
+      await api.rejectRun(rejecting.id);
+      setRejecting(null);
+      runs.reload();
+    } catch (cause) {
+      setActionError(cause);
+    } finally {
+      setBusyRun(null);
+    }
   }
 
   return (
@@ -72,7 +131,7 @@ export function RunsPage() {
       <PageHeader
         title="Runs"
         eyebrow="Execution history"
-        description="Every k6 execution, its verdict, and how it moved against the plan baseline."
+        description="Every k6 execution, its verdict, approval state, and how it moved against the plan baseline."
         actions={
           <Link to="/plans" className="btn btn-primary btn-md">
             <Icon name="play" size={14} />
@@ -114,6 +173,15 @@ export function RunsPage() {
           </span>
         )}
         <Button
+          variant="default"
+          size="sm"
+          icon={<Icon name="download" size={14} />}
+          disabled={selected.size === 0}
+          onClick={() => setExportOpen(true)}
+        >
+          Export{selected.size > 0 ? ` ${selected.size}` : " selected"}
+        </Button>
+        <Button
           variant="ghost"
           size="sm"
           icon={<Icon name="refresh" size={14} />}
@@ -124,6 +192,12 @@ export function RunsPage() {
         </Button>
       </div>
 
+      {actionError !== null && (
+        <FormError>
+          <strong>Approval action failed</strong>
+          <p>{errorMessage(actionError)}</p>
+        </FormError>
+      )}
       {runs.error !== null && <ErrorState error={runs.error} onRetry={runs.reload} />}
 
       <Panel className="table-panel" bodyClassName="table-panel-body">
@@ -152,6 +226,15 @@ export function RunsPage() {
               <caption className="sr-only">Runs, newest first</caption>
               <thead>
                 <tr>
+                  <th scope="col" className="select-cell">
+                    <input
+                      type="checkbox"
+                      className="checkbox"
+                      checked={allSelected}
+                      onChange={(event) => toggleAll(event.target.checked)}
+                      aria-label="Select all runs on this page"
+                    />
+                  </th>
                   <th scope="col">Run</th>
                   <th scope="col">Plan</th>
                   <th scope="col">Environment</th>
@@ -161,7 +244,7 @@ export function RunsPage() {
                   <th scope="col">Signals</th>
                   <th scope="col">Baseline</th>
                   <th scope="col" className="num">Duration</th>
-                  <th scope="col" aria-label="Open" />
+                  <th scope="col" aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -171,7 +254,16 @@ export function RunsPage() {
                   const regressions = regressionCount(comparison);
                   const duration = runDuration(run);
                   return (
-                    <tr key={run.id}>
+                    <tr key={run.id} className={selected.has(run.id) ? "row-selected" : undefined}>
+                      <td className="select-cell">
+                        <input
+                          type="checkbox"
+                          className="checkbox"
+                          checked={selected.has(run.id)}
+                          onChange={() => toggleOne(run.id)}
+                          aria-label={`Select run ${shortId(run.id)}`}
+                        />
+                      </td>
                       <td className="cell-run">
                         <Link to={`/runs/${run.id}`} className="run-link mono">
                           {shortId(run.id)}
@@ -188,8 +280,10 @@ export function RunsPage() {
                       <td className="num mono">{run.achievedRps === null ? "—" : formatDecimal(run.achievedRps, 1)}</td>
                       <td>
                         <div className="badge-row">
+                          <ApprovalBadge required={run.approvalRequired} />
                           <GeneratorBadge limited={run.generatorLimited} />
                           {run.cancelRequested && <span className="badge badge-warn">cancel requested</span>}
+                          {run.suiteRunId && <span className="badge badge-info">suite</span>}
                         </div>
                       </td>
                       <td>
@@ -199,14 +293,40 @@ export function RunsPage() {
                           {!pinned && regressions === 0 && run.status === "completed" && (
                             <span className="muted">clean</span>
                           )}
-                          {run.status !== "completed" && <span className="muted">—</span>}
+                          {run.status !== "completed" && !run.approvalRequired && <span className="muted">—</span>}
                         </div>
                       </td>
                       <td className="num mono">{duration === null ? "—" : formatDuration(duration)}</td>
                       <td className="cell-action">
-                        <Link to={`/runs/${run.id}`} className="icon-btn" aria-label={`Open run ${shortId(run.id)}`}>
-                          <Icon name="chevronRight" size={15} />
-                        </Link>
+                        <div className="row-actions">
+                          {run.approvalRequired && canApprove && (
+                            <>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                title="Approve and queue run"
+                                aria-label={`Approve run ${shortId(run.id)}`}
+                                disabled={busyRun === run.id}
+                                onClick={() => approve(run)}
+                              >
+                                <Icon name="check" size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                title="Reject run"
+                                aria-label={`Reject run ${shortId(run.id)}`}
+                                disabled={busyRun === run.id}
+                                onClick={() => setRejecting(run)}
+                              >
+                                <Icon name="x" size={14} />
+                              </button>
+                            </>
+                          )}
+                          <Link to={`/runs/${run.id}`} className="icon-btn" aria-label={`Open run ${shortId(run.id)}`}>
+                            <Icon name="chevronRight" size={15} />
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -216,6 +336,34 @@ export function RunsPage() {
           </div>
         )}
       </Panel>
+
+      <ExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        scope={selected.size > 0 ? { type: "runs", runIds: Array.from(selected) } : null}
+        title={`Export ${selected.size} run${selected.size === 1 ? "" : "s"}`}
+      />
+
+      <Modal
+        open={rejecting !== null}
+        onClose={() => setRejecting(null)}
+        title="Reject this run?"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRejecting(null)}>Cancel</Button>
+            <Button variant="danger" loading={busyRun === rejecting?.id} onClick={reject} icon={<Icon name="x" size={14} />}>
+              Reject run
+            </Button>
+          </>
+        }
+      >
+        <p>
+          Rejecting cancels the pending run with the reason recorded by the API. The run is never dispatched
+          to an agent and the originating suite, if any, continues according to its failure policy.
+        </p>
+        {rejecting && <p className="mono muted">{rejecting.planName ?? "run"} · v{rejecting.planVersion ?? "?"} · {shortId(rejecting.id)}</p>}
+        {actionError !== null && <FormError>{errorMessage(actionError)}</FormError>}
+      </Modal>
     </div>
   );
 }

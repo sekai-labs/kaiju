@@ -1,6 +1,6 @@
 /** Types mirror the committed REST contract in docs/api.md. */
 
-export type RunStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type RunStatus = "pending" | "queued" | "running" | "completed" | "failed" | "cancelled";
 export type VerdictStatus = "pass" | "fail" | "inconclusive";
 
 export interface User {
@@ -249,6 +249,10 @@ export interface RunDto {
   verdict: VerdictStatus | string | null;
   cancelRequested: boolean;
   generatorLimited: boolean;
+  approvalRequired: boolean;
+  approvedAt: string | null;
+  suiteRunId: string | null;
+  suiteItemIndex: number | null;
   timeoutSeconds: number;
   warmupSeconds: number;
   achievedRps: number | null;
@@ -429,6 +433,346 @@ export interface RunDetail {
 export interface RunsPage {
   items: RunDto[];
   total: number;
+}
+
+/* -------------------------------- exports -------------------------------- */
+
+export type ExportFormat = "xlsx" | "csv" | "json";
+
+export interface ExportScope {
+  type: "run" | "runs" | "campaign" | "filtered";
+  runIds?: string[];
+  campaignId?: string;
+  filters?: { planId?: string; status?: string };
+  includeRaw?: boolean;
+}
+
+export interface ExportJob {
+  id: string;
+  scope: ExportScope;
+  format: ExportFormat;
+  template: string;
+  status: "queued" | "running" | "done" | "failed";
+  filename: string | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  downloadUrl: string | null;
+}
+
+/* ------------------------------- openapi --------------------------------- */
+
+export type OpenApiParameterLocation = "path" | "query" | "header" | "cookie";
+
+export interface OpenApiParameter {
+  name: string;
+  in: OpenApiParameterLocation;
+  required: boolean;
+  schema: unknown;
+  example?: unknown;
+}
+
+export interface OpenApiRequestBody {
+  contentType: string;
+  schema: unknown;
+  example?: unknown;
+}
+
+export interface OpenApiResponse {
+  status: string;
+  description?: string;
+  contentType?: string;
+  schema?: unknown;
+}
+
+export interface OpenApiEndpoint {
+  id: string;
+  method: string;
+  path: string;
+  operationId?: string;
+  summary?: string;
+  tags: string[];
+  parameters: OpenApiParameter[];
+  requestBody?: OpenApiRequestBody;
+  responses: OpenApiResponse[];
+  security: string[][];
+}
+
+export interface OpenApiCatalog {
+  title: string;
+  version: string;
+  specVersion: string;
+  baseUrl?: string;
+  servers: Array<{ url: string; description?: string }>;
+  securitySchemes: Record<string, unknown>;
+  endpoints: OpenApiEndpoint[];
+}
+
+export interface OpenApiSource {
+  id: string;
+  projectId: string;
+  url: string;
+  title: string | null;
+  specVersion: string | null;
+  specHash: string | null;
+  status: string;
+  error: string | null;
+  endpointCount?: number;
+  fetchedAt: string | null;
+  createdAt: string;
+  catalog?: OpenApiCatalog;
+  tags?: string[];
+  suggestedAuth?: AuthProfileConfig | null;
+}
+
+export interface OpenApiImportResult extends OpenApiSource {
+  catalog: OpenApiCatalog;
+  suggestedAuth: AuthProfileConfig | null;
+}
+
+export interface OpenApiDiff {
+  added: string[];
+  removed: string[];
+  changed: string[];
+}
+
+export interface OpenApiRemovedUsage {
+  planId: string;
+  planName: string;
+  version: number;
+  stepId: string;
+  method: string;
+  path: string;
+}
+
+export interface OpenApiResyncResult extends OpenApiImportResult {
+  diff: OpenApiDiff;
+  removedInUse: OpenApiRemovedUsage[];
+}
+
+/* ------------------------------- campaigns ------------------------------- */
+
+export interface CampaignRunMetrics {
+  requests: number;
+  rps: number;
+  p50: number | null;
+  p95: number | null;
+  p99: number | null;
+  errorRate: number;
+  timeoutRate: number;
+  dropped: number;
+  verdict: string;
+}
+
+export interface CellVariance {
+  median: number;
+  min: number;
+  max: number;
+  mean: number;
+  stddev: number;
+}
+
+export interface CampaignCell {
+  key: string;
+  vus: number | null;
+  rps: number | null;
+  repeats: number;
+  passCount: number;
+  failCount: number;
+  verdict: string;
+  driftSuspected: boolean;
+  metrics: {
+    p95: CellVariance | null;
+    errorRate: CellVariance | null;
+    rps: CellVariance | null;
+    dropped: CellVariance | null;
+  };
+}
+
+export interface CampaignProbe {
+  runId: string;
+  role: string;
+  cell: { vus: number | null; rps: number | null };
+  p95: number | null;
+  errorRate: number | null;
+  rps: number | null;
+}
+
+export interface CampaignCapacityPoint {
+  vus: number | null;
+  rps: number | null;
+  achievedRps: number;
+  p95: number | null;
+  errorRate: number;
+  verdict: string;
+}
+
+export interface CampaignBase {
+  id: string;
+  name: string;
+  status: string;
+  planVersionId: string;
+  planName: string | null;
+  environmentId: string | null;
+  environmentName: string | null;
+  vuLevels: number[];
+  rpsLevels: number[];
+  repeats: number;
+  randomize: boolean;
+  baselineProbe: { rps: number; duration: string } | null;
+  breakpoint: {
+    startRps: number;
+    stepRps: number;
+    maxRps: number;
+    stepDuration: string;
+    maxVus: number;
+  } | null;
+  createdAt: string;
+}
+
+export interface CampaignSummary extends CampaignBase {
+  runCount: number;
+  completedCount: number;
+}
+
+export interface CampaignRun {
+  runId: string;
+  role: string;
+  repeat: number;
+  sequence: number;
+  cell: { vus: number | null; rps: number | null };
+  status: string;
+  verdict: string | null;
+  startedAt: string | null;
+  achievedRps: number | null;
+  generatorLimited: boolean;
+  metrics: CampaignRunMetrics | null;
+  summary: RunSummary | null;
+}
+
+export interface CampaignDetail extends CampaignBase {
+  runs: CampaignRun[];
+  cells: CampaignCell[];
+  probes: CampaignProbe[];
+  probeDriftPercent: number | null;
+  capacity: {
+    points: CampaignCapacityPoint[];
+    maxSustainableRps: number | null;
+    kneeRps: number | null;
+  };
+  heatmap: {
+    steps: string[];
+    cells: Array<{
+      key: string;
+      vus: number | null;
+      rps: number | null;
+      steps: Record<string, { p95: number | null; errorRate: number }>;
+    }>;
+  };
+}
+
+export interface CampaignInput {
+  name: string;
+  planVersionId: string;
+  environmentId?: string | null;
+  vuLevels?: number[];
+  rpsLevels?: number[];
+  repeats?: number;
+  randomize?: boolean;
+  baselineProbe?: { rps: number; duration: string };
+  breakpoint?: { startRps: number; stepRps: number; maxRps: number; stepDuration: string; maxVus: number };
+}
+
+/* ------------------------------- schedules ------------------------------- */
+
+export interface ScheduleDto {
+  id: string;
+  name: string;
+  targetType: "plan" | "suite";
+  targetId: string;
+  cron: string;
+  enabled: boolean;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+  lastRunId: string | null;
+  environmentId: string | null;
+  overrides: Record<string, unknown>;
+  hasWebhookSecret: boolean;
+  webhookUrl: string | null;
+  createdAt: string;
+}
+
+export interface ScheduleInput {
+  name: string;
+  targetType: "plan" | "suite";
+  targetId: string;
+  cron: string;
+  enabled?: boolean;
+  environmentId?: string | null;
+  overrides?: Record<string, unknown>;
+  webhookSecret?: string;
+}
+
+export interface ScheduleWebhook {
+  url: string;
+  hasSecret: boolean;
+}
+
+export interface ScheduleTriggerResult {
+  runId: string | null;
+  suiteRunId?: string | null;
+}
+
+/* -------------------------------- suites --------------------------------- */
+
+export interface SuiteItem {
+  planVersionId: string;
+  environmentId?: string | null;
+  label?: string;
+}
+
+export interface SuiteConfig {
+  name: string;
+  mode: "sequential" | "parallel";
+  items: SuiteItem[];
+  continueOnFailure: boolean;
+}
+
+export interface SuiteDto {
+  id: string;
+  projectId: string;
+  name: string;
+  config: SuiteConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuiteRunItem {
+  index: number;
+  label: string | null;
+  planVersionId: string;
+  environmentId: string | null;
+  runId: string | null;
+  status: string | null;
+  verdict: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  requests: number | null;
+  p95: number | null;
+  errorRate: number | null;
+  achievedRps: number | null;
+}
+
+export interface SuiteRunDetail {
+  id: string;
+  suiteId: string;
+  suiteName: string;
+  mode: "sequential" | "parallel";
+  status: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  createdAt: string;
+  items: SuiteRunItem[];
 }
 
 /* ------------------------------- settings -------------------------------- */

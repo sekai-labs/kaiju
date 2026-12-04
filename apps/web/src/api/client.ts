@@ -4,13 +4,23 @@ import type {
   AuditEntry,
   AuthProfileConfig,
   AuthProfileDto,
+  CampaignDetail,
+  CampaignInput,
+  CampaignSummary,
   EnvironmentDto,
   EnvironmentInput,
   ErrorSample,
+  ExportFormat,
+  ExportJob,
+  ExportScope,
   HistogramResult,
   Issue,
   LoginResponse,
   MeResponse,
+  OpenApiEndpoint,
+  OpenApiImportResult,
+  OpenApiResyncResult,
+  OpenApiSource,
   PlanJson,
   PlanSummary,
   PlanVersion,
@@ -24,6 +34,13 @@ import type {
   SettingsResponse,
   StepRow,
   StepsResponse,
+  ScheduleDto,
+  ScheduleInput,
+  ScheduleTriggerResult,
+  ScheduleWebhook,
+  SuiteConfig,
+  SuiteDto,
+  SuiteRunDetail,
   TimelinePoint,
   ValidationResult,
 } from "./types";
@@ -177,6 +194,55 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   return payload as T;
 }
 
+export interface DownloadResult {
+  blob: Blob;
+  filename: string;
+}
+
+/** Authenticated binary download (export files are not public URLs). */
+export async function downloadFile(path: string): Promise<DownloadResult> {
+  const token = getToken();
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch {
+    throw new ApiError(0, "network_error", "Could not reach the kaiju API.");
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let payload: { error?: { code?: string; message?: string; details?: unknown } } | null = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+    if (response.status === 401 && token) unauthorizedHandler?.();
+    throw new ApiError(
+      response.status,
+      payload?.error?.code ?? `http_${response.status}`,
+      payload?.error?.message ?? `${response.status} ${response.statusText || "Download failed"}`,
+      payload?.error?.details,
+    );
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("content-disposition") ?? "";
+  const match = /filename="?([^";]+)"?/.exec(disposition);
+  return { blob, filename: match?.[1] ?? "kaiju-export" };
+}
+
+export function saveBlob(download: DownloadResult): void {
+  const url = URL.createObjectURL(download.blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = download.filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 /* ------------------------------- auth ------------------------------------ */
 
 export const api = {
@@ -235,6 +301,14 @@ export const api = {
 
   stopRun(id: string): Promise<RunDto> {
     return request<RunDto>(`/api/runs/${id}/stop`, { method: "POST" });
+  },
+
+  approveRun(id: string): Promise<RunDto> {
+    return request<RunDto>(`/api/runs/${id}/approve`, { method: "POST" });
+  },
+
+  rejectRun(id: string): Promise<RunDto> {
+    return request<RunDto>(`/api/runs/${id}/reject`, { method: "POST" });
   },
 
   getAnnotations(id: string, signal?: AbortSignal): Promise<{ items: Annotation[] }> {
@@ -336,6 +410,131 @@ export const api = {
 
   deleteAuthProfile(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/auth-profiles/${id}`, { method: "DELETE" });
+  },
+
+  /* -------------------------------- exports ----------------------------- */
+
+  listExports(signal?: AbortSignal): Promise<{ items: ExportJob[] }> {
+    return request<{ items: ExportJob[] }>("/api/exports", { signal });
+  },
+
+  getExport(id: string, signal?: AbortSignal): Promise<ExportJob> {
+    return request<ExportJob>(`/api/exports/${id}`, { signal });
+  },
+
+  createExport(body: { scope: ExportScope; format: ExportFormat; includeRaw?: boolean }): Promise<ExportJob> {
+    return request<ExportJob>("/api/exports", { method: "POST", body });
+  },
+
+  downloadExport(id: string): Promise<DownloadResult> {
+    return downloadFile(`/api/exports/${id}/download`);
+  },
+
+  /* ------------------------------- openapi ------------------------------ */
+
+  listOpenApiSources(signal?: AbortSignal): Promise<{ items: OpenApiSource[] }> {
+    return request<{ items: OpenApiSource[] }>("/api/openapi", { signal });
+  },
+
+  importOpenApi(url: string): Promise<OpenApiImportResult> {
+    return request<OpenApiImportResult>("/api/openapi/import", { method: "POST", body: { url } });
+  },
+
+  getOpenApiSource(id: string, signal?: AbortSignal): Promise<OpenApiSource> {
+    return request<OpenApiSource>(`/api/openapi/${id}`, { signal });
+  },
+
+  getOpenApiEndpoints(
+    id: string,
+    params: { search?: string; tag?: string; method?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<{ items: OpenApiEndpoint[]; total: number }> {
+    return request<{ items: OpenApiEndpoint[]; total: number }>(`/api/openapi/${id}/endpoints`, {
+      query: params,
+      signal,
+    });
+  },
+
+  resyncOpenApi(id: string): Promise<OpenApiResyncResult> {
+    return request<OpenApiResyncResult>(`/api/openapi/${id}/resync`, { method: "POST" });
+  },
+
+  deleteOpenApiSource(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/openapi/${id}`, { method: "DELETE" });
+  },
+
+  /* ------------------------------ campaigns ----------------------------- */
+
+  listCampaigns(signal?: AbortSignal): Promise<{ items: CampaignSummary[] }> {
+    return request<{ items: CampaignSummary[] }>("/api/campaigns", { signal });
+  },
+
+  createCampaign(body: CampaignInput): Promise<CampaignDetail> {
+    return request<CampaignDetail>("/api/campaigns", { method: "POST", body });
+  },
+
+  getCampaign(id: string, signal?: AbortSignal): Promise<CampaignDetail> {
+    return request<CampaignDetail>(`/api/campaigns/${id}`, { signal });
+  },
+
+  stopCampaign(id: string): Promise<CampaignDetail> {
+    return request<CampaignDetail>(`/api/campaigns/${id}/stop`, { method: "POST" });
+  },
+
+  /* -------------------------------- suites ------------------------------ */
+
+  listSuites(signal?: AbortSignal): Promise<{ items: SuiteDto[] }> {
+    return request<{ items: SuiteDto[] }>("/api/suites", { signal });
+  },
+
+  createSuite(body: SuiteConfig): Promise<SuiteDto> {
+    return request<SuiteDto>("/api/suites", { method: "POST", body });
+  },
+
+  getSuite(id: string, signal?: AbortSignal): Promise<SuiteDto> {
+    return request<SuiteDto>(`/api/suites/${id}`, { signal });
+  },
+
+  runSuite(id: string): Promise<SuiteRunDetail> {
+    return request<SuiteRunDetail>(`/api/suites/${id}/run`, { method: "POST" });
+  },
+
+  listSuiteRuns(id: string, signal?: AbortSignal): Promise<{ items: SuiteRunDetail[] }> {
+    return request<{ items: SuiteRunDetail[] }>(`/api/suites/${id}/runs`, { signal });
+  },
+
+  getSuiteRun(id: string, signal?: AbortSignal): Promise<SuiteRunDetail> {
+    return request<SuiteRunDetail>(`/api/suite-runs/${id}`, { signal });
+  },
+
+  stopSuiteRun(id: string): Promise<SuiteRunDetail> {
+    return request<SuiteRunDetail>(`/api/suite-runs/${id}/stop`, { method: "POST" });
+  },
+
+  /* ------------------------------ schedules ----------------------------- */
+
+  listSchedules(signal?: AbortSignal): Promise<{ items: ScheduleDto[] }> {
+    return request<{ items: ScheduleDto[] }>("/api/schedules", { signal });
+  },
+
+  createSchedule(body: ScheduleInput): Promise<ScheduleDto> {
+    return request<ScheduleDto>("/api/schedules", { method: "POST", body });
+  },
+
+  updateSchedule(id: string, body: Partial<ScheduleInput>): Promise<ScheduleDto> {
+    return request<ScheduleDto>(`/api/schedules/${id}`, { method: "PATCH", body });
+  },
+
+  deleteSchedule(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/schedules/${id}`, { method: "DELETE" });
+  },
+
+  triggerSchedule(id: string): Promise<ScheduleTriggerResult> {
+    return request<ScheduleTriggerResult>(`/api/schedules/${id}/trigger`, { method: "POST" });
+  },
+
+  getScheduleWebhook(id: string, signal?: AbortSignal): Promise<ScheduleWebhook> {
+    return request<ScheduleWebhook>(`/api/schedules/${id}/webhook`, { signal });
   },
 
   /* ------------------------------ settings ------------------------------ */

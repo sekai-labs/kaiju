@@ -10,6 +10,16 @@ import { PlanEditorPage } from "./pages/PlanEditorPage";
 import { EnvironmentsPage } from "./pages/EnvironmentsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { AgentsPage } from "./pages/AgentsPage";
+import { CampaignsPage } from "./pages/CampaignsPage";
+import { CampaignCreatePage } from "./pages/CampaignCreatePage";
+import { CampaignDetailPage } from "./pages/CampaignDetailPage";
+import { SuitesPage } from "./pages/SuitesPage";
+import { SuiteCreatePage } from "./pages/SuiteCreatePage";
+import { SuiteDetailPage } from "./pages/SuiteDetailPage";
+import { SuiteRunDetailPage } from "./pages/SuiteRunDetailPage";
+import { ImportPage } from "./pages/ImportPage";
+import { ExportsPage } from "./pages/ExportsPage";
+import { SchedulesPage } from "./pages/SchedulesPage";
 
 function Splash() {
   return (
@@ -63,6 +73,17 @@ export default function App() {
         <Route path="plans" element={<PlansPage />} />
         <Route path="plans/new" element={<PlanEditorPage />} />
         <Route path="plans/:planId" element={<PlanEditorPage />} />
+        <Route path="campaigns" element={<CampaignsPage />} />
+        <Route path="campaigns/new" element={<CampaignCreatePage />} />
+        <Route path="campaigns/:campaignId" element={<CampaignDetailPage />} />
+        <Route path="suites" element={<SuitesPage />} />
+        <Route path="suites/new" element={<SuiteCreatePage />} />
+        <Route path="suites/:suiteId" element={<SuiteDetailPage />} />
+        <Route path="suite-runs/:suiteRunId" element={<SuiteRunDetailPage />} />
+        <Route path="import" element={<ImportPage />} />
+        <Route path="import/:sourceId" element={<ImportPage />} />
+        <Route path="exports" element={<ExportsPage />} />
+        <Route path="schedules" element={<SchedulesPage />} />
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="agents" element={<AgentsPage />} />
         <Route path="settings" element={<SettingsPage />} />

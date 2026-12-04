@@ -6,6 +6,7 @@ const statusTone: Record<string, BadgeTone> = {
   completed: "neutral",
   running: "info",
   queued: "warn",
+  pending: "warn",
   failed: "bad",
   cancelled: "neutral",
 };
@@ -39,6 +40,10 @@ export function GeneratorBadge({ limited }: { limited: boolean }) {
 
 export function BaselineBadge({ pinned }: { pinned: boolean }) {
   return pinned ? <Badge tone="info">baseline</Badge> : null;
+}
+
+export function ApprovalBadge({ required }: { required: boolean }) {
+  return required ? <Badge tone="warn">awaiting approval</Badge> : null;
 }
 
 export function RegressionBadge({ count }: { count: number }) {
