@@ -191,6 +191,7 @@ Patch, and web client/timeline helpers.
 
 ## Docs
 
+- [`docs/USAGE.md`](docs/USAGE.md) — step-by-step UI/CLI/MCP operating guide.
 - [`docs/api.md`](docs/api.md) — REST contract, DTOs, agent protocol, MCP.
 - [`PROGRESS.md`](PROGRESS.md) — phase checklist.
 - [`DECISIONS.md`](DECISIONS.md) — recorded tradeoffs.

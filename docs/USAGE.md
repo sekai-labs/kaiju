@@ -1,0 +1,296 @@
+# Using kaiju
+
+This guide covers the running local stack and the normal UI workflows.
+
+## 1. Open and sign in
+
+| Service | URL |
+|---|---|
+| Dashboard | http://localhost:8080 |
+| REST API | http://localhost:4000 |
+| MCP | http://localhost:8080/mcp |
+| Sample API | http://localhost:4100 |
+
+Local admin account:
+
+```text
+email:    admin@kaiju.local
+password: kaiju-admin
+```
+
+Change the password and deployment secrets before exposing the instance beyond localhost.
+
+## 2. Mental model
+
+| Thing | Meaning |
+|---|---|
+| **Plan** | Validated JSON describing scenarios, steps, load and SLOs. Never generated k6 code. |
+| **Plan version** | Every save is immutable. Runs reference the exact version they executed. |
+| **Group** | A k6 scenario, e.g. `constant-arrival-rate` at 100 RPS. Steps run sequentially or weighted inside it. |
+| **Step** | One HTTP request: method, path, query, body, extraction, expected statuses, auth. |
+| **Environment** | Base URL, variables, secrets, auth profile and datasets used by a run. Optional if the plan has `baseUrl`. |
+| **Run** | One execution of one plan version, claimed by one agent. |
+| **Suite** | Ordered or parallel list of plan versions. Sequential suites advance as each run finishes. |
+| **Campaign** | Grid of VU × RPS cells, optional repeats/probes, producing many runs and a comparison. |
+| **Agent** | Worker that claims queued runs and supervises k6. |
+| **Schedule** | Cron rule or CI webhook that creates runs automatically. |
+
+## 3. Create or edit a plan
+
+1. Open **Plans → New plan**.
+2. Edit in the **Visual** or **JSON** tab.
+3. Click **Validate** and fix any listed issues.
+4. Click **Create plan** for a new plan, or **Save version** on an existing one.
+5. Click **Run** to queue the saved version.
+
+A minimal plan:
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "Homepage smoke",
+  "baseUrl": "http://localhost:4100",
+  "timeout": "2m",
+  "warmup": "5s",
+  "groups": [
+    {
+      "id": "browse",
+      "name": "Browse",
+      "executor": "constant-arrival-rate",
+      "rate": 10,
+      "timeUnit": "1s",
+      "duration": "1m",
+      "preAllocatedVUs": 10,
+      "maxVUs": 30,
+      "selection": "weighted",
+      "steps": [
+        {
+          "id": "health",
+          "name": "Health check",
+          "method": "GET",
+          "path": "/health",
+          "expect": { "status": [200] }
+        }
+      ]
+    }
+  ],
+  "slos": [
+    { "id": "p95", "metric": "p95", "op": "<", "value": 500 }
+  ]
+}
+```
+
+Useful step fields: `query`, `body`, `bodyType`, `headers`, `extract`, `expect`,
+`thinkTime`, `weight`, `auth` and `dataset`. See **Schema** in the plan editor for the full
+contract.
+
+### Import endpoints from OpenAPI
+
+1. Open **Import**.
+2. Enter the spec URL, e.g. `http://sample-api:4100/openapi.json` inside Docker or
+   `http://localhost:4100/openapi.json` from a host-run API.
+3. Select a tag or individual endpoints.
+4. Optionally create an auth profile from the detected flow.
+5. Choose the target plan and click **Add steps to plan**.
+
+Importing writes a new plan version. Re-sync shows added/removed endpoints and warnings for
+removed endpoints still referenced by plan steps.
+
+## 4. Run a plan
+
+1. Open the plan in **Plans**.
+2. Click **Run**.
+3. Choose an environment, or leave **No environment** to use the plan's `baseUrl`.
+4. Optionally set a build SHA and click **Queue run**.
+
+The run sits in `queued` until an agent claims it. Large runs from non-admin users may enter
+`pending` and require **Approve** in the run page or **Runs** view.
+
+Run states: `pending → queued → running → completed | failed | cancelled`.
+
+### Read the results
+
+On the run page:
+
+- **Summary** — verdict, requests, failures, RPS, latency percentiles, generator-limited state.
+- **Timeline** — 5 s requests/failures/latency. Percentiles come from merged histograms.
+- **Endpoints** — per-step request counts, failure rate, p50/p95/p99 and sparklines.
+- **Errors** — sampled error responses with status and endpoint.
+- **Comparison** — deltas against the pinned baseline.
+- **Annotations** — record deploys/incidents against the run.
+- **Export** — download the workbook.
+
+**Stop** requests cancellation; the agent stops k6 and reports final state.
+
+## 5. Suites
+
+1. **Suites → New suite**.
+2. Choose sequential or parallel.
+3. Add plan versions in order; optionally set an environment and label per item.
+4. Enable **Continue on failure** if later items should still run.
+5. Create, then click **Run suite**.
+
+Sequential suites create the next run only after the previous run completes. Use suites for
+stage-based benchmarks: 20 RPS → 50 RPS → 100 RPS, smoke → load, etc.
+
+## 6. Campaigns
+
+1. **Campaigns → New campaign**.
+2. Pick a plan version and optional environment.
+3. Enter VU levels and RPS levels, e.g. `5, 10, 20` × `10, 25, 50`.
+4. Set repeats (variance/drift), enable randomization if order matters.
+5. Optionally add a baseline probe and breakpoint mode.
+6. Click **Create campaign (N runs)**.
+
+Campaign detail shows the capacity curve, knee point, endpoint × cell heatmap, variance
+between repeats, drift warnings and each cell's run. Breakpoint campaigns release the next
+stage only after the previous stage satisfies its SLO verdict.
+
+## 7. Schedules and CI
+
+1. **Schedules → New schedule**.
+2. Choose a plan or suite, a 5-field cron expression in **UTC**, optional environment and
+   optional webhook secret.
+3. Save. Use **Run now** to test immediately.
+
+With a webhook secret, CI can trigger the same schedule:
+
+```bash
+curl -X POST http://localhost:8080/api/webhooks/<schedule-id> \
+  -H 'content-type: application/json' \
+  -H 'x-kaiju-secret: <webhook-secret>' \
+  -d '{"buildSha":"abc123"}'
+```
+
+The response contains the created `runId`.
+
+## 8. Exports
+
+Use **Export** from a run, a campaign, or selected runs on the Runs page.
+
+- Default template: detailed **benchmark** workbook.
+- Sheets: **Plan comparison**, one sheet per run, **Timeline**, **Errors**, **Heatmap**,
+  **SLO verdict**.
+- Per-run sheet: KPI tiles, metadata, failure distribution, endpoint performance.
+- `classic` template remains available through the API (`template: "classic"`).
+- Formats: `xlsx`, `csv`, `json`; optional raw windows.
+
+Export jobs are queued; the UI polls until the file is ready.
+
+## 9. Agents
+
+The running Docker agent is **`kaiju-agent-1`**, online with a 500 VU cap. Its token is stored
+in `.env` as `KAIJU_AGENT_TOKEN`.
+
+Add another agent:
+
+```bash
+# 1. Create the agent and receive a write-once token
+JWT=$(curl -s -X POST http://localhost:4000/api/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
+
+curl -s -X POST http://localhost:4000/api/agents/register \
+  -H "authorization: Bearer $JWT" \
+  -H 'content-type: application/json' \
+  -d '{"name":"agent-2","region":"local","maxVus":500}'
+```
+
+Run the worker on a host with k6 installed:
+
+```bash
+KAIJU_SERVER_URL=http://localhost:4000 \
+KAIJU_AGENT_TOKEN=agent_... \
+KAIJU_AGENT_NAME=agent-2 \
+KAIJU_AGENT_MAX_VUS=500 \
+bun run --cwd apps/agent start
+```
+
+Or build/run the `kaiju-agent` Docker image with the same environment variables. Each agent
+needs a **unique name and token**; the token identifies the agent row.
+
+The **Agents** page streams the fleet every 2 s: current run, last finished run, completed and
+failed counts, heartbeat, labels and max VUs. A queued run is not claimed when its VU demand
+exceeds the agent's `maxVus`, or when no agent is online.
+
+## 10. MCP (Claude / other clients)
+
+1. Create an API token:
+
+```bash
+curl -s -X POST http://localhost:4000/api/tokens \
+  -H "authorization: Bearer $JWT" \
+  -H 'content-type: application/json' \
+  -d '{"name":"claude","scopes":["read","write","run","mcp"]}'
+```
+
+2. Register the server:
+
+```bash
+claude mcp add --transport http kaiju http://localhost:8080/mcp \
+  --header "Authorization: Bearer kaiju_..."
+```
+
+Example requests:
+
+- “List my plans.”
+- “Import https://api.example.com/openapi.json and add GET /health to plan X.”
+- “Validate plan X, then run it.”
+- “Compare the last two runs and export the newer one.”
+
+MCP tools cover plan CRUD and JSON Patch edits, OpenAPI import, suites, runs, results,
+comparison, exports and schedules. Resources expose the plan/environment/auth/suite/campaign
+JSON Schemas.
+
+## 11. CLI
+
+```bash
+bun run kaiju validate packages/schema/examples/plan.json
+bun run kaiju run packages/schema/examples/plan.json
+bun run kaiju agent start --server http://localhost:4000 --token agent_... --once
+```
+
+`kaiju run` executes locally with k6; it does not need the API or an agent. `--json` emits
+machine-readable output.
+
+## 12. Guardrails and settings
+
+**Settings** controls:
+
+- **Kill switch** — blocks new runs immediately.
+- **Approval VU threshold** — non-admin runs above this require approval.
+- **Allowlist enforcement** — when enabled with project hosts, targets must match.
+- Project limits: max VUs, max duration, max RPS.
+- Audit log of administrative actions.
+
+Datasets and secrets are encrypted at rest. API responses expose secret keys, never values.
+Logs and exports redact them.
+
+## 13. Safety rules
+
+- Only load-test systems you own or have explicit written authorization to test.
+- The current **Buildx API** plans target `https://api.thietkeai.com.vn`. They have not been
+  executed by this deployment.
+- Prefer a staging environment and a short warm-up/timeout before high-VU tests.
+- Start with a smoke run, then a single cell, then the full campaign/suite.
+
+## 14. Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `Authentication required` | Session expired — sign in again. Plan validation now requires auth. |
+| Run stays `queued` | Agent online? VU demand ≤ agent `maxVus`? Kill switch off? Allowlist allows target? |
+| Run is `pending` | Approval threshold exceeded; approve as admin. |
+| Agent offline / 401 | Token revoked or `.env` changed; create a new agent token and restart the agent. |
+| Import fails on private URL | Set `KAIJU_ALLOW_PRIVATE_IMPORT=1` for local demos only. |
+| Campaign creation produces many runs | Grid = VU levels × RPS levels × repeats; use a small grid first. |
+| Export not ready | Jobs are queued; wait for `done`, then download again. |
+| Plan validation passes but run fails | Check environment/base URL, target reachability, auth and expected statuses. |
+
+## 15. Current instance
+
+- Project: **Buildx Benchmarks**
+- Plans (36 endpoints, 100 VUs, 8m): 20 RPS, 50 RPS, 100 RPS
+- Suite: **Buildx API · 100 VU rate suite** (sequential)
+- Agent: **kaiju-agent-1**, `local`, 500 max VUs, online
+- Runs: none yet
