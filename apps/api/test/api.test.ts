@@ -446,6 +446,185 @@ describe("API integration", () => {
     expect(live.lastHeartbeatAt).toBeTruthy();
   });
 
+  it("splits an all-agent run into shards, merges summaries, and requeues a released shard", async () => {
+    const pool = `shards-${randomUUID().slice(0, 8)}`;
+    const labels = { pool };
+    const registerShardAgent = async (name: string): Promise<{ id: string; token: string }> => {
+      const registered = await app.inject({
+        method: "POST",
+        url: "/api/agents/register",
+        headers: auth(),
+        payload: { name, region: "test", maxVus: 100, labels },
+      });
+      expect(registered.statusCode).toBe(201);
+      const agentToken = registered.json().token as string;
+      const heartbeat = await app.inject({
+        method: "POST",
+        url: "/api/agents/heartbeat",
+        headers: { authorization: `Bearer ${agentToken}` },
+        payload: { status: "online" },
+      });
+      expect(heartbeat.statusCode).toBe(200);
+      return { id: registered.json().agent.id as string, token: agentToken };
+    };
+    const agentA = await registerShardAgent("shard-agent-a");
+    const agentB = await registerShardAgent("shard-agent-b");
+
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      headers: auth(),
+      payload: { planVersionId: versionId, distribution: { mode: "all", labels } },
+    });
+    expect(created.statusCode).toBe(201);
+    const run = created.json();
+    expect(run.status).toBe("queued");
+    expect(run.agentId).toBeNull();
+    expect(run.distribution).toEqual({ mode: "all", labels });
+    expect(run.shards).toHaveLength(2);
+    expect(run.shards.map((shard: { executionSegment: string }) => shard.executionSegment)).toEqual([
+      "0:1/2",
+      "1/2:1",
+    ]);
+    expect(run.shards[0].executionSegmentSequence).toBe("0,1/2,1");
+    expect(run.shards.every((shard: { status: string }) => shard.status === "queued")).toBe(true);
+
+    const claimA = await app.inject({
+      method: "POST",
+      url: "/api/agents/claim",
+      headers: { authorization: `Bearer ${agentA.token}` },
+    });
+    expect(claimA.statusCode).toBe(200);
+    const workA = claimA.json();
+    expect(workA.run.id).toBe(run.id);
+    expect(workA.shardId).toBe(run.shards[0].id);
+    expect(workA.executionSegment).toBe("0:1/2");
+    expect(workA.executionSegmentSequence).toBe("0,1/2,1");
+
+    const claimB = await app.inject({
+      method: "POST",
+      url: "/api/agents/claim",
+      headers: { authorization: `Bearer ${agentB.token}` },
+    });
+    expect(claimB.statusCode).toBe(200);
+    const workB = claimB.json();
+    expect(workB.run.id).toBe(run.id);
+    expect(workB.shardId).toBe(run.shards[1].id);
+    expect(workB.executionSegment).toBe("1/2:1");
+
+    const started = new Date(Date.now() - 5000);
+    const shardBatch = (requests: number) => ({
+      runId: run.id,
+      sentAt: new Date().toISOString(),
+      windows: [
+        {
+          runId: run.id,
+          windowStart: started.toISOString(),
+          windowEnd: new Date(started.getTime() + 5000).toISOString(),
+          windowSeconds: 5,
+          phase: "test",
+          overall: scope({ requests, failures: 0 }),
+          groups: [],
+          steps: [],
+          errorSamples: [],
+        },
+      ],
+    });
+    for (const [agent, requests] of [
+      [agentA, 100],
+      [agentB, 150],
+    ] as const) {
+      const ingest = await app.inject({
+        method: "POST",
+        url: `/api/runs/${run.id}/metrics`,
+        headers: { authorization: `Bearer ${agent.token}` },
+        payload: shardBatch(requests),
+      });
+      expect(ingest.statusCode).toBe(200);
+    }
+
+    const completeA = await app.inject({
+      method: "POST",
+      url: `/api/runs/${run.id}/complete`,
+      headers: { authorization: `Bearer ${agentA.token}` },
+      payload: { exitCode: 0, k6Version: "v2.4.0" },
+    });
+    expect(completeA.statusCode).toBe(200);
+    expect(completeA.json().run.status).toBe("running");
+    expect(completeA.json().run.shards.map((shard: { status: string }) => shard.status)).toEqual([
+      "completed",
+      "running",
+    ]);
+
+    const completeB = await app.inject({
+      method: "POST",
+      url: `/api/runs/${run.id}/complete`,
+      headers: { authorization: `Bearer ${agentB.token}` },
+      payload: { exitCode: 0, k6Version: "v2.4.0" },
+    });
+    expect(completeB.statusCode).toBe(200);
+    expect(completeB.json().run.status).toBe("completed");
+    expect(completeB.json().run.shards.every((shard: { status: string }) => shard.status === "completed")).toBe(true);
+    expect(completeB.json().summary.overall.requests).toBe(250);
+
+    const detail = await app.inject({ method: "GET", url: `/api/runs/${run.id}`, headers: auth() });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().run.status).toBe("completed");
+    expect(detail.json().run.distribution.mode).toBe("all");
+    expect(detail.json().run.shards.map((shard: { agentName: string }) => shard.agentName).sort()).toEqual([
+      "shard-agent-a",
+      "shard-agent-b",
+    ]);
+
+    const releaseRun = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      headers: auth(),
+      payload: {
+        planVersionId: versionId,
+        distribution: { mode: "agents", agentIds: [agentA.id], shards: 1 },
+      },
+    });
+    expect(releaseRun.statusCode).toBe(201);
+    expect(releaseRun.json().shards).toHaveLength(1);
+    expect(releaseRun.json().shards[0].executionSegment).toBe("0:1");
+
+    const releaseClaim = await app.inject({
+      method: "POST",
+      url: "/api/agents/claim",
+      headers: { authorization: `Bearer ${agentA.token}` },
+    });
+    expect(releaseClaim.statusCode).toBe(200);
+    expect(releaseClaim.json().run.id).toBe(releaseRun.json().id);
+
+    const released = await app.inject({
+      method: "POST",
+      url: `/api/agents/runs/${releaseRun.json().id}/release`,
+      headers: { authorization: `Bearer ${agentA.token}` },
+      payload: { requeue: true },
+    });
+    expect(released.statusCode).toBe(200);
+    expect(released.json().shardId).toBe(releaseRun.json().shards[0].id);
+
+    const requeued = await app.inject({
+      method: "GET",
+      url: `/api/runs/${releaseRun.json().id}`,
+      headers: auth(),
+    });
+    expect(requeued.json().run.status).toBe("queued");
+    expect(requeued.json().run.shards[0].status).toBe("queued");
+    expect(requeued.json().run.shards[0].agentId).toBeNull();
+
+    const stopped = await app.inject({
+      method: "POST",
+      url: `/api/runs/${releaseRun.json().id}/stop`,
+      headers: auth(),
+    });
+    expect(stopped.statusCode).toBe(200);
+    expect(stopped.json().status).toBe("cancelled");
+    expect(stopped.json().shards[0].status).toBe("cancelled");
+  });
+
   it("validates schedules and exposes CI webhooks", async () => {
     const invalid = await app.inject({
       method: "POST",

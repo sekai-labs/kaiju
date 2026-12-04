@@ -106,6 +106,8 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
   logger.info(`Claimed run ${runId}`, {
     plan: work.plan.name,
     agentId: ctx.agentId ?? (typeof work.run.agentId === "string" ? work.run.agentId : null),
+    shardId: work.shardId ?? null,
+    executionSegment: work.executionSegment ?? null,
   });
 
   let polling = false;

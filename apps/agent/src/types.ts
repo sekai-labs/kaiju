@@ -94,6 +94,8 @@ export interface RunWorkPayload {
   /** Optional k6 execution segment, e.g. `"0:1/2"`. */
   executionSegment?: string;
   executionSegmentSequence?: string;
+  /** Shard this agent claimed for a distributed run. */
+  shardId?: string;
 }
 
 /** Returned by `POST /api/agents/claim` when the run exceeds agent limits. */

@@ -1,10 +1,18 @@
 import type { Plan } from "@kaiju/schema";
 import { validatePlan, type RunOverrides } from "@kaiju/schema";
-import { applyOverrides, durationToMs, normalizePlan } from "@kaiju/runner";
+import {
+  applyOverrides,
+  durationToMs,
+  normalizePlan,
+  summarizeWindows,
+  type AgentSample,
+  type RunSummary,
+} from "@kaiju/runner";
 import { audit } from "../audit.js";
 import { decryptJson, encryptJson } from "../crypto.js";
-import { many, one, query } from "../db.js";
+import { many, one, query, withTransaction } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
+import { loadAgentSamples, loadWindows } from "../ingest.js";
 import {
   environmentToDto,
   loadEnvSnapshot,
@@ -12,7 +20,121 @@ import {
 } from "./environments.js";
 import { enforceGuardrails, loadGuardrails, planVuDemand } from "./guardrails.js";
 import { computeAndStoreSummary, getComparison, getRunRow, getStoredSummary } from "../summaries.js";
-import { runToDto, type RunDetail, type RunDto, type RunRow } from "../types.js";
+import {
+  runToDto,
+  type RunDetail,
+  type RunDistribution,
+  type RunDto,
+  type RunRow,
+  type RunShardRow,
+} from "../types.js";
+
+const MAX_SHARDS = 16;
+const TERMINAL_STATUSES: Record<string, boolean> = {
+  completed: true,
+  failed: true,
+  cancelled: true,
+};
+
+/** Reduce a fraction so k6 receives `0:1/2` instead of `0/2:1/2`. */
+function ratio(value: number, count: number): string {
+  let a = value;
+  let b = count;
+  while (b !== 0) {
+    const next = a % b;
+    a = b;
+    b = next;
+  }
+  const divisor = a || 1;
+  const numerator = value / divisor;
+  const denominator = count / divisor;
+  return denominator === 1 ? String(numerator) : `${numerator}/${denominator}`;
+}
+
+/** k6 execution segment (from:to) and sequence (0,r1,...,1) for one shard. */
+function shardSegment(index: number, count: number): { segment: string; sequence: string } {
+  const points: string[] = [];
+  for (let point = 0; point <= count; point += 1) points.push(ratio(point, count));
+  return {
+    segment: `${ratio(index, count)}:${ratio(index + 1, count)}`,
+    sequence: points.join(","),
+  };
+}
+
+function normalizeDistribution(input: RunDistribution | undefined): RunDistribution {
+  if (!input || input.mode === "single") return { mode: "single" };
+  if (input.mode !== "all" && input.mode !== "agents") {
+    throw badRequest("Invalid distribution mode");
+  }
+  const distribution: RunDistribution = { mode: input.mode };
+  if (input.agentIds && input.agentIds.length > 0) distribution.agentIds = input.agentIds;
+  if (input.labels && Object.keys(input.labels).length > 0) distribution.labels = input.labels;
+  if (input.shards !== undefined) {
+    distribution.shards = Math.min(MAX_SHARDS, Math.max(1, Math.floor(input.shards)));
+  }
+  return distribution;
+}
+
+/** Number of shards: an explicit count, or the matching online agent count. */
+async function resolveShardCount(projectId: string, distribution: RunDistribution): Promise<number> {
+  if (distribution.shards !== undefined) return distribution.shards;
+  const row = await one<{ count: number }>(
+    `select count(*)::int as count
+     from agents a
+     where a.project_id = $1
+       and a.status = 'online'
+       and ($2::uuid[] is null or a.id = any($2::uuid[]))
+       and ($3::jsonb = '{}'::jsonb or a.labels @> $3::jsonb)`,
+    [projectId, distribution.agentIds ?? null, JSON.stringify(distribution.labels ?? {})],
+  );
+  return Math.max(1, row?.count ?? 0);
+}
+
+/** Load shards for many runs in one query, grouped by run id. */
+export async function loadRunShards(runIds: string[]): Promise<Map<string, RunShardRow[]>> {
+  const grouped = new Map<string, RunShardRow[]>();
+  if (runIds.length === 0) return grouped;
+  const rows = await many<RunShardRow>(
+    `select s.*, a.name as agent_name
+     from run_shards s
+     left join agents a on a.id = s.agent_id
+     where s.run_id = any($1::uuid[])
+     order by s.run_id, s.shard_index`,
+    [runIds],
+  );
+  for (const row of rows) {
+    const list = grouped.get(row.run_id);
+    if (list) list.push(row);
+    else grouped.set(row.run_id, [row]);
+  }
+  return grouped;
+}
+
+/** Attach the shard rows a run DTO exposes. */
+export async function attachRunShards<T extends RunRow>(row: T): Promise<T> {
+  const grouped = await loadRunShards([row.id]);
+  row.shards = grouped.get(row.id) ?? [];
+  return row;
+}
+
+/** Recompute the merged summary without persisting it (partial shard progress). */
+async function previewSummary(runId: string): Promise<RunSummary> {
+  const run = await one<RunRow>("select * from runs where id = $1", [runId]);
+  if (!run) throw notFound("Run not found");
+  const windows = await loadWindows(runId);
+  const samples = await loadAgentSamples(runId);
+  const agentSamples: AgentSample[] = samples.map((sample) => ({
+    ts: sample.ts,
+    cpuPercent: sample.cpuPercent,
+    memoryBytes: sample.memoryBytes,
+    netRxBytes: sample.netRxBytes,
+    netTxBytes: sample.netTxBytes,
+  }));
+  return summarizeWindows(run.plan_snapshot, runId, windows, {
+    requestTimeoutMs: run.request_timeout_ms,
+    agentSamples,
+  });
+}
 
 export interface CreateRunInput {
   projectId: string;
@@ -22,6 +144,7 @@ export interface CreateRunInput {
   overrides?: RunOverrides | Record<string, unknown>;
   buildSha?: string | null;
   labels?: Record<string, unknown>;
+  distribution?: RunDistribution;
   mode?: "single" | "campaign" | "probe" | "breakpoint" | "suite";
   cell?: Record<string, unknown> | null;
   campaignId?: string | null;
@@ -89,61 +212,88 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
   const vus = planVuDemand(plan);
   const approvalRequired = vus > settings.approvalVuThreshold && input.requesterRole !== "admin";
   const initialStatus = approvalRequired ? "pending" : "queued";
+  const distribution = normalizeDistribution(input.distribution);
+  const shardCount = distribution.mode === "single" ? 0 : await resolveShardCount(input.projectId, distribution);
 
-  const row = await one<RunRow>(
-    `insert into runs (
-       project_id, plan_id, plan_version_id, environment_id, campaign_id, suite_id, suite_run_id,
-       parent_run_id, mode, cell, overrides, labels, build_sha, status, plan_snapshot,
-       env_snapshot_encrypted, env_snapshot_meta, request_timeout_ms, timeout_seconds, warmup_seconds,
-       suite_item_index, approval_required, created_by
-     ) values (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23
-     ) returning *`,
-    [
-      input.projectId,
-      version.plan_id,
-      version.id,
-      input.environmentId ?? null,
-      input.campaignId ?? null,
-      input.suiteId ?? null,
-      input.suiteRunId ?? null,
-      input.parentRunId ?? null,
-      input.mode ?? "single",
-      input.cell ? JSON.stringify(input.cell) : null,
-      JSON.stringify(overrides),
-      JSON.stringify(input.labels ?? {}),
-      input.buildSha ?? null,
-      initialStatus,
-      JSON.stringify(plan),
-      encryptedEnv,
-      JSON.stringify(envMeta),
-      durationToMs(plan.requestTimeout),
-      Math.ceil(timeoutMs / 1000),
-      Math.ceil(warmupMs / 1000),
-      input.suiteItemIndex ?? null,
-      approvalRequired,
-      input.userId,
-    ],
-  );
-  if (!row) throw new Error("Failed to create run");
+  const created = await withTransaction(async (client) => {
+    const row = await one<RunRow>(
+      `insert into runs (
+         project_id, plan_id, plan_version_id, environment_id, campaign_id, suite_id, suite_run_id,
+         parent_run_id, mode, cell, overrides, labels, build_sha, status, plan_snapshot,
+         env_snapshot_encrypted, env_snapshot_meta, request_timeout_ms, timeout_seconds, warmup_seconds,
+         suite_item_index, approval_required, created_by, distribution
+       ) values (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24
+       ) returning *`,
+      [
+        input.projectId,
+        version.plan_id,
+        version.id,
+        input.environmentId ?? null,
+        input.campaignId ?? null,
+        input.suiteId ?? null,
+        input.suiteRunId ?? null,
+        input.parentRunId ?? null,
+        input.mode ?? "single",
+        input.cell ? JSON.stringify(input.cell) : null,
+        JSON.stringify(overrides),
+        JSON.stringify(input.labels ?? {}),
+        input.buildSha ?? null,
+        initialStatus,
+        JSON.stringify(plan),
+        encryptedEnv,
+        JSON.stringify(envMeta),
+        durationToMs(plan.requestTimeout),
+        Math.ceil(timeoutMs / 1000),
+        Math.ceil(warmupMs / 1000),
+        input.suiteItemIndex ?? null,
+        approvalRequired,
+        input.userId,
+        JSON.stringify(distribution),
+      ],
+      client,
+    );
+    if (!row) throw new Error("Failed to create run");
+
+    const shards: RunShardRow[] = [];
+    for (let index = 0; index < shardCount; index += 1) {
+      const { segment, sequence } = shardSegment(index, shardCount);
+      const shard = await one<RunShardRow>(
+        `insert into run_shards (run_id, shard_index, shard_count, status, execution_segment, execution_segment_sequence)
+         values ($1,$2,$3,'queued',$4,$5) returning *`,
+        [row.id, index, shardCount, segment, sequence],
+        client,
+      );
+      if (!shard) throw new Error("Failed to create run shard");
+      shards.push(shard);
+    }
+    return { row, shards };
+  });
 
   await audit({
     projectId: input.projectId,
     userId: input.userId,
     action: "run.created",
     targetType: "run",
-    targetId: row.id,
+    targetId: created.row.id,
     detail: {
       planVersionId: version.id,
       environmentId: input.environmentId ?? null,
       vus,
       mode: input.mode ?? "single",
+      distribution,
+      shards: shardCount,
       approvalRequired,
     },
     ip: input.ip,
   });
 
-  return runToDto({ ...row, plan_name: version.plan_name, plan_version: version.version });
+  return runToDto({
+    ...created.row,
+    shards: created.shards,
+    plan_name: version.plan_name,
+    plan_version: version.version,
+  });
 }
 
 export interface ListRunsOptions {
@@ -192,20 +342,96 @@ export async function listRuns(
      limit $${params.length - 1} offset $${params.length}`,
     params,
   );
+  const shards = await loadRunShards(rows.map((row) => row.id));
+  for (const row of rows) row.shards = shards.get(row.id) ?? [];
   return {
     items: rows.map(runToDto),
     total: Number(totalRow?.count ?? 0),
   };
 }
 
-/** Atomically claim the oldest queued run for an agent. */
-export async function claimNextRun(projectId: string, agentId: string): Promise<RunRow | null> {
-  const row = await one<RunRow>(
+export interface ClaimedRun {
+  run: RunRow;
+  shard: RunShardRow | null;
+}
+
+/**
+ * Atomically claim a queued shard matching the agent's selector/labels and
+ * capacity, or a legacy single-agent run.
+ */
+export async function claimNextRun(projectId: string, agentId: string): Promise<ClaimedRun | null> {
+  const agent = await one<{ labels: Record<string, unknown>; max_vus: number }>(
+    "select labels, max_vus from agents where id = $1 and project_id = $2",
+    [agentId, projectId],
+  );
+  if (!agent) return null;
+
+  const shard = await withTransaction(async (client) => {
+    const row = await one<RunShardRow>(
+      `update run_shards rs
+       set status = 'running', agent_id = $2::uuid,
+           started_at = coalesce(rs.started_at, now()), updated_at = now()
+       where rs.id = (
+         select s.id
+         from run_shards s
+         join runs r on r.id = s.run_id
+         where r.project_id = $1
+           and s.status = 'queued'
+           and r.status in ('queued', 'running')
+           and r.cancel_requested = false
+           and coalesce(r.distribution->>'mode', 'single') in ('all', 'agents')
+           and (
+             coalesce(jsonb_array_length(r.distribution->'agentIds'), 0) = 0
+             or r.distribution->'agentIds' ? $2::text
+           )
+           and (
+             coalesce(r.distribution->'labels', '{}'::jsonb) = '{}'::jsonb
+             or $3::jsonb @> coalesce(r.distribution->'labels', '{}'::jsonb)
+           )
+           and ceil(coalesce((
+             select sum(
+               case
+                 when g->>'executor' in ('constant-vus','per-vu-iterations','shared-iterations') then (g->>'vus')::int
+                 when g->>'executor' = 'ramping-vus' then greatest(
+                   coalesce((g->>'startVUs')::int, 0),
+                   coalesce((select max((stage->>'target')::int) from jsonb_array_elements(g->'stages') stage), 0)
+                 )
+                 else (g->>'maxVUs')::int
+               end
+             )
+             from jsonb_array_elements(r.plan_snapshot->'groups') g
+           ), 0)::numeric / greatest(s.shard_count, 1)) <= $4::numeric
+         order by r.created_at asc, s.shard_index asc
+         limit 1
+         for update of s skip locked
+       )
+       returning rs.*`,
+      [projectId, agentId, JSON.stringify(agent.labels ?? {}), agent.max_vus],
+      client,
+    );
+    if (!row) return null;
+    await query(
+      `update runs set status = 'running', started_at = coalesce(started_at, now()), updated_at = now()
+       where id = $1 and status = 'queued'`,
+      [row.run_id],
+      client,
+    );
+    return row;
+  });
+
+  if (shard) {
+    const run = await getRunRow(shard.run_id, projectId);
+    await attachRunShards(run);
+    return { run, shard };
+  }
+
+  const run = await one<RunRow>(
     `update runs set status = 'running', agent_id = $2,
             started_at = coalesce(started_at, now()), updated_at = now()
      where id = (
        select id from runs
        where project_id = $1 and status = 'queued' and cancel_requested = false
+         and coalesce(distribution->>'mode', 'single') = 'single'
        order by created_at asc
        limit 1
        for update skip locked
@@ -213,7 +439,7 @@ export async function claimNextRun(projectId: string, agentId: string): Promise<
      returning *`,
     [projectId, agentId],
   );
-  return row;
+  return run ? { run, shard: null } : null;
 }
 
 export interface RunWork {
@@ -223,11 +449,19 @@ export interface RunWork {
   requestTimeoutMs: number;
   timeoutSeconds: number;
   warmupSeconds: number;
+  executionSegment?: string;
+  executionSegmentSequence?: string;
+  shardId?: string;
 }
 
-export async function getRunWork(projectId: string, runId: string): Promise<RunWork> {
+export async function getRunWork(
+  projectId: string,
+  runId: string,
+  shard?: RunShardRow | null,
+): Promise<RunWork> {
   const run = await getRunRow(runId, projectId);
   if (run.status === "cancelled") throw badRequest("Run was cancelled");
+  await attachRunShards(run);
   const env = decryptJson<EnvSnapshot>(run.env_snapshot_encrypted, {
     baseUrl: "",
     variables: {},
@@ -242,6 +476,9 @@ export async function getRunWork(projectId: string, runId: string): Promise<RunW
     requestTimeoutMs: run.request_timeout_ms,
     timeoutSeconds: run.timeout_seconds,
     warmupSeconds: run.warmup_seconds,
+    executionSegment: shard?.execution_segment,
+    executionSegmentSequence: shard?.execution_segment_sequence,
+    shardId: shard?.id,
   };
 }
 
@@ -276,16 +513,118 @@ export function setRunFinishedHandler(handler: (runId: string) => Promise<void>)
   runFinishedHandler = handler;
 }
 
+/**
+ * Finalize a distributed run once every shard is terminal. Returns null while
+ * shards are still queued/running so metrics keep merging.
+ */
+export async function finalizeShardRun(
+  projectId: string,
+  runId: string,
+): Promise<{ run: RunDto; summary: RunSummary } | null> {
+  const run = await getRunRow(runId, projectId);
+  await attachRunShards(run);
+  const shards = run.shards ?? [];
+  if (shards.length === 0 || shards.some((shard) => !TERMINAL_STATUSES[shard.status])) return null;
+  const existing = await getStoredSummary(runId);
+  if (existing && TERMINAL_STATUSES[run.status]) return { run: runToDto(run), summary: existing };
+
+  const cancelled = run.cancel_requested || shards.some((shard) => shard.status === "cancelled");
+  const failed = shards.some((shard) => shard.status === "failed");
+  const status: "completed" | "failed" | "cancelled" = cancelled ? "cancelled" : failed ? "failed" : "completed";
+  const error = failed ? (shards.find((shard) => shard.status === "failed")?.error ?? "Shard failed") : null;
+  const finished = await query(
+    `update runs set status = $2, ended_at = coalesce(ended_at, now()),
+            error = coalesce($3, error),
+            abort_reason = case when $2 = 'cancelled' then coalesce(abort_reason, 'cancelled') else abort_reason end,
+            updated_at = now()
+     where id = $1 and status in ('queued', 'running')`,
+    [runId, status, error],
+  );
+  if ((finished.rowCount ?? 0) === 0) {
+    const current = await getRunRow(runId, projectId);
+    await attachRunShards(current);
+    const summary = (await getStoredSummary(runId)) ?? (await computeAndStoreSummary(runId));
+    return { run: runToDto(current), summary };
+  }
+  const summary = await computeAndStoreSummary(runId);
+  if (runFinishedHandler) {
+    await runFinishedHandler(runId).catch((handlerError) => {
+      console.error("run finished handler failed", handlerError);
+    });
+  }
+  const updated = await getRunRow(runId, projectId);
+  await attachRunShards(updated);
+  return { run: runToDto(updated), summary };
+}
+
+async function completeShardRun(
+  projectId: string,
+  run: RunRow,
+  input: CompleteRunInput,
+  agentId: string | null | undefined,
+): Promise<{ run: RunDto; summary: RunSummary }> {
+  let status: "completed" | "failed" | "cancelled" = input.status ?? "completed";
+  if (!input.status) {
+    if (run.cancel_requested) status = "cancelled";
+    else if (input.error) status = "failed";
+  }
+  const shards = run.shards ?? [];
+  let target: RunShardRow | undefined;
+  if (agentId) {
+    target =
+      shards.find((shard) => shard.agent_id === agentId && !TERMINAL_STATUSES[shard.status]) ??
+      shards.find((shard) => shard.agent_id === agentId);
+    if (!target) throw badRequest("Agent is not assigned to a shard of this run");
+  }
+  if (target) {
+    if (!TERMINAL_STATUSES[target.status]) {
+      await query(
+        `update run_shards set status = $2, ended_at = coalesce(ended_at, now()),
+                error = coalesce($3, error), updated_at = now()
+         where id = $1`,
+        [target.id, status, input.error ?? null],
+      );
+    }
+  } else {
+    await query(
+      `update run_shards set status = $2, ended_at = coalesce(ended_at, now()),
+              error = coalesce($3, error), updated_at = now()
+       where run_id = $1 and status in ('queued', 'running')`,
+      [run.id, status, input.error ?? null],
+    );
+  }
+  if (status === "cancelled") {
+    await query("update runs set cancel_requested = true, updated_at = now() where id = $1", [run.id]);
+    await query(
+      `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()), updated_at = now()
+       where run_id = $1 and status = 'queued'`,
+      [run.id],
+    );
+  }
+  if (input.k6Version) {
+    await query("update runs set k6_version = coalesce($2, k6_version) where id = $1", [run.id, input.k6Version]);
+  }
+  const finished = await finalizeShardRun(projectId, run.id);
+  if (finished) return finished;
+  const updated = await getRunRow(run.id, projectId);
+  await attachRunShards(updated);
+  return { run: runToDto(updated), summary: await previewSummary(run.id) };
+}
+
 export async function completeRun(
   projectId: string,
   runId: string,
   input: CompleteRunInput,
-): Promise<{ run: RunDto; summary: Awaited<ReturnType<typeof computeAndStoreSummary>> }> {
+  agentId?: string | null,
+): Promise<{ run: RunDto; summary: RunSummary }> {
   const run = await getRunRow(runId, projectId);
-  if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+  await attachRunShards(run);
+  if (TERMINAL_STATUSES[run.status]) {
     const existing = await getStoredSummary(runId);
     if (existing) return { run: runToDto(run), summary: existing };
   }
+  if ((run.shards ?? []).length > 0) return completeShardRun(projectId, run, input, agentId);
+
   let status: "completed" | "failed" | "cancelled" = input.status ?? "completed";
   if (!input.status) {
     if (run.cancel_requested) status = "cancelled";
@@ -304,11 +643,13 @@ export async function completeRun(
     });
   }
   const updated = await getRunRow(runId, projectId);
+  await attachRunShards(updated);
   return { run: runToDto(updated), summary };
 }
 
 export async function stopRun(projectId: string, runId: string): Promise<RunDto> {
   const run = await getRunRow(runId, projectId);
+  await attachRunShards(run);
   if (run.status === "queued") {
     await query(
       "update runs set status = 'cancelled', cancel_requested = true, ended_at = now(), updated_at = now() where id = $1",
@@ -317,7 +658,16 @@ export async function stopRun(projectId: string, runId: string): Promise<RunDto>
   } else if (run.status === "running") {
     await query("update runs set cancel_requested = true, updated_at = now() where id = $1", [runId]);
   }
+  if ((run.shards ?? []).length > 0) {
+    await query(
+      `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()), updated_at = now()
+       where run_id = $1 and status in ('queued', 'running')`,
+      [runId],
+    );
+    if (run.status === "running") await finalizeShardRun(projectId, runId);
+  }
   const updated = await getRunRow(runId, projectId);
+  await attachRunShards(updated);
   await audit({
     projectId,
     action: "run.stop_requested",
@@ -333,6 +683,7 @@ export async function getRunDetail(
   options: { baselineRunId?: string } = {},
 ): Promise<RunDetail> {
   const run = await getRunRow(runId, projectId);
+  await attachRunShards(run);
   let summary = await getStoredSummary(runId);
   if (!summary && run.status !== "queued" && run.status !== "running") {
     summary = await computeAndStoreSummary(runId);
