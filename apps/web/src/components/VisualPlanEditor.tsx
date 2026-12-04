@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import type { Executor, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock } from "../api/types";
+import type { Executor, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "./ui";
 import { Icon } from "./Icon";
 import { KeyValueEditor } from "./KeyValueEditor";
 import {
   EXECUTORS,
   EXECUTOR_FIELDS,
+  SELECTIONS,
   TEST_TYPES,
   applyTestType,
   defaultGroup,
@@ -52,17 +53,47 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
       candidate.steps.filter((step): step is PlanStep => !isBlockRef(step)).map((step) => step.id),
     );
     const id = uniqueId(existing, "step");
-    patchGroup(groupIndex, { steps: [...group.steps, defaultStep(id)] });
+    const step = defaultStep(id);
+    patchGroup(groupIndex, {
+      steps: [...group.steps, group.executor === "per-endpoint-rate" ? { ...step, rate: 1 } : step],
+    });
+  }
+
+  function lifecycle(kind: "setup" | "teardown"): Array<PlanStep | { block: string }> {
+    return plan[kind] ?? [];
+  }
+
+  function patchLifecycle(kind: "setup" | "teardown", steps: Array<PlanStep | { block: string }>) {
+    onChange({ ...plan, [kind]: steps });
+  }
+
+  function addLifecycleStep(kind: "setup" | "teardown") {
+    const existing = [
+      ...plan.groups.flatMap((group) =>
+        group.steps.filter((step): step is PlanStep => !isBlockRef(step)).map((step) => step.id),
+      ),
+      ...(plan.blocks ?? []).flatMap((block) => block.steps.map((step) => step.id)),
+      ...lifecycle("setup").flatMap((step) => (isBlockRef(step) ? [] : [step.id])),
+      ...lifecycle("teardown").flatMap((step) => (isBlockRef(step) ? [] : [step.id])),
+    ];
+    const step = defaultStep(uniqueId(existing, kind));
+    patchLifecycle(kind, [...lifecycle(kind), step]);
   }
 
   function changeExecutor(index: number, executor: string) {
     const group = plan.groups[index];
     const template = defaultGroup(executor as Executor, group.id);
+    const steps =
+      executor === "per-endpoint-rate"
+        ? group.steps.map((step) =>
+            isBlockRef(step) || step.rate !== undefined ? step : { ...step, rate: 1 },
+          )
+        : group.steps;
     const next: PlanGroup = {
       id: group.id,
       name: group.name,
       executor,
-      steps: group.steps,
+      steps,
       selection: group.selection ?? "sequential",
       ...(group.startTime ? { startTime: group.startTime } : {}),
       ...(group.gracefulStop ? { gracefulStop: group.gracefulStop } : {}),
@@ -204,11 +235,16 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
                 <Field label="Selection">
                   <Select
                     value={group.selection ?? "sequential"}
-                    onChange={(event) => patchGroup(groupIndex, { selection: event.target.value as "sequential" | "weighted" })}
+                    onChange={(event) =>
+                      patchGroup(groupIndex, { selection: event.target.value as StepSelection })
+                    }
                     aria-label={`Group ${group.name} step selection mode`}
                   >
-                    <option value="sequential">sequential</option>
-                    <option value="weighted">weighted</option>
+                    {SELECTIONS.map((selection) => (
+                      <option key={selection.value} value={selection.value} title={selection.hint}>
+                        {selection.label}
+                      </option>
+                    ))}
                   </Select>
                 </Field>
                 <Field label="Think time">
@@ -284,6 +320,7 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
                       key={`${step.id}-${stepIndex}`}
                       step={step}
                       groupName={group.name}
+                      perEndpointRate={group.executor === "per-endpoint-rate"}
                       onChange={(next) => changeGroupStep(groupIndex, stepIndex, next)}
                       onRemove={() => removeGroupStep(groupIndex, stepIndex)}
                     />
@@ -293,6 +330,65 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
             </article>
           ))}
         </div>
+      </section>
+
+      <section className="editor-section">
+        <h3 className="editor-section-title">Setup &amp; teardown</h3>
+        <p className="section-hint">
+          Run once per test, before and after every group. Setup extractions are passed to teardown.
+        </p>
+        {(["setup", "teardown"] as const).map((kind) => (
+          <article className="group-editor" key={kind}>
+            <header className="group-editor-head">
+              <span className="group-index mono">{kind === "setup" ? "S" : "T"}</span>
+              <div className="group-editor-title">
+                <h4>{kind === "setup" ? "Setup" : "Teardown"}</h4>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Icon name="plus" size={12} />}
+                onClick={() => addLifecycleStep(kind)}
+              >
+                Add step
+              </Button>
+            </header>
+            {lifecycle(kind).length === 0 && <p className="muted">No {kind} steps.</p>}
+            {lifecycle(kind).map((step, stepIndex) =>
+              isBlockRef(step) ? (
+                <div className="block-ref-row" key={`${kind}-block-${step.block}-${stepIndex}`}>
+                  <span className="badge badge-info">block ref</span>
+                  <span className="mono">{step.block}</span>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={`Remove ${kind} block reference ${step.block}`}
+                    onClick={() =>
+                      patchLifecycle(kind, lifecycle(kind).filter((_, index) => index !== stepIndex))
+                    }
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+              ) : (
+                <StepEditor
+                  key={`${kind}-${step.id}-${stepIndex}`}
+                  step={step}
+                  groupName={kind}
+                  onChange={(next) =>
+                    patchLifecycle(
+                      kind,
+                      lifecycle(kind).map((candidate, index) => (index === stepIndex ? next : candidate)),
+                    )
+                  }
+                  onRemove={() =>
+                    patchLifecycle(kind, lifecycle(kind).filter((_, index) => index !== stepIndex))
+                  }
+                />
+              ),
+            )}
+          </article>
+        ))}
       </section>
 
       {(plan.blocks?.length ?? 0) > 0 && (
@@ -582,11 +678,13 @@ function BodyEditor({
 function StepEditor({
   step,
   groupName,
+  perEndpointRate = false,
   onChange,
   onRemove,
 }: {
   step: PlanStep;
   groupName: string;
+  perEndpointRate?: boolean;
   onChange: (next: PlanStep) => void;
   onRemove: () => void;
 }) {
@@ -649,6 +747,20 @@ function StepEditor({
         </button>
       </div>
       <div className="step-row step-row-secondary">
+        {perEndpointRate && (
+          <label className="inline-label weight-label">
+            <span>rate</span>
+            <Input
+              type="number"
+              min={1}
+              step={1}
+              value={step.rate ?? 1}
+              onChange={(event) => patch({ rate: Math.max(1, Number(event.target.value) || 1) })}
+              className="mono"
+              aria-label={`Requests per time unit for ${step.id}`}
+            />
+          </label>
+        )}
         <Input
           aria-label={`Think time for ${step.id}`}
           value={step.thinkTime ?? ""}

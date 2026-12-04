@@ -159,6 +159,20 @@ export const DatasetSchema = z
   .strict();
 export type DatasetDef = z.infer<typeof DatasetSchema>;
 
+export const DistributionSchema = z
+  .object({
+    /** single = one agent; all = shard across all matching online agents; agents = listed agent ids. */
+    mode: z.enum(["single", "all", "agents"]).default("single"),
+    /** Explicit agent ids for mode=agents. */
+    agentIds: z.array(z.string().uuid()).max(32).optional(),
+    /** Only use agents whose labels contain every entry. */
+    labels: z.record(z.string()).optional(),
+    /** Explicit shard count, capped by the API. */
+    shards: z.number().int().min(1).max(16).optional(),
+  })
+  .strict();
+export type Distribution = z.infer<typeof DistributionSchema>;
+
 export const PlanSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -183,6 +197,8 @@ export const PlanSchema = z
     /** Auth profile name from the environment; can be overridden per step. */
     authProfile: z.string().optional(),
     groups: z.array(GroupSchema).min(1),
+    /** How runs created from this plan are assigned across agents. */
+    distribution: DistributionSchema.optional(),
     /** Steps executed once before all scenarios, tagged phase=warmup. */
     setup: z.array(StepRefSchema).default([]),
     /** Steps executed once after all scenarios, tagged phase=warmup. */
@@ -194,6 +210,13 @@ export const PlanSchema = z
   })
   .strict()
   .superRefine((plan, ctx) => {
+    if (plan.distribution?.mode === "agents" && (plan.distribution.agentIds?.length ?? 0) === 0) {
+      ctx.addIssue({
+        code: "custom",
+        message: "distribution.mode=agents requires at least one agentId",
+        path: ["distribution", "agentIds"],
+      });
+    }
     const groupIds = new Set<string>();
     if (plan.groups.length > 32) {
       ctx.addIssue({ code: "custom", message: "A plan may contain at most 32 groups", path: ["groups"] });

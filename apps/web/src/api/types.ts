@@ -48,8 +48,18 @@ export type Executor =
   | "ramping-vus"
   | "constant-arrival-rate"
   | "ramping-arrival-rate"
+  | "per-endpoint-rate"
   | "per-vu-iterations"
   | "shared-iterations";
+
+export type StepSelection = "sequential" | "weighted" | "random" | "round-robin" | "shuffle" | "parallel";
+
+export interface PlanDistribution {
+  mode: "single" | "all" | "agents";
+  agentIds?: string[];
+  labels?: Record<string, string>;
+  shards?: number;
+}
 
 export interface PlanStage {
   target: number;
@@ -66,6 +76,8 @@ export interface PlanStep {
   body?: unknown;
   bodyType?: "json" | "text" | "form" | "none";
   weight?: number;
+  /** Requests per group timeUnit for per-endpoint-rate groups. */
+  rate?: number;
   thinkTime?: string;
   extract?: unknown[];
   expect?: { status?: number[]; maxDuration?: string; bodyContains?: string };
@@ -90,7 +102,7 @@ export interface PlanGroup {
   gracefulStop?: string;
   tags?: Record<string, string>;
   steps: Array<PlanStep | { block: string }>;
-  selection?: "sequential" | "weighted";
+  selection?: StepSelection;
   thinkTime?: string;
   dataset?: string;
   matrix?: boolean;
@@ -121,6 +133,9 @@ export interface PlanJson {
   defaults?: { headers?: Record<string, string>; tags?: Record<string, string>; thinkTime?: string };
   authProfile?: string;
   groups: PlanGroup[];
+  distribution?: PlanDistribution;
+  setup?: Array<PlanStep | { block: string }>;
+  teardown?: Array<PlanStep | { block: string }>;
   blocks?: StepBlock[];
   datasets?: unknown[];
   slos?: unknown[];

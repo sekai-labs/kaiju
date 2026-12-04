@@ -2,7 +2,7 @@ import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCsv, buildJson, buildWorkbook, type ExportRunData, type PlanStepMeta } from "@kaiju/export";
 import type { Plan } from "@kaiju/schema";
-import { durationToMs } from "@kaiju/runner";
+import { durationToMs, resolveSteps } from "@kaiju/runner";
 import { config } from "../config.js";
 import { many, one, query } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -123,6 +123,10 @@ export function planTargetRps(plan: Plan): { targetRps: number | null; rateContr
       rateControlled = true;
       const peak = Math.max(group.startRate, ...group.stages.map((stage) => stage.target));
       total += peak / (durationToMs(group.timeUnit) / 1000);
+    } else if (group.executor === "per-endpoint-rate") {
+      rateControlled = true;
+      const seconds = durationToMs(group.timeUnit) / 1000;
+      for (const step of resolveSteps(plan, group)) total += (step.rate ?? 0) / seconds;
     }
   }
   return { targetRps: rateControlled ? Math.round(total * 1000) / 1000 : null, rateControlled };

@@ -49,7 +49,10 @@ export function CampaignCreatePage() {
   const selectedPlan = plans.data?.items.find((plan: PlanSummary) => plan.id === planId) ?? null;
   const planSupportsRate = Boolean(
     selectedPlan?.plan?.groups?.some(
-      (group) => group.executor === "constant-arrival-rate" || group.executor === "ramping-arrival-rate",
+      (group) =>
+        group.executor === "constant-arrival-rate" ||
+        group.executor === "ramping-arrival-rate" ||
+        group.executor === "per-endpoint-rate",
     ),
   );
   const rateMismatch = Boolean(selectedPlan) && !planSupportsRate && (rpsLevels.length > 0 || breakpointEnabled);

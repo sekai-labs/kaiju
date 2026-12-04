@@ -1,12 +1,22 @@
-import type { Executor, PlanGroup, PlanJson, PlanStep } from "../api/types";
+import type { Executor, PlanGroup, PlanJson, PlanStep, StepSelection } from "../api/types";
 
 export const EXECUTORS: Array<{ value: Executor; label: string }> = [
   { value: "constant-vus", label: "Constant VUs" },
   { value: "ramping-vus", label: "Ramping VUs" },
   { value: "constant-arrival-rate", label: "Constant arrival rate" },
   { value: "ramping-arrival-rate", label: "Ramping arrival rate" },
+  { value: "per-endpoint-rate", label: "Per-endpoint rate" },
   { value: "per-vu-iterations", label: "Per-VU iterations" },
   { value: "shared-iterations", label: "Shared iterations" },
+];
+
+export const SELECTIONS: Array<{ value: StepSelection; label: string; hint: string }> = [
+  { value: "sequential", label: "Sequential", hint: "Run every step in order." },
+  { value: "weighted", label: "Weighted", hint: "Pick one step per iteration by weight." },
+  { value: "random", label: "Random", hint: "Pick one step per iteration uniformly." },
+  { value: "round-robin", label: "Round-robin", hint: "Cycle one step per iteration." },
+  { value: "shuffle", label: "Shuffle", hint: "Run every step in random order." },
+  { value: "parallel", label: "Parallel", hint: "Send all steps concurrently; extracts do not chain." },
 ];
 
 export const EXECUTOR_FIELDS: Record<string, string[]> = {
@@ -14,6 +24,7 @@ export const EXECUTOR_FIELDS: Record<string, string[]> = {
   "ramping-vus": ["startVUs", "stages", "gracefulRampDown"],
   "constant-arrival-rate": ["rate", "timeUnit", "duration", "preAllocatedVUs", "maxVUs"],
   "ramping-arrival-rate": ["startRate", "timeUnit", "stages", "preAllocatedVUs", "maxVUs"],
+  "per-endpoint-rate": ["timeUnit", "duration", "preAllocatedVUs", "maxVUs"],
   "per-vu-iterations": ["vus", "iterations", "maxDuration"],
   "shared-iterations": ["vus", "iterations", "maxDuration"],
 };
@@ -50,6 +61,8 @@ export function defaultGroup(executor: Executor = "constant-vus", id = "group-1"
         preAllocatedVUs: 5,
         maxVUs: 20,
       };
+    case "per-endpoint-rate":
+      return { ...base, timeUnit: "1s", duration: "1m", preAllocatedVUs: 5, maxVUs: 20 };
     case "per-vu-iterations":
       return { ...base, vus: 5, iterations: 10 };
     case "shared-iterations":
@@ -166,6 +179,8 @@ export function newPlanJson(): PlanJson {
     variables: {},
     defaults: { thinkTime: "0s" },
     groups: [defaultGroup("constant-vus", "group-1")],
+    setup: [],
+    teardown: [],
     datasets: [],
     slos: [],
   };
@@ -188,6 +203,13 @@ export function plannedTargetRps(plan: PlanJson | null | undefined): number | nu
     } else if (group.executor === "ramping-arrival-rate" && Array.isArray(group.stages) && unit > 0) {
       const peak = Math.max(0, ...group.stages.map((stage) => Number(stage.target) || 0));
       total += peak / unit;
+      found = true;
+    } else if (group.executor === "per-endpoint-rate" && unit > 0) {
+      const blockById = new Map((plan.blocks ?? []).map((block) => [block.id, block]));
+      for (const ref of group.steps) {
+        const steps = isBlockRef(ref) ? blockById.get(ref.block)?.steps ?? [] : [ref];
+        for (const step of steps) total += (Number(step.rate) || 0) / unit;
+      }
       found = true;
     }
   }

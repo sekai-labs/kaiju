@@ -216,11 +216,14 @@ export async function createCampaign(
     ? groups.filter((group) => group.matrix === true)
     : groups;
   const rateCapable = targeted.some(
-    (group) => group.executor === "constant-arrival-rate" || group.executor === "ramping-arrival-rate",
+    (group) =>
+      group.executor === "constant-arrival-rate" ||
+      group.executor === "ramping-arrival-rate" ||
+      group.executor === "per-endpoint-rate",
   );
   if (!rateCapable && (input.rpsLevels.length > 0 || input.breakpoint)) {
     throw badRequest(
-      "RPS levels and breakpoint mode require a constant-arrival-rate or ramping-arrival-rate group. " +
+      "RPS levels and breakpoint mode require a constant-arrival-rate, ramping-arrival-rate or per-endpoint-rate group. " +
         "This plan only has VU/iteration executors, so the configured rate would be ignored.",
     );
   }

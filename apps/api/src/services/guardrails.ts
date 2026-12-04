@@ -1,8 +1,10 @@
 import type { Plan } from "@kaiju/schema";
-import { durationToMs } from "@kaiju/runner";
+import { durationToMs, planVuDemand, resolveSteps } from "@kaiju/runner";
 import { one } from "../db.js";
 import { badRequest, forbidden } from "../errors.js";
 import type { EnvSnapshot } from "./environments.js";
+
+export { planVuDemand };
 
 const METADATA_HOSTS = ["169.254.169.254", "metadata.google.internal", "metadata"];
 
@@ -62,22 +64,7 @@ export async function loadGuardrails(projectId: string): Promise<{ settings: Gua
   };
 }
 
-/** Max concurrent VUs the plan can demand after overrides. */
-export function planVuDemand(plan: Plan): number {
-  let total = 0;
-  for (const group of plan.groups) {
-    if (group.executor === "constant-vus" || group.executor === "per-vu-iterations" || group.executor === "shared-iterations") {
-      total += group.vus;
-    } else if (group.executor === "ramping-vus") {
-      const maxTarget = Math.max(group.startVUs ?? 0, ...group.stages.map((stage) => stage.target));
-      total += maxTarget;
-    } else {
-      total += group.maxVUs;
-    }
-  }
-  return total;
-}
-
+/** Sum of configured request rates, including per-endpoint rates. */
 export function planRatePerSecond(plan: Plan): number {
   let total = 0;
   for (const group of plan.groups) {
@@ -86,6 +73,11 @@ export function planRatePerSecond(plan: Plan): number {
     } else if (group.executor === "ramping-arrival-rate") {
       const maxTarget = Math.max(group.startRate ?? 0, ...group.stages.map((stage) => stage.target));
       total += maxTarget / (durationToMs(group.timeUnit) / 1000);
+    } else if (group.executor === "per-endpoint-rate") {
+      const seconds = durationToMs(group.timeUnit) / 1000;
+      for (const step of resolveSteps(plan, group)) {
+        total += (step.rate ?? 0) / seconds;
+      }
     }
   }
   return total;
