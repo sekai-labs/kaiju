@@ -6,6 +6,7 @@ import {
   catalogDiff,
   detectAuthProfile,
   importOpenApi,
+  normalizeLooseSpec,
   sampleBodyFromSchema,
   type OpenApiCatalog,
   type OpenApiEndpoint,
@@ -663,6 +664,30 @@ describe("detectAuthProfile", () => {
     };
     expect(detectAuthProfile(noLogin)).toBeNull();
     expect(detectAuthProfile(minimalCatalog([]))).toBeNull();
+  });
+});
+
+describe("normalizeLooseSpec", () => {
+  it("lowercases HTTP auth schemes that real-world generators capitalize", () => {
+    const document = {
+      openapi: "3.0.4",
+      components: {
+        securitySchemes: {
+          Bearer: { type: "http", scheme: "Bearer", bearerFormat: "JWT" },
+          Basic: { type: "http", scheme: "Basic" },
+          CookieAuth: { type: "apiKey", in: "cookie", name: "accessToken" },
+        },
+      },
+    };
+    normalizeLooseSpec(document);
+    expect(document.components.securitySchemes.Bearer.scheme).toBe("bearer");
+    expect(document.components.securitySchemes.Basic.scheme).toBe("basic");
+    expect(document.components.securitySchemes.CookieAuth).toEqual({ type: "apiKey", in: "cookie", name: "accessToken" });
+  });
+
+  it("leaves malformed roots untouched", () => {
+    expect(normalizeLooseSpec(null)).toBeNull();
+    expect(normalizeLooseSpec({ components: { securitySchemes: [] } })).toEqual({ components: { securitySchemes: [] } });
   });
 });
 
