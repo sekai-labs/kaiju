@@ -1,0 +1,17 @@
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_USER: kaiju
+      POSTGRES_PASSWORD: kaiju
+      POSTGRES_DB: kaiju
+    ports: ["5433:5432"]
+    volumes:
+      - kaiju-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kaiju"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  kaiju-pg:
