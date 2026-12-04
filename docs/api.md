@@ -74,7 +74,7 @@ EnvironmentDto:
 | Method | Path | Notes |
 | --- | --- | --- |
 | POST | `/api/runs` | `{planVersionId, environmentId?, overrides?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. Applies guardrails, stores encrypted env snapshot, queues the run for an agent (or `pending` above the approval threshold). |
-| GET | `/api/runs` | `?planId&campaignId&status&limit&offset` → `{items,total}` |
+| GET | `/api/runs` | `?planId&campaignId&status&limit&offset` → `{items,total}`; status includes `pending` |
 | GET | `/api/runs/:id` | `{run, summary, comparison, annotations}` |
 | GET | `/api/runs/:id/summary` | `RunSummary` (shape below) |
 | GET | `/api/runs/:id/timeline` | `?phase=test|warmup&from&to` → `{items: TimelinePoint[]}` |
@@ -94,7 +94,8 @@ RunDto:
 { id, projectId, planId, planName, planVersionId, planVersion, environmentId,
   environmentName, campaignId, suiteId, mode, cell, overrides, labels, buildSha,
   k6Version, agentId, agentName, status, verdict, cancelRequested,
-  generatorLimited, timeoutSeconds, warmupSeconds, achievedRps,
+  generatorLimited, approvalRequired, approvedAt, suiteRunId, suiteItemIndex,
+  timeoutSeconds, warmupSeconds, achievedRps,
   startedAt, endedAt, summaryComputedAt, error, abortReason, createdAt, plan }
 ```
 
@@ -162,7 +163,7 @@ The web app consumes only the routes above.
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/api/openapi/import` | `{url, allowPrivateHosts?}` → source + catalog + `suggestedAuth`; SSRF-safe |
+| POST | `/api/openapi/import` | `{url, sourceId?}` → source + catalog + `suggestedAuth`; SSRF-safe |
 | GET | `/api/openapi` | `{items: OpenApiSource[]}` |
 | GET | `/api/openapi/:id` | source with `catalog` and `tags` |
 | GET | `/api/openapi/:id/endpoints` | `?search&tag&method` → `{items: OpenApiEndpoint[]}` |

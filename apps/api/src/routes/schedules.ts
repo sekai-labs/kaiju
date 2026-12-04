@@ -114,8 +114,20 @@ async function triggerSchedule(
 
 /** Atomically claim and execute due schedules. Returns the number triggered. */
 export async function drainSchedules(workerId: string): Promise<number> {
+  if (draining) return 0;
+  draining = true;
+  try {
+    return await drainSchedulesInner(workerId);
+  } finally {
+    draining = false;
+  }
+}
+
+let draining = false;
+
+async function drainSchedulesInner(workerId: string): Promise<number> {
   const due = await many<ScheduleRow>(
-    `update schedules set next_run_at = null
+    `update schedules set next_run_at = now() + interval '1 minute'
      where id in (
        select id from schedules
        where enabled = true and next_run_at is not null and next_run_at <= now()
@@ -219,6 +231,18 @@ export async function registerScheduleRoutes(app: FastifyInstance): Promise<void
         request.auth!.projectId,
       ]);
       if (!existing) throw notFound("Schedule not found");
+      const targetType = body.targetType ?? existing.target_type;
+      const targetId = body.targetId ?? existing.target_id;
+      if (body.targetType !== undefined || body.targetId !== undefined) {
+        await assertTarget(request.auth!.projectId, targetType, targetId);
+      }
+      if (body.environmentId) {
+        const env = await one("select id from environments where id = $1 and project_id = $2", [
+          body.environmentId,
+          request.auth!.projectId,
+        ]);
+        if (!env) throw notFound("Environment not found");
+      }
       const cron = body.cron ?? existing.cron;
       const enabled = body.enabled ?? existing.enabled;
       nextRunAt(cron);
