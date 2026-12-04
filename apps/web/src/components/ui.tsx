@@ -311,7 +311,7 @@ export function Modal({
       document.body.style.overflow = originalOverflow;
       previous?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return createPortal(
