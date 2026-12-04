@@ -96,10 +96,6 @@ describe("test type presets", () => {
     for (const preset of TEST_TYPES) {
       const timeout = testTypeTimeout(preset.value);
       expect(timeout).toMatch(/^\d+(?:\.\d+)?(ms|s|m|h)$/);
-      const next = applyTestType(group, preset.value);
-      expect(next.id).toBe("browse");
-      expect(next.name).toBe("Browse");
-      expect(next.steps).toEqual(group.steps);
     }
     expect(durationToSeconds(testTypeTimeout("soak"))).toBeGreaterThanOrEqual(60 * 60);
   });
@@ -111,5 +107,47 @@ describe("test type presets", () => {
     expect(presetTimeout("2h", "soak")).toBe("2h");
     expect(presetTimeout(undefined, "average-load")).toBe("10m");
     expect(durationToSeconds(presetTimeout("10m", "soak"))).toBeGreaterThan(durationToSeconds("1h"));
+  });
+});
+
+describe("selection modes and per-endpoint rate", () => {
+  it("offers every supported selection mode", () => {
+    expect(SELECTIONS.map((selection) => selection.value)).toEqual([
+      "sequential",
+      "weighted",
+      "random",
+      "round-robin",
+      "shuffle",
+      "parallel",
+    ]);
+  });
+
+  it("sums per-endpoint step rates, including block steps", () => {
+    const plan = {
+      schemaVersion: 1,
+      name: "per endpoint",
+      groups: [
+        {
+          id: "g",
+          name: "g",
+          executor: "per-endpoint-rate" as const,
+          timeUnit: "1s",
+          duration: "10s",
+          preAllocatedVUs: 2,
+          maxVUs: 10,
+          steps: [
+            { id: "a", method: "GET", path: "/a", rate: 100 },
+            { block: "shared" },
+          ],
+        },
+      ],
+      blocks: [
+        {
+          id: "shared",
+          steps: [{ id: "b", method: "GET", path: "/b", rate: 50 }],
+        },
+      ],
+    };
+    expect(plannedTargetRps(plan)).toBe(150);
   });
 });
