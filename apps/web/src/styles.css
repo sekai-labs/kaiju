@@ -3933,3 +3933,45 @@ textarea:focus-visible {
 @media (max-width: 860px) {
   .agent-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+/* ---------------------------- add agent modal ---------------------------- */
+
+.agent-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agent-form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.agent-created {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.agent-created p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.token-box {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+@media (max-width: 640px) {
+  .agent-form-row { grid-template-columns: minmax(0, 1fr); }
+}
