@@ -1,0 +1,199 @@
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Plan } from "@kaiju/schema";
+import { MetricsAggregator } from "./aggregate.js";
+import { durationToMs } from "../k6/plan.js";
+import { K6JsonStream } from "./stream.js";
+import { summarizeWindows } from "./summary.js";
+import type { RunSummary, WindowBatch } from "./types.js";
+
+export interface DatasetFile {
+  name: string;
+  /** Absolute path to a CSV file. */
+  path: string;
+}
+
+export interface K6RunOptions {
+  plan: Plan;
+  baseUrl?: string;
+  variables?: Record<string, string>;
+  secrets?: Record<string, string>;
+  auth?: Record<string, unknown> | null;
+  datasets?: DatasetFile[];
+  runId?: string;
+  planVersionId?: string;
+  k6Path?: string;
+  /** Called as 5s windows close, for live metric ingestion. */
+  onBatch?: (batch: WindowBatch) => void;
+  onLog?: (line: string, stream: "stdout" | "stderr") => void;
+  onProcess?: (pid: number | undefined) => void;
+  signal?: AbortSignal;
+  keepTemp?: boolean;
+  /** k6 --execution-segment, e.g. "0:1/2". */
+  executionSegment?: string;
+  executionSegmentSequence?: string;
+}
+
+export interface K6RunResult {
+  exitCode: number;
+  windows: WindowBatch[];
+  summary: RunSummary;
+  stderr: string;
+  stdout: string;
+  durationMs: number;
+  tempDir: string;
+  timedOut: boolean;
+}
+
+const runnerPath = fileURLToPath(new URL("../k6/runner.js", import.meta.url));
+
+function killTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // already gone
+    }
+  }
+}
+
+/**
+ * Write plan + environment to a temp dir, run k6 as a subprocess, aggregate its
+ * JSON metric stream and return merged summaries. Used by the CLI and by agents.
+ */
+export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
+  const plan = options.plan;
+  const runId = options.runId ?? "local";
+  const tempDir = await mkdtemp(join(tmpdir(), "kaiju-run-"));
+  const planPath = join(tempDir, "plan.json");
+  const metricsPath = join(tempDir, "metrics.jsonl");
+  await writeFile(planPath, JSON.stringify(plan, null, 2), "utf8");
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    KAIJU_PLAN: planPath,
+    KAIJU_RUN_ID: runId,
+    KAIJU_PLAN_VERSION_ID: options.planVersionId ?? "local",
+    KAIJU_ENV: JSON.stringify({
+      baseUrl: options.baseUrl ?? plan.baseUrl ?? "",
+      variables: options.variables ?? {},
+      secrets: options.secrets ?? {},
+    }),
+  };
+  if (options.auth) env.KAIJU_AUTH = JSON.stringify(options.auth);
+  if (options.datasets && options.datasets.length > 0) {
+    const mapping: Record<string, string> = {};
+    for (const dataset of options.datasets) mapping[dataset.name] = dataset.path;
+    env.KAIJU_DATASETS = JSON.stringify(mapping);
+  }
+
+  const args = [
+    "run",
+    runnerPath,
+    "--out",
+    `json=${metricsPath}`,
+    "--summary-mode=disabled",
+    "--quiet",
+    "--no-color",
+  ];
+  if (options.executionSegment) args.push("--execution-segment", options.executionSegment);
+  if (options.executionSegmentSequence) {
+    args.push("--execution-segment-sequence", options.executionSegmentSequence);
+  }
+
+  const aggregator = new MetricsAggregator(runId);
+  const allWindows: WindowBatch[] = [];
+  const stream = new K6JsonStream(metricsPath, (line) => aggregator.addLine(line));
+  stream.start(200);
+
+  const startedAt = Date.now();
+  const durationMs = durationToMs(plan.timeout) + 15_000;
+  let timedOut = false;
+
+  const child = spawn(options.k6Path ?? process.env.KAIJU_K6_PATH ?? "k6", args, {
+    cwd: tempDir,
+    env,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  options.onProcess?.(child.pid);
+
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    const text = chunk.toString();
+    stdout += text;
+    for (const line of text.split("\n")) if (line) options.onLog?.(line, "stdout");
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    const text = chunk.toString();
+    stderr += text;
+    for (const line of text.split("\n")) if (line) options.onLog?.(line, "stderr");
+  });
+
+  let heartbeat: NodeJS.Timeout | null = setInterval(() => {
+    for (const batch of aggregator.flush()) {
+      allWindows.push(batch);
+      options.onBatch?.(batch);
+    }
+  }, 1_000);
+
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    killTree(child, "SIGTERM");
+    setTimeout(() => killTree(child, "SIGKILL"), 5_000).unref();
+  }, durationMs);
+  watchdog.unref();
+
+  const abort = (): void => {
+    killTree(child, "SIGTERM");
+    setTimeout(() => killTree(child, "SIGKILL"), 5_000).unref();
+  };
+  options.signal?.addEventListener("abort", abort, { once: true });
+
+  const exit = Promise.withResolvers<number>();
+  child.on("error", (error) => {
+    stderr += `\n${String(error)}`;
+    exit.resolve(127);
+  });
+  child.on("close", (code) => exit.resolve(code ?? 1));
+  const exitCode: number = await exit.promise;
+
+  if (heartbeat) {
+    clearInterval(heartbeat);
+    heartbeat = null;
+  }
+  clearTimeout(watchdog);
+  options.signal?.removeEventListener("abort", abort);
+
+  await stream.stop();
+  for (const batch of aggregator.flushAll()) {
+    allWindows.push(batch);
+    options.onBatch?.(batch);
+  }
+
+  const summary = summarizeWindows(plan, runId, allWindows, {
+    requestTimeoutMs: durationToMs(plan.requestTimeout),
+  });
+
+  if (!options.keepTemp) {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  return {
+    exitCode,
+    windows: allWindows,
+    summary,
+    stderr,
+    stdout,
+    durationMs: Date.now() - startedAt,
+    tempDir,
+    timedOut,
+  };
+}

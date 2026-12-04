@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "name": "Sample API smoke + load",
+  "description": "Two scenarios against the bundled sample API: steady VUs and a constant arrival rate.",
+  "timeout": "2m",
+  "requestTimeout": "10s",
+  "warmup": "10s",
+  "baseUrl": "http://localhost:4100",
+  "variables": { "apiVersion": "v1" },
+  "defaults": {
+    "headers": { "Accept": "application/json", "X-Kaiju": "demo" },
+    "thinkTime": "0s"
+  },
+  "groups": [
+    {
+      "id": "browse",
+      "name": "Browse (constant VUs)",
+      "executor": "constant-vus",
+      "vus": 5,
+      "duration": "30s",
+      "selection": "weighted",
+      "thinkTime": "1s",
+      "steps": [
+        { "id": "list-products", "method": "GET", "path": "/products", "weight": 3 },
+        { "id": "get-product", "method": "GET", "path": "/products/1", "weight": 1, "extract": [{ "var": "productId", "from": "body", "jsonPath": "$.id" }] }
+      ]
+    },
+    {
+      "id": "checkout",
+      "name": "Checkout (constant arrival rate)",
+      "executor": "constant-arrival-rate",
+      "rate": 10,
+      "timeUnit": "1s",
+      "duration": "30s",
+      "preAllocatedVUs": 5,
+      "maxVUs": 20,
+      "selection": "sequential",
+      "dataset": "orders",
+      "steps": [
+        { "id": "create-order", "method": "POST", "path": "/orders", "bodyType": "json", "body": { "productId": 1, "quantity": "{{quantity}}" }, "expect": { "status": [201] } },
+        { "id": "check-health", "method": "GET", "path": "/health" }
+      ]
+    }
+  ],
+  "datasets": [{ "name": "orders", "columns": ["quantity"], "description": "Quantity per order" }],
+  "slos": [
+    { "id": "p95-fast", "metric": "p95", "op": "<", "value": 2000, "description": "p95 under 2s" },
+    { "id": "few-errors", "metric": "errorRate", "op": "<", "value": 0.01 }
+  ],
+  "abort": { "errorRate": 0.5, "timeoutRate": 0.25, "minRequests": 50, "window": "10s" }
+}

@@ -1,0 +1,62 @@
+# Decisions
+
+Recorded assumptions and why. Newest first.
+
+## D1 — npm scope `@kaiju/*` is free
+`npm view @kaiju/schema` and `@kaiju/runner` both return 404. GitHub has unrelated projects
+named "kaiju" but no k6 load-testing platform. Proceeding with the requested scope.
+
+## D2 — k6 v2.4 is the runtime target
+Local k6 is v2.4.0. In this version `options.thresholds` values must be arrays of config
+objects (`[{ threshold: "p(95)<2000" }]`); a bare string or object fails option parsing.
+The compiler emits arrays of `{threshold, abortOnFail?, delayAbortEval?}`.
+
+## D3 — Generic runner with a fixed export surface
+k6 requires scenario `exec` functions to be statically exported. `runner.js` exports
+`exec0..exec31` plus `execWarmup`; the plan→k6 compiler maps groups to indexes. This keeps
+plans fully dynamic without generating k6 code. A plan is limited to 32 groups.
+
+## D4 — Plan → k6 options lives in dependency-free CommonJS
+`packages/runner/k6/plan.js` runs inside both goja (k6) and Node. The TypeScript package
+exposes it through `plan.d.ts`, so the CLI/API/agent and the runner share one compiler.
+No code generation, no duplicate option logic.
+
+## D5 — Latency histograms: fixed logarithmic buckets
+137 buckets: bucket 0 is [0,1] ms, bucket i covers (2^((i-1)/8), 2^(i/8)] ms, capped at
+131s. Exact element-wise merge across windows and agents; percentile interpolation inside
+a bucket. Chosen over t-digest/HDR because it is deterministic, trivially serializable to
+JSONB, and precise enough for SLOs (<9% relative error). Percentiles are never averaged.
+
+## D6 — Warm-up is a real scenario tagged phase=warmup
+Warm-up runs first as a 1-VU constant-vus scenario; test scenarios use `startTime` equal to
+the warm-up duration. Every metric carries `phase`; summaries and SLOs filter `phase=test`.
+This keeps warm-up visible for diagnostics without contaminating results.
+
+## D7 — Auto-abort uses dedicated metrics
+SLO thresholds and abort thresholds cannot share a k6 threshold key without aborting on the
+SLO limit. `kaiju_abort_error` / `kaiju_abort_timeout` are separate global series used only
+by abort thresholds; agents additionally enforce abort on live 5s windows.
+
+## D8 — Metrics path: k6 JSON output stream
+The runner emits built-in `http_req_*` metrics plus `kaiju_failed`, `kaiju_timeout`,
+`kaiju_response_size`, `kaiju_error_sample`, `kaiju_abort_*`, all tagged with
+`run_id, group, kaiju_group, step_id, endpoint, phase`. Agents tail `--out json=...` and
+bucket points into 5s deltas. Built-in k6 summaries cannot be merged across agents.
+
+## D9 — Excel export stays in TypeScript (ExcelJS)
+Single toolchain, shared aggregation code, easier deployment in the API image. Python
+(XlsxWriter) is not needed; ExcelJS supports native charts, number formats, conditional
+formatting, frozen panes and autofilters.
+
+## D10 — Queue via Postgres SKIP LOCKED
+No Redis/BullMQ dependency. The same database stores plans, runs and jobs; `FOR UPDATE
+SKIP LOCKED` gives at-least-once claim semantics with leases and heartbeats.
+
+## D11 — Secrets encrypted with AES-256-GCM
+Environment secrets, auth profile configs and dataset contents are encrypted at rest with
+`KAIJU_SECRET` (32-byte key derived with scrypt). API responses mask secret values;
+exports and logs never include them.
+
+## D12 — Local agent = CLI
+`kaiju run` is the local agent for phase 1: spawns k6, aggregates, prints. The distributed
+agent reuses the same runner/aggregator code in phase 4.

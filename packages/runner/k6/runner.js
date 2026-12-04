@@ -1,0 +1,484 @@
+"use strict";
+
+/**
+ * Generic k6 entry point. Reads a kaiju plan (pure data), builds scenarios,
+ * executes HTTP steps and emits tagged metrics. No plan-specific code exists:
+ * every plan of every shape is handled by this file.
+ *
+ * Env contract (set by the CLI / agent):
+ *   KAIJU_PLAN            absolute path to plan JSON
+ *   KAIJU_ENV             JSON: { baseUrl, variables, secrets }
+ *   KAIJU_AUTH            JSON auth profile config (optional, decrypted)
+ *   KAIJU_DATASETS        JSON: { datasetName: absoluteCsvPath }
+ *   KAIJU_RUN_ID          run id used for metric tags
+ *   KAIJU_PLAN_VERSION_ID plan version id used for metric tags
+ */
+
+const http = require("k6/http");
+const { check, sleep } = require("k6");
+const { SharedArray } = require("k6/data");
+const encoding = require("k6/encoding");
+const { Trend, Rate, Counter } = require("k6/metrics");
+const planLib = require("./plan.js");
+
+const RUN_ID = __ENV.KAIJU_RUN_ID || "local";
+const PLAN_VERSION_ID = __ENV.KAIJU_PLAN_VERSION_ID || "local";
+const ENV = __ENV.KAIJU_ENV ? JSON.parse(__ENV.KAIJU_ENV) : {};
+const AUTH = __ENV.KAIJU_AUTH ? JSON.parse(__ENV.KAIJU_AUTH) : null;
+const RAW_PLAN = JSON.parse(open(__ENV.KAIJU_PLAN));
+const BUILT = planLib.buildOptions(RAW_PLAN);
+const PLAN = BUILT.plan;
+const options = BUILT.options;
+options.tags = Object.assign({}, options.tags, {
+  run_id: RUN_ID,
+  plan_version_id: PLAN_VERSION_ID,
+});
+
+const metrics = {
+  failed: new Rate("kaiju_failed"),
+  timeout: new Rate("kaiju_timeout"),
+  abortError: new Rate("kaiju_abort_error"),
+  abortTimeout: new Rate("kaiju_abort_timeout"),
+  responseSize: new Trend("kaiju_response_size"),
+  errorSample: new Counter("kaiju_error_sample"),
+  authLogin: new Rate("kaiju_auth_login_failed"),
+};
+
+const DATASETS = {};
+if (__ENV.KAIJU_DATASETS) {
+  const datasetPaths = JSON.parse(__ENV.KAIJU_DATASETS);
+  const delimiters = {};
+  (PLAN.datasets || []).forEach(function (def) {
+    delimiters[def.name] = def.delimiter || ",";
+  });
+  Object.keys(datasetPaths).forEach(function (name) {
+    DATASETS[name] = new SharedArray(name, function () {
+      return parseCsv(open(datasetPaths[name]), delimiters[name] || ",");
+    });
+  });
+}
+
+const authState = {
+  token: null,
+  extractVars: {},
+  expiresAt: 0,
+  loginIteration: 0,
+};
+let iteration = 0;
+
+function parseCsv(text, delimiter) {
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inQuotes) {
+      if (char === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += char;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inQuotes = true;
+    } else if (char === delimiter) {
+      row.push(field);
+      field = "";
+    } else if (char === "\n") {
+      row.push(field);
+      if (row.length > 1 || row[0] !== "") rows.push(row);
+      row = [];
+      field = "";
+    } else if (char !== "\r") {
+      field += char;
+    }
+  }
+  row.push(field);
+  if (row.length > 1 || row[0] !== "") rows.push(row);
+  if (rows.length === 0) return [];
+  const header = rows[0];
+  const records = [];
+  for (let r = 1; r < rows.length; r += 1) {
+    const record = {};
+    for (let c = 0; c < header.length; c += 1) {
+      record[header[c]] = rows[r][c] === undefined ? "" : rows[r][c];
+    }
+    records.push(record);
+  }
+  return records;
+}
+
+function datasetRow(name) {
+  const rows = name ? DATASETS[name] : null;
+  if (!rows || rows.length === 0) return {};
+  return rows[Math.floor(Math.random() * rows.length)];
+}
+
+function baseVars() {
+  const vars = Object.assign({}, ENV.variables || {}, ENV.secrets || {}, PLAN.variables || {});
+  vars.baseUrl = ENV.baseUrl || PLAN.baseUrl || vars.baseUrl || "";
+  return vars;
+}
+
+function substituteDeep(value, vars) {
+  if (typeof value === "string") return planLib.substitute(value, vars);
+  if (Array.isArray(value)) return value.map(function (item) { return substituteDeep(item, vars); });
+  if (value && typeof value === "object") {
+    const result = {};
+    Object.keys(value).forEach(function (key) {
+      result[key] = substituteDeep(value[key], vars);
+    });
+    return result;
+  }
+  return value;
+}
+
+function headerValue(headers, name) {
+  if (!headers) return undefined;
+  const target = String(name).toLowerCase();
+  const keys = Object.keys(headers);
+  for (let i = 0; i < keys.length; i += 1) {
+    if (keys[i].toLowerCase() === target) return headers[keys[i]];
+  }
+  return undefined;
+}
+
+function extractValue(response, extraction) {
+  let raw;
+  if (extraction.from === "header") {
+    raw = headerValue(response.headers, extraction.header);
+  } else if (extraction.from === "status") {
+    raw = String(response.status);
+  } else {
+    const body = response.body;
+    if (extraction.jsonPath) {
+      try {
+        const parsed = typeof body === "string" ? JSON.parse(body) : body;
+        raw = planLib.getByPath(parsed, extraction.jsonPath);
+      } catch (error) {
+        raw = undefined;
+      }
+    } else if (extraction.regex) {
+      const match = new RegExp(extraction.regex).exec(String(body || ""));
+      raw = match ? (match[1] !== undefined ? match[1] : match[0]) : undefined;
+    } else {
+      raw = body;
+    }
+  }
+  if (raw === undefined || raw === null || raw === "") {
+    return extraction["default"] !== undefined ? extraction["default"] : undefined;
+  }
+  return typeof raw === "object" ? JSON.stringify(raw) : String(raw);
+}
+
+function tokenExpiry(vars) {
+  const token = vars.token;
+  if (!token || String(token).split(".").length !== 3) return 0;
+  try {
+    const payload = JSON.parse(encoding.b64decode(String(token).split(".")[1], "rawurl"));
+    return typeof payload.exp === "number" ? payload.exp * 1000 : 0;
+  } catch (error) {
+    return 0;
+  }
+}
+
+function login(vars) {
+  if (!AUTH) return;
+  const loginVars = Object.assign({}, vars, AUTH.variables || {});
+  const headers = {};
+  const configuredHeaders = AUTH.login.headers || {};
+  Object.keys(configuredHeaders).forEach(function (key) {
+    headers[key] = planLib.substitute(configuredHeaders[key], loginVars);
+  });
+  let body = null;
+  if (AUTH.login.body !== undefined && AUTH.login.body !== null) {
+    const resolved = substituteDeep(AUTH.login.body, loginVars);
+    if (AUTH.login.bodyType === "form") {
+      body = Object.keys(resolved)
+        .map(function (key) {
+          return encodeURIComponent(key) + "=" + encodeURIComponent(resolved[key]);
+        })
+        .join("&");
+      if (!headerValue(headers, "content-type")) headers["Content-Type"] = "application/x-www-form-urlencoded";
+    } else if (AUTH.login.bodyType === "text") {
+      body = String(resolved);
+    } else {
+      body = JSON.stringify(resolved);
+      if (!headerValue(headers, "content-type")) headers["Content-Type"] = "application/json";
+    }
+  }
+  const url = planLib.buildUrl(
+    planLib.substitute(AUTH.login.path, loginVars),
+    loginVars,
+    null,
+  );
+  const response = http.request(AUTH.login.method, url, body, {
+    headers: headers,
+    timeout: PLAN.requestTimeout,
+    tags: { step_id: "__auth", kaiju_group: "__auth", group: "__auth", phase: "test", endpoint: "AUTH " + AUTH.login.path },
+  });
+  let failed = !!(response.error) || response.status === 0;
+  const extracted = {};
+  (AUTH.extract || []).forEach(function (extraction) {
+    const value = extractValue(response, extraction);
+    if (value === undefined) {
+      failed = true;
+      return;
+    }
+    extracted[extraction.var] = value;
+  });
+  metrics.authLogin.add(failed ? 1 : 0, { step_id: "__auth", phase: "test" });
+  if (failed) {
+    authState.token = null;
+    return;
+  }
+  Object.assign(authState.extractVars, extracted);
+  const firstVar = (AUTH.extract && AUTH.extract[0] && AUTH.extract[0].var) || "token";
+  authState.token = extracted[firstVar] !== undefined ? extracted[firstVar] : null;
+  authState.expiresAt = tokenExpiry({ token: authState.token });
+  authState.loginIteration = iteration;
+  Object.assign(vars, extracted);
+}
+
+function ensureAuth(vars, step) {
+  if (!AUTH || !step.auth) return;
+  const refreshEvery = AUTH.refreshEveryIterations || 0;
+  const skewMs = (AUTH.refreshSkewSeconds || 0) * 1000;
+  const expired =
+    authState.expiresAt > 0 && Date.now() + skewMs >= authState.expiresAt;
+  const iterationRefresh = refreshEvery > 0 && iteration - authState.loginIteration >= refreshEvery;
+  if (!authState.token || expired || iterationRefresh) login(vars);
+  Object.assign(vars, authState.extractVars);
+}
+
+function applyAuth(url, vars, step) {
+  if (!AUTH || !step.auth || !authState.token) return { url: url, headers: {} };
+  const apply = AUTH.apply || {};
+  const type = apply.type || "bearer";
+  if (type === "query") {
+    const param = apply.queryParam || "access_token";
+    return {
+      url: url + (url.indexOf("?") === -1 ? "?" : "&") + encodeURIComponent(param) + "=" + encodeURIComponent(authState.token),
+      headers: {},
+    };
+  }
+  const header = apply.header || "Authorization";
+  const prefix = type === "bearer" ? (apply.prefix === undefined ? "Bearer " : apply.prefix) : "";
+  return { url: url, headers: { [header]: prefix + authState.token } };
+}
+
+function buildBody(step, vars) {
+  if (step.body === undefined || step.body === null || step.bodyType === "none") return null;
+  const resolved = substituteDeep(step.body, vars);
+  const type = step.bodyType || "json";
+  if (type === "json") return JSON.stringify(resolved);
+  if (type === "form") {
+    return Object.keys(resolved)
+      .map(function (key) {
+        return encodeURIComponent(key) + "=" + encodeURIComponent(resolved[key]);
+      })
+      .join("&");
+  }
+  return typeof resolved === "object" ? JSON.stringify(resolved) : String(resolved);
+}
+
+function contentTypeFor(step) {
+  const type = step.bodyType || (step.body !== undefined ? "json" : "none");
+  if (type === "json") return "application/json";
+  if (type === "form") return "application/x-www-form-urlencoded";
+  if (type === "text") return "text/plain";
+  return null;
+}
+
+function errorCategory(status, errorCode, timedOut) {
+  if (timedOut) return "timeout";
+  if (status === 0) return errorCode ? "transport" : "no-response";
+  if (status >= 500) return "5xx";
+  if (status >= 400) return "4xx";
+  if (status >= 300) return "3xx";
+  return "other";
+}
+
+function expectedStatus(step, response) {
+  if (step.expect && step.expect.status && step.expect.status.length > 0) {
+    return step.expect.status.indexOf(response.status) !== -1;
+  }
+  return response.status >= 200 && response.status < 400;
+}
+
+function doStep(step, group, phase, vars) {
+  ensureAuth(vars, step);
+  const headers = Object.assign({}, PLAN.defaults.headers || {});
+  const stepHeaders = step.headers || {};
+  Object.keys(stepHeaders).forEach(function (key) {
+    headers[key] = planLib.substitute(stepHeaders[key], vars);
+  });
+  const contentType = contentTypeFor(step);
+  if (contentType && !headerValue(headers, "content-type")) headers["Content-Type"] = contentType;
+
+  const query = step.query ? substituteDeep(step.query, vars) : null;
+  let url = planLib.buildUrl(planLib.substitute(step.path, vars), vars, query);
+  const auth = applyAuth(url, vars, step);
+  url = auth.url;
+  Object.keys(auth.headers).forEach(function (key) {
+    headers[key] = auth.headers[key];
+  });
+
+  const tags = Object.assign({}, step.tags || {}, {
+    step_id: step.id,
+    step_name: step.name || step.id,
+    group: group.id,
+    kaiju_group: group.id,
+    endpoint: step.method + " " + step.path,
+    phase: phase,
+    run_id: RUN_ID,
+    plan_version_id: PLAN_VERSION_ID,
+  });
+
+  const params = {
+    headers: headers,
+    tags: tags,
+    timeout: PLAN.requestTimeout || "60s",
+  };
+  const body = buildBody(step, vars);
+  const response = http.request(step.method, url, body, params);
+
+  const statusOk = expectedStatus(step, response);
+  const errorText = String(response.error || "");
+  const timedOut = response.error_code === 1050 || /timeout/i.test(errorText);
+  let failed = !statusOk || response.status === 0 || /^(dial|connection|EOF)/i.test(errorText);
+  if (step.expect && step.expect.maxDuration) {
+    if (response.timings && response.timings.duration > planLib.durationToMs(step.expect.maxDuration)) failed = true;
+  }
+  if (step.expect && step.expect.bodyContains) {
+    if (String(response.body || "").indexOf(step.expect.bodyContains) === -1) failed = true;
+  }
+
+  metrics.failed.add(failed ? 1 : 0, tags);
+  metrics.timeout.add(timedOut ? 1 : 0, tags);
+  // Dedicated global series for auto-abort thresholds: sharing a threshold key
+  // with SLOs would make SLO failures abort the run.
+  metrics.abortError.add(failed ? 1 : 0, { phase: phase });
+  metrics.abortTimeout.add(timedOut ? 1 : 0, { phase: phase });
+  metrics.responseSize.add(response.body ? String(response.body).length : 0, tags);
+  check(response, { [step.id + " ok"]: function () { return !failed; } }, tags);
+
+  if (failed) {
+    metrics.errorSample.add(1, {
+      step_id: step.id,
+      group: group.id,
+      phase: phase,
+      status: String(response.status),
+      error_category: errorCategory(response.status, response.error_code, timedOut),
+      error_code: String(response.error_code || ""),
+      method: step.method,
+      endpoint: step.method + " " + step.path,
+      snippet: String(response.body || "").replace(/\s+/g, " ").slice(0, 200),
+    });
+  }
+
+  (step.extract || []).forEach(function (extraction) {
+    const value = extractValue(response, extraction);
+    if (value !== undefined) vars[extraction.var] = value;
+  });
+
+  return response;
+}
+
+function thinkTimeMs(step, group) {
+  const raw = step.thinkTime || group.thinkTime;
+  return raw ? planLib.durationToMs(raw) : 0;
+}
+
+function executeGroup(group, phase) {
+  const vars = baseVars();
+  Object.assign(vars, datasetRow(group.dataset));
+  if (group.selection === "weighted" && group.steps.length > 1) {
+    let total = 0;
+    group.steps.forEach(function (step) { total += step.weight || 1; });
+    let pick = Math.random() * total;
+    let chosen = group.steps[group.steps.length - 1];
+    for (let i = 0; i < group.steps.length; i += 1) {
+      pick -= group.steps[i].weight || 1;
+      if (pick <= 0) {
+        chosen = group.steps[i];
+        break;
+      }
+    }
+    const stepVars = Object.assign({}, vars);
+    if (chosen.dataset && chosen.dataset !== group.dataset) Object.assign(stepVars, datasetRow(chosen.dataset));
+    doStep(chosen, group, phase, stepVars);
+    Object.assign(vars, stepVars);
+    const pause = thinkTimeMs(chosen, group);
+    if (pause > 0) sleep(pause / 1000);
+    return;
+  }
+
+  for (let i = 0; i < group.steps.length; i += 1) {
+    const step = group.steps[i];
+    const stepVars = Object.assign({}, vars);
+    if (step.dataset && step.dataset !== group.dataset) Object.assign(stepVars, datasetRow(step.dataset));
+    doStep(step, group, phase, stepVars);
+    // Extracted variables chain into later steps of the same iteration.
+    Object.assign(vars, stepVars);
+    const pause = thinkTimeMs(step, group);
+    if (pause > 0) sleep(pause / 1000);
+  }
+}
+
+function runGroup(index) {
+  iteration += 1;
+  const group = BUILT.groups[index];
+  if (!group) return;
+  executeGroup(group, "test");
+}
+
+function runWarmup() {
+  iteration += 1;
+  const group = BUILT.groups.filter(function (candidate) { return candidate.warmup; })[0];
+  if (!group) return;
+  executeGroup(group, "warmup");
+}
+
+exports.execWarmup = function () { runWarmup(); };
+exports.exec0 = function () { runGroup(0); };
+exports.exec1 = function () { runGroup(1); };
+exports.exec2 = function () { runGroup(2); };
+exports.exec3 = function () { runGroup(3); };
+exports.exec4 = function () { runGroup(4); };
+exports.exec5 = function () { runGroup(5); };
+exports.exec6 = function () { runGroup(6); };
+exports.exec7 = function () { runGroup(7); };
+exports.exec8 = function () { runGroup(8); };
+exports.exec9 = function () { runGroup(9); };
+exports.exec10 = function () { runGroup(10); };
+exports.exec11 = function () { runGroup(11); };
+exports.exec12 = function () { runGroup(12); };
+exports.exec13 = function () { runGroup(13); };
+exports.exec14 = function () { runGroup(14); };
+exports.exec15 = function () { runGroup(15); };
+exports.exec16 = function () { runGroup(16); };
+exports.exec17 = function () { runGroup(17); };
+exports.exec18 = function () { runGroup(18); };
+exports.exec19 = function () { runGroup(19); };
+exports.exec20 = function () { runGroup(20); };
+exports.exec21 = function () { runGroup(21); };
+exports.exec22 = function () { runGroup(22); };
+exports.exec23 = function () { runGroup(23); };
+exports.exec24 = function () { runGroup(24); };
+exports.exec25 = function () { runGroup(25); };
+exports.exec26 = function () { runGroup(26); };
+exports.exec27 = function () { runGroup(27); };
+exports.exec28 = function () { runGroup(28); };
+exports.exec29 = function () { runGroup(29); };
+exports.exec30 = function () { runGroup(30); };
+exports.exec31 = function () { runGroup(31); };
+
+exports.options = options;
