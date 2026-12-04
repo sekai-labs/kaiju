@@ -3975,3 +3975,33 @@ textarea:focus-visible {
 @media (max-width: 640px) {
   .agent-form-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ----------------------------- test type presets ------------------------- */
+
+.test-type-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 2px;
+}
+
+.test-type-label {
+  margin-right: 2px;
+  color: var(--text-3);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.test-type-chip {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.test-type-chip:hover {
+  border-color: var(--accent);
+  color: var(--text-1);
+}
