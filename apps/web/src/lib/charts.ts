@@ -1,0 +1,237 @@
+import type { EChartsCoreOption } from "echarts/core";
+import type { TimelinePoint } from "../api/types";
+import { formatMs, formatPercent, formatTime } from "./format";
+
+const FONT = 'ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+const MONO = 'ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace';
+
+export const chartColors = {
+  rps: "#f0a03c",
+  vus: "#4cc9f0",
+  error: "#f87171",
+  p95: "#6ee7b7",
+  grid: "#202b3c",
+  axis: "#7f8fa6",
+  text: "#a8b6c9",
+  surface: "#111722",
+};
+
+const baseText = { color: chartColors.text, fontFamily: FONT, fontSize: 11 };
+
+export function buildTimelineOption(points: TimelinePoint[]): EChartsCoreOption {
+  const labels = points.map((point) => formatTime(point.ts));
+  return {
+    animation: false,
+    backgroundColor: "transparent",
+    textStyle: { fontFamily: FONT },
+    legend: {
+      top: 0,
+      left: 0,
+      itemWidth: 14,
+      itemHeight: 3,
+      textStyle: { ...baseText, fontSize: 11 },
+      data: ["Requests/s", "VUs", "p95", "Error rate"],
+    },
+    grid: { left: 52, right: 62, top: 42, bottom: 58, containLabel: false },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "cross", lineStyle: { color: "#3b4a61" }, crossStyle: { color: "#3b4a61" } },
+      backgroundColor: "#0d131d",
+      borderColor: "#2b3a50",
+      textStyle: { color: "#e6edf7", fontFamily: MONO, fontSize: 11 },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params];
+        const index = (list[0] as { dataIndex?: number } | undefined)?.dataIndex ?? 0;
+        const point = points[index];
+        if (!point) return "";
+        return [
+          `<div style="color:#8393a8;margin-bottom:4px">${formatTime(point.ts)}</div>`,
+          `<div>requests&nbsp;&nbsp;<b>${point.requests.toLocaleString()}</b></div>`,
+          `<div>rps&nbsp;&nbsp;<b style="color:${chartColors.rps}">${point.rps.toFixed(2)}</b>&nbsp;&nbsp;vus&nbsp;<b style="color:${chartColors.vus}">${point.vus}</b></div>`,
+          `<div>p50&nbsp;<b>${formatMs(point.p50)}</b>&nbsp;&nbsp;p95&nbsp;<b style="color:${chartColors.p95}">${formatMs(point.p95)}</b>&nbsp;&nbsp;p99&nbsp;<b>${formatMs(point.p99)}</b></div>`,
+          `<div>errors&nbsp;<b style="color:${chartColors.error}">${formatPercent(point.errorRate)}</b>&nbsp;&nbsp;timeouts&nbsp;${point.timeouts}&nbsp;&nbsp;dropped&nbsp;${point.dropped}</div>`,
+        ].join("");
+      },
+    },
+    xAxis: {
+      type: "category",
+      data: labels,
+      boundaryGap: false,
+      axisLine: { lineStyle: { color: chartColors.grid } },
+      axisTick: { show: false },
+      axisLabel: { ...baseText, hideOverlap: true, fontFamily: MONO },
+      splitLine: { show: false },
+    },
+    yAxis: [
+      {
+        type: "value",
+        name: "req/s · VUs",
+        nameTextStyle: { ...baseText, align: "left" },
+        axisLabel: { ...baseText, fontFamily: MONO },
+        axisLine: { show: false },
+        splitLine: { lineStyle: { color: chartColors.grid, type: "dashed" } },
+      },
+      {
+        type: "value",
+        name: "latency ms",
+        nameTextStyle: { ...baseText, align: "right" },
+        axisLabel: { ...baseText, fontFamily: MONO },
+        axisLine: { show: false },
+        splitLine: { show: false },
+      },
+      {
+        type: "value",
+        name: "error %",
+        min: 0,
+        max: (value: { max: number }) => Math.max(1, Math.ceil(value.max * 2) / 2),
+        nameTextStyle: { ...baseText, align: "right" },
+        axisLabel: { ...baseText, fontFamily: MONO, formatter: (value: number) => `${value}%` },
+        axisLine: { show: false },
+        splitLine: { show: false },
+      },
+    ],
+    dataZoom: [
+      { type: "inside", xAxisIndex: 0, filterMode: "none", throttle: 60 },
+      {
+        type: "slider",
+        xAxisIndex: 0,
+        height: 18,
+        bottom: 8,
+        filterMode: "none",
+        borderColor: "#2b3a50",
+        backgroundColor: "#0d131d",
+        fillerColor: "rgba(240,160,60,0.16)",
+        handleStyle: { color: chartColors.rps, borderColor: chartColors.rps },
+        moveHandleStyle: { color: "#5b6b82" },
+        textStyle: { ...baseText, fontSize: 9 },
+        dataBackground: { lineStyle: { color: "#39485e" }, areaStyle: { color: "#1a2433" } },
+        selectedDataBackground: { lineStyle: { color: chartColors.rps }, areaStyle: { color: "#40301a" } },
+      },
+    ],
+    series: [
+      {
+        name: "Requests/s",
+        type: "line",
+        yAxisIndex: 0,
+        data: points.map((point) => point.rps),
+        showSymbol: false,
+        symbol: "none",
+        lineStyle: { width: 2, color: chartColors.rps },
+        areaStyle: { color: "rgba(240,160,60,0.06)" },
+        emphasis: { focus: "series" },
+      },
+      {
+        name: "VUs",
+        type: "line",
+        yAxisIndex: 0,
+        data: points.map((point) => point.vus),
+        showSymbol: false,
+        symbol: "none",
+        lineStyle: { width: 1, color: chartColors.vus, type: "dashed" },
+        emphasis: { focus: "series" },
+      },
+      {
+        name: "p95",
+        type: "line",
+        yAxisIndex: 1,
+        data: points.map((point) => point.p95),
+        showSymbol: false,
+        symbol: "none",
+        connectNulls: false,
+        lineStyle: { width: 1.5, color: chartColors.p95 },
+        emphasis: { focus: "series" },
+      },
+      {
+        name: "Error rate",
+        type: "line",
+        yAxisIndex: 2,
+        data: points.map((point) => Number((point.errorRate * 100).toFixed(3))),
+        showSymbol: false,
+        symbol: "none",
+        lineStyle: { width: 1.5, color: chartColors.error },
+        areaStyle: { color: "rgba(248,113,113,0.05)" },
+        emphasis: { focus: "series" },
+      },
+    ],
+  };
+}
+
+/** Mirrors @kaiju/histogram: bucket 0 is [0,1]ms, bucket i > 0 covers 2^((i-1)/8)..2^(i/8) ms. */
+export function bucketLowerBound(index: number): number {
+  return index <= 0 ? 0 : Math.pow(2, (index - 1) / 8);
+}
+
+export function histogramPoints(histogram: number[]): Array<{ label: string; count: number; lower: number; upper: number }> {
+  let first = -1;
+  let last = -1;
+  for (let index = 0; index < histogram.length; index += 1) {
+    if ((histogram[index] ?? 0) > 0) {
+      if (first === -1) first = index;
+      last = index;
+    }
+  }
+  const from = first === -1 ? 0 : Math.max(0, first - 1);
+  const to = first === -1 ? 0 : Math.min(histogram.length - 1, last + 1);
+  const points = [];
+  for (let index = from; index <= to; index += 1) {
+    const lower = bucketLowerBound(index);
+    const upper = index <= 0 ? 1 : Math.pow(2, index / 8);
+    points.push({
+      label: formatMs(lower, lower < 10 ? 1 : 0),
+      count: histogram[index] ?? 0,
+      lower,
+      upper,
+    });
+  }
+  return points;
+}
+
+export function buildHistogramOption(histogram: number[]): EChartsCoreOption {
+  const points = histogramPoints(histogram);
+  const max = Math.max(1, ...points.map((point) => point.count));
+  return {
+    animation: false,
+    backgroundColor: "transparent",
+    textStyle: { fontFamily: FONT },
+    grid: { left: 48, right: 14, top: 14, bottom: 28 },
+    tooltip: {
+      trigger: "axis",
+      axisPointer: { type: "shadow", shadowStyle: { color: "rgba(240,160,60,0.06)" } },
+      backgroundColor: "#0d131d",
+      borderColor: "#2b3a50",
+      textStyle: { color: "#e6edf7", fontFamily: MONO, fontSize: 11 },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params];
+        const index = (list[0] as { dataIndex?: number } | undefined)?.dataIndex ?? 0;
+        const point = points[index];
+        if (!point) return "";
+        return `${formatMs(point.lower, 1)} – ${formatMs(point.upper, 1)}<br/><b>${point.count.toLocaleString()}</b> requests`;
+      },
+    },
+    xAxis: {
+      type: "category",
+      data: points.map((point) => point.label),
+      axisLine: { lineStyle: { color: chartColors.grid } },
+      axisTick: { show: false },
+      axisLabel: { ...baseText, fontFamily: MONO, hideOverlap: true, interval: Math.max(0, Math.ceil(points.length / 10) - 1) },
+    },
+    yAxis: {
+      type: "value",
+      max,
+      splitNumber: 3,
+      axisLabel: { ...baseText, fontFamily: MONO },
+      axisLine: { show: false },
+      splitLine: { lineStyle: { color: chartColors.grid, type: "dashed" } },
+    },
+    series: [
+      {
+        name: "requests",
+        type: "bar",
+        data: points.map((point) => point.count),
+        barWidth: "86%",
+        itemStyle: { color: chartColors.rps, borderRadius: [1, 1, 0, 0] },
+        emphasis: { itemStyle: { color: "#ffb454" } },
+      },
+    ],
+  };
+}

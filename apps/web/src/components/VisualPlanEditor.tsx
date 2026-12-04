@@ -1,0 +1,648 @@
+import { useEffect, useState } from "react";
+import type { Executor, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock } from "../api/types";
+import { Button, Checkbox, Field, Input, Select, Textarea } from "./ui";
+import { Icon } from "./Icon";
+import { KeyValueEditor } from "./KeyValueEditor";
+import {
+  EXECUTORS,
+  EXECUTOR_FIELDS,
+  defaultGroup,
+  defaultStep,
+  isBlockRef,
+  uniqueId,
+} from "../lib/plan";
+import { classNames } from "../lib/format";
+
+const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange: (next: PlanJson) => void }) {
+  function patchGroup(index: number, patch: Partial<PlanGroup>) {
+    onChange({ ...plan, groups: plan.groups.map((group, i) => (i === index ? { ...group, ...patch } : group)) });
+  }
+
+  function removeGroup(index: number) {
+    onChange({ ...plan, groups: plan.groups.filter((_, i) => i !== index) });
+  }
+
+  function addGroup() {
+    const ids = plan.groups.map((group) => group.id);
+    const id = uniqueId(ids, "group");
+    onChange({ ...plan, groups: [...plan.groups, defaultGroup("constant-vus", id)] });
+  }
+
+  function changeGroupStep(groupIndex: number, stepIndex: number, nextStep: PlanStep) {
+    const group = plan.groups[groupIndex];
+    patchGroup(groupIndex, {
+      steps: group.steps.map((step, i) => (i === stepIndex ? nextStep : step)),
+    });
+  }
+
+  function removeGroupStep(groupIndex: number, stepIndex: number) {
+    const group = plan.groups[groupIndex];
+    patchGroup(groupIndex, { steps: group.steps.filter((_, i) => i !== stepIndex) });
+  }
+
+  function addGroupStep(groupIndex: number) {
+    const group = plan.groups[groupIndex];
+    const existing = plan.groups.flatMap((candidate) =>
+      candidate.steps.filter((step): step is PlanStep => !isBlockRef(step)).map((step) => step.id),
+    );
+    const id = uniqueId(existing, "step");
+    patchGroup(groupIndex, { steps: [...group.steps, defaultStep(id)] });
+  }
+
+  function changeExecutor(index: number, executor: string) {
+    const group = plan.groups[index];
+    const template = defaultGroup(executor as Executor, group.id);
+    const next: PlanGroup = {
+      id: group.id,
+      name: group.name,
+      executor,
+      steps: group.steps,
+      selection: group.selection ?? "sequential",
+      ...(group.startTime ? { startTime: group.startTime } : {}),
+      ...(group.gracefulStop ? { gracefulStop: group.gracefulStop } : {}),
+      ...(group.tags ? { tags: group.tags } : {}),
+      ...(group.thinkTime ? { thinkTime: group.thinkTime } : {}),
+      ...(group.dataset ? { dataset: group.dataset } : {}),
+      ...(group.matrix ? { matrix: true } : {}),
+    };
+    for (const field of EXECUTOR_FIELDS[executor] ?? []) {
+      next[field] = (template as unknown as Record<string, unknown>)[field];
+    }
+    onChange({ ...plan, groups: plan.groups.map((candidate, i) => (i === index ? next : candidate)) });
+  }
+
+  function changeBlock(index: number, patch: Partial<StepBlock>) {
+    onChange({ ...plan, blocks: (plan.blocks ?? []).map((block, i) => (i === index ? { ...block, ...patch } : block)) });
+  }
+
+  return (
+    <div className="visual-editor">
+      <section className="editor-section">
+        <h3 className="editor-section-title">Plan basics</h3>
+        <div className="form-grid form-grid-3">
+          <Field label="Name" htmlFor="plan-name" required>
+            <Input
+              id="plan-name"
+              value={plan.name}
+              onChange={(event) => onChange({ ...plan, name: event.target.value })}
+              placeholder="Checkout load test"
+            />
+          </Field>
+          <Field label="Base URL" htmlFor="plan-base-url" hint="Overrides the environment base URL when set.">
+            <Input
+              id="plan-base-url"
+              value={plan.baseUrl ?? ""}
+              onChange={(event) => onChange({ ...plan, baseUrl: event.target.value || undefined })}
+              placeholder="http://localhost:4100"
+              className="mono"
+            />
+          </Field>
+          <Field label="Auth profile" htmlFor="plan-auth" hint="Name from the environment; per-step override available.">
+            <Input
+              id="plan-auth"
+              value={plan.authProfile ?? ""}
+              onChange={(event) => onChange({ ...plan, authProfile: event.target.value || undefined })}
+              placeholder="Demo login"
+            />
+          </Field>
+          <Field label="Timeout" htmlFor="plan-timeout">
+            <Input id="plan-timeout" value={plan.timeout ?? ""} onChange={(event) => onChange({ ...plan, timeout: event.target.value })} placeholder="10m" className="mono" />
+          </Field>
+          <Field label="Request timeout" htmlFor="plan-request-timeout">
+            <Input id="plan-request-timeout" value={plan.requestTimeout ?? ""} onChange={(event) => onChange({ ...plan, requestTimeout: event.target.value })} placeholder="60s" className="mono" />
+          </Field>
+          <Field label="Warmup" htmlFor="plan-warmup" hint="Warmup requests are excluded from summaries.">
+            <Input id="plan-warmup" value={plan.warmup ?? ""} onChange={(event) => onChange({ ...plan, warmup: event.target.value })} placeholder="0s" className="mono" />
+          </Field>
+        </div>
+        <Field label="Description" htmlFor="plan-description">
+          <Textarea
+            id="plan-description"
+            rows={2}
+            value={plan.description ?? ""}
+            onChange={(event) => onChange({ ...plan, description: event.target.value })}
+            placeholder="What behaviour this plan exercises and what failure should look like."
+          />
+        </Field>
+        <Field label="Plan variables" hint="Exposed to every step as {{name}}.">
+          <KeyValueEditor
+            value={plan.variables ?? {}}
+            onChange={(variables) => onChange({ ...plan, variables })}
+            ariaLabel="Plan variables"
+          />
+        </Field>
+      </section>
+
+      <section className="editor-section">
+        <div className="editor-section-head">
+          <h3 className="editor-section-title">Groups / scenarios</h3>
+          <Button size="sm" variant="default" icon={<Icon name="plus" size={13} />} onClick={addGroup}>
+            Add group
+          </Button>
+        </div>
+
+        {plan.groups.length === 0 && <p className="muted">A plan needs at least one group. Add one to continue.</p>}
+
+        <div className="group-editors">
+          {plan.groups.map((group, groupIndex) => (
+            <article className="group-editor" key={`${group.id}-${groupIndex}`}>
+              <header className="group-editor-head">
+                <span className="group-index mono">{String(groupIndex + 1).padStart(2, "0")}</span>
+                <div className="group-editor-title">
+                  <Input
+                    aria-label={`Group ${groupIndex + 1} name`}
+                    value={group.name}
+                    onChange={(event) => patchGroup(groupIndex, { name: event.target.value })}
+                    className="group-name-input"
+                  />
+                  <Input
+                    aria-label={`Group ${groupIndex + 1} id`}
+                    value={group.id}
+                    onChange={(event) => patchGroup(groupIndex, { id: event.target.value })}
+                    className="mono group-id-input"
+                  />
+                </div>
+                <span className="executor-tag mono">{group.executor}</span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Remove group ${group.name}`}
+                  onClick={() => removeGroup(groupIndex)}
+                >
+                  <Icon name="trash" size={15} />
+                </button>
+              </header>
+
+              <div className="form-grid form-grid-4 group-fields">
+                <Field label="Executor" htmlFor={`executor-${groupIndex}`}>
+                  <Select
+                    id={`executor-${groupIndex}`}
+                    value={group.executor}
+                    onChange={(event) => changeExecutor(groupIndex, event.target.value)}
+                  >
+                    {EXECUTORS.map((executor) => (
+                      <option key={executor.value} value={executor.value}>{executor.label}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Selection">
+                  <Select
+                    value={group.selection ?? "sequential"}
+                    onChange={(event) => patchGroup(groupIndex, { selection: event.target.value as "sequential" | "weighted" })}
+                    aria-label={`Group ${group.name} step selection mode`}
+                  >
+                    <option value="sequential">sequential</option>
+                    <option value="weighted">weighted</option>
+                  </Select>
+                </Field>
+                <Field label="Think time">
+                  <Input
+                    value={group.thinkTime ?? ""}
+                    onChange={(event) => patchGroup(groupIndex, { thinkTime: event.target.value || undefined })}
+                    placeholder="0s"
+                    className="mono"
+                    aria-label={`Group ${group.name} think time`}
+                  />
+                </Field>
+                <Field label="Dataset">
+                  <Input
+                    value={group.dataset ?? ""}
+                    onChange={(event) => patchGroup(groupIndex, { dataset: event.target.value || undefined })}
+                    placeholder="orders"
+                    className="mono"
+                    aria-label={`Group ${group.name} dataset`}
+                  />
+                </Field>
+              </div>
+
+              <ExecutorFields group={group} index={groupIndex} patch={(patch) => patchGroup(groupIndex, patch)} />
+
+              <div className="group-options">
+                <Checkbox
+                  label="Matrix group"
+                  hint="Participates in campaign VU/RPS overrides."
+                  checked={Boolean(group.matrix)}
+                  onChange={(matrix) => patchGroup(groupIndex, matrix ? { matrix: true } : { matrix: undefined })}
+                />
+              </div>
+
+              <div className="steps-editor">
+                <div className="steps-head">
+                  <h4>Steps</h4>
+                  <Button size="sm" variant="ghost" icon={<Icon name="plus" size={12} />} onClick={() => addGroupStep(groupIndex)}>
+                    Add step
+                  </Button>
+                </div>
+                {group.steps.length === 0 && <p className="muted">No steps. Add at least one.</p>}
+                {group.steps.map((step, stepIndex) =>
+                  isBlockRef(step) ? (
+                    <div className="block-ref-row" key={`block-${step.block}-${stepIndex}`}>
+                      <span className="badge badge-info">block ref</span>
+                      <span className="mono">{step.block}</span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Remove block reference ${step.block}`}
+                        onClick={() => removeGroupStep(groupIndex, stepIndex)}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    </div>
+                  ) : (
+                    <StepEditor
+                      key={`${step.id}-${stepIndex}`}
+                      step={step}
+                      groupName={group.name}
+                      onChange={(next) => changeGroupStep(groupIndex, stepIndex, next)}
+                      onRemove={() => removeGroupStep(groupIndex, stepIndex)}
+                    />
+                  ),
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      {(plan.blocks?.length ?? 0) > 0 && (
+        <section className="editor-section">
+          <h3 className="editor-section-title">Shared blocks</h3>
+          <p className="section-hint">Blocks are reusable step sequences referenced from groups.</p>
+          {plan.blocks?.map((block, blockIndex) => (
+            <article className="group-editor block-editor" key={block.id}>
+              <header className="group-editor-head">
+                <span className="group-index mono">B{blockIndex + 1}</span>
+                <div className="group-editor-title">
+                  <Input
+                    aria-label={`Block ${blockIndex + 1} name`}
+                    value={block.name ?? ""}
+                    onChange={(event) => changeBlock(blockIndex, { name: event.target.value })}
+                    placeholder={block.id}
+                    className="group-name-input"
+                  />
+                  <Input
+                    aria-label={`Block ${blockIndex + 1} id`}
+                    value={block.id}
+                    onChange={(event) => changeBlock(blockIndex, { id: event.target.value })}
+                    className="mono group-id-input"
+                  />
+                </div>
+              </header>
+              {block.steps.map((step, stepIndex) => (
+                <StepEditor
+                  key={`${step.id}-${stepIndex}`}
+                  step={step}
+                  groupName={block.name ?? block.id}
+                  onChange={(next) =>
+                    changeBlock(blockIndex, {
+                      steps: block.steps.map((candidate, i) => (i === stepIndex ? next : candidate)),
+                    })
+                  }
+                  onRemove={() =>
+                    changeBlock(blockIndex, { steps: block.steps.filter((_, i) => i !== stepIndex) })
+                  }
+                />
+              ))}
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Icon name="plus" size={12} />}
+                onClick={() => {
+                  const existing = (plan.blocks ?? []).flatMap((candidate) => candidate.steps.map((step) => step.id));
+                  changeBlock(blockIndex, { steps: [...block.steps, defaultStep(uniqueId(existing, "step"))] });
+                }}
+              >
+                Add block step
+              </Button>
+            </article>
+          ))}
+        </section>
+      )}
+
+      <div className="editor-note">
+        <Icon name="code" size={14} />
+        Datasets, SLOs and abort thresholds are edited in the JSON tab. They stay in sync with this visual editor.
+      </div>
+    </div>
+  );
+}
+
+function ExecutorFields({
+  group,
+  index,
+  patch,
+}: {
+  group: PlanGroup;
+  index: number;
+  patch: (patch: Partial<PlanGroup>) => void;
+}) {
+  const id = (name: string) => `group-${index}-${name}`;
+  const number = (name: string, label: string, min = 0) => (
+    <Field label={label} htmlFor={id(name)}>
+      <Input
+        id={id(name)}
+        type="number"
+        min={min}
+        value={Number(group[name] ?? 0)}
+        onChange={(event) => patch({ [name]: Number(event.target.value) })}
+        className="mono"
+      />
+    </Field>
+  );
+  const duration = (name: string, label: string) => (
+    <Field label={label} htmlFor={id(name)} hint="e.g. 30s, 5m, 500ms">
+      <Input
+        id={id(name)}
+        value={String(group[name] ?? "")}
+        onChange={(event) => patch({ [name]: event.target.value })}
+        className="mono"
+        placeholder="30s"
+      />
+    </Field>
+  );
+
+  const stages = (label: string, startLabel: string, startField: "startVUs" | "startRate") => (
+    <>
+      <div className="form-grid form-grid-4">
+        {number(startField, startLabel)}
+        {number("preAllocatedVUs", "Pre-allocated VUs", 1)}
+        {number("maxVUs", "Max VUs", 1)}
+      </div>
+      <StageEditor stages={group.stages ?? []} onChange={(next) => patch({ stages: next })} label={label} />
+    </>
+  );
+
+  switch (group.executor) {
+    case "constant-vus":
+      return <div className="form-grid form-grid-4">{number("vus", "VUs", 1)}{duration("duration", "Duration")}</div>;
+    case "ramping-vus":
+      return (
+        <>
+          <div className="form-grid form-grid-4">
+            {number("startVUs", "Start VUs")}
+            {duration("gracefulRampDown", "Graceful ramp-down")}
+          </div>
+          <StageEditor stages={group.stages ?? []} onChange={(next) => patch({ stages: next })} label="Ramp stages" />
+        </>
+      );
+    case "constant-arrival-rate":
+      return (
+        <div className="form-grid form-grid-4">
+          {number("rate", "Rate", 1)}
+          {duration("timeUnit", "Per time unit")}
+          {duration("duration", "Duration")}
+          {number("preAllocatedVUs", "Pre-allocated VUs", 1)}
+          {number("maxVUs", "Max VUs", 1)}
+        </div>
+      );
+    case "ramping-arrival-rate":
+      return stages("Rate stages", "Start rate", "startRate");
+    case "per-vu-iterations":
+      return (
+        <div className="form-grid form-grid-4">
+          {number("vus", "VUs", 1)}
+          {number("iterations", "Iterations", 1)}
+          {duration("maxDuration", "Max duration")}
+        </div>
+      );
+    case "shared-iterations":
+      return (
+        <div className="form-grid form-grid-4">
+          {number("vus", "VUs", 1)}
+          {number("iterations", "Iterations", 1)}
+          {duration("maxDuration", "Max duration")}
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
+function StageEditor({
+  stages,
+  onChange,
+  label,
+}: {
+  stages: PlanStage[];
+  onChange: (stages: PlanStage[]) => void;
+  label: string;
+}) {
+  return (
+    <div className="stage-editor">
+      <div className="stage-head">
+        <span className="field-label">{label}</span>
+        <Button
+          size="sm"
+          variant="ghost"
+          icon={<Icon name="plus" size={12} />}
+          onClick={() => onChange([...stages, { target: 10, duration: "30s" }])}
+        >
+          Add stage
+        </Button>
+      </div>
+      {stages.length === 0 && <p className="muted">No stages.</p>}
+      {stages.map((stage, index) => (
+        <div className="stage-row" key={index}>
+          <span className="stage-index mono">{index + 1}</span>
+          <label className="inline-label">
+            <span>target</span>
+            <Input
+              type="number"
+              min={0}
+              value={stage.target}
+              onChange={(event) =>
+                onChange(stages.map((candidate, i) => (i === index ? { ...candidate, target: Number(event.target.value) } : candidate)))
+              }
+              className="mono"
+              aria-label={`Stage ${index + 1} target`}
+            />
+          </label>
+          <label className="inline-label">
+            <span>duration</span>
+            <Input
+              value={stage.duration}
+              onChange={(event) =>
+                onChange(stages.map((candidate, i) => (i === index ? { ...candidate, duration: event.target.value } : candidate)))
+              }
+              className="mono"
+              aria-label={`Stage ${index + 1} duration`}
+            />
+          </label>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`Remove stage ${index + 1}`}
+            onClick={() => onChange(stages.filter((_, i) => i !== index))}
+          >
+            <Icon name="trash" size={14} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function bodyToText(body: unknown, bodyType: string | undefined): string {
+  if (body === undefined || body === null) return "";
+  if (bodyType === "json" || typeof body === "object") {
+    try {
+      return JSON.stringify(body, null, 2);
+    } catch {
+      return String(body);
+    }
+  }
+  return String(body);
+}
+
+function BodyEditor({
+  step,
+  onChange,
+}: {
+  step: PlanStep;
+  onChange: (patch: Partial<PlanStep>) => void;
+}) {
+  const [draft, setDraft] = useState(() => bodyToText(step.body, step.bodyType));
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(bodyToText(step.body, step.bodyType));
+    setError(null);
+  }, [step.body, step.bodyType]);
+
+  if (!step.bodyType || step.bodyType === "none") return null;
+
+  function commit() {
+    if (!draft.trim()) {
+      onChange({ body: undefined });
+      setError(null);
+      return;
+    }
+    if (step.bodyType === "json") {
+      try {
+        onChange({ body: JSON.parse(draft) });
+        setError(null);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Invalid JSON");
+      }
+      return;
+    }
+    onChange({ body: draft });
+    setError(null);
+  }
+
+  return (
+    <div className="body-editor">
+      <Textarea
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        rows={step.bodyType === "json" ? 4 : 3}
+        className={classNames("mono", error && "input-invalid")}
+        aria-label={`Request body for step ${step.id}`}
+        aria-invalid={Boolean(error)}
+        placeholder={step.bodyType === "json" ? '{ "productId": 1 }' : "request body"}
+        spellCheck={false}
+      />
+      {error && <p className="field-error">{error}</p>}
+    </div>
+  );
+}
+
+function StepEditor({
+  step,
+  groupName,
+  onChange,
+  onRemove,
+}: {
+  step: PlanStep;
+  groupName: string;
+  onChange: (next: PlanStep) => void;
+  onRemove: () => void;
+}) {
+  const weight = step.weight ?? 1;
+  function patch(patchValue: Partial<PlanStep>) {
+    onChange({ ...step, ...patchValue });
+  }
+
+  return (
+    <div className="step-editor">
+      <div className="step-row">
+        <Input
+          aria-label={`Step id in ${groupName}`}
+          value={step.id}
+          onChange={(event) => patch({ id: event.target.value })}
+          className="mono step-id-input"
+          placeholder="step-id"
+        />
+        <Select
+          aria-label={`Method for ${step.id}`}
+          value={step.method}
+          onChange={(event) => patch({ method: event.target.value })}
+        >
+          {METHODS.map((method) => <option key={method} value={method}>{method}</option>)}
+        </Select>
+        <Input
+          aria-label={`Path for ${step.id}`}
+          value={step.path}
+          onChange={(event) => patch({ path: event.target.value })}
+          className="mono step-path-input"
+          placeholder="/path"
+        />
+        <label className="inline-label weight-label">
+          <span>weight</span>
+          <Input
+            type="number"
+            min={0.01}
+            step={0.1}
+            value={weight}
+            onChange={(event) => patch({ weight: Number(event.target.value) })}
+            className="mono"
+            aria-label={`Weight for ${step.id}`}
+          />
+        </label>
+        <Select
+          aria-label={`Body type for ${step.id}`}
+          value={step.bodyType ?? "none"}
+          onChange={(event) => {
+            const bodyType = event.target.value as PlanStep["bodyType"];
+            patch(bodyType === "none" ? { bodyType, body: undefined } : { bodyType });
+          }}
+        >
+          <option value="none">no body</option>
+          <option value="json">json</option>
+          <option value="text">text</option>
+          <option value="form">form</option>
+        </Select>
+        <button type="button" className="icon-btn" aria-label={`Remove step ${step.id}`} onClick={onRemove}>
+          <Icon name="trash" size={14} />
+        </button>
+      </div>
+      <div className="step-row step-row-secondary">
+        <Input
+          aria-label={`Think time for ${step.id}`}
+          value={step.thinkTime ?? ""}
+          onChange={(event) => patch({ thinkTime: event.target.value || undefined })}
+          placeholder="think time (optional)"
+          className="mono step-small-input"
+        />
+        <Input
+          aria-label={`Dataset for ${step.id}`}
+          value={step.dataset ?? ""}
+          onChange={(event) => patch({ dataset: event.target.value || undefined })}
+          placeholder="dataset (optional)"
+          className="mono step-small-input"
+        />
+        <Input
+          aria-label={`Name override for ${step.id}`}
+          value={step.name ?? ""}
+          onChange={(event) => patch({ name: event.target.value || undefined })}
+          placeholder="display name (optional)"
+          className="step-small-input"
+        />
+      </div>
+      <BodyEditor step={step} onChange={patch} />
+    </div>
+  );
+}
