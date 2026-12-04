@@ -1,0 +1,22 @@
+{
+  "name": "@kaiju/export",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "test": "vitest run --root ../.. packages/export/test"
+  },
+  "dependencies": {
+    "@kaiju/histogram": "workspace:*",
+    "@kaiju/runner": "workspace:*",
+    "@kaiju/schema": "workspace:*",
+    "exceljs": "^4.4.0",
+    "jszip": "^3.10.1"
+  }
+}
