@@ -29,6 +29,7 @@ Change the password and deployment secrets before exposing the instance beyond l
 | **Group** | A k6 scenario, e.g. `constant-arrival-rate` at 100 RPS. Steps run sequentially or weighted inside it. |
 | **Step** | One HTTP request: method, path, query, body, extraction, expected statuses, auth. |
 | **Environment** | Base URL, variables, secrets, auth profile and datasets used by a run. Optional if the plan has `baseUrl`. |
+| **Data sheet** | Project-level table of testcase rows. Columns are exposed as `{{column}}` variables when a step or group names the sheet as its `dataset`. |
 | **Run** | One execution of one plan version, claimed by one agent. |
 | **Suite** | Ordered or parallel list of plan versions. Sequential suites advance as each run finishes. |
 | **Campaign** | Grid of VU × RPS cells, optional repeats/probes, producing many runs and a comparison. |
@@ -83,6 +84,32 @@ A minimal plan:
 Useful step fields: `query`, `body`, `bodyType`, `headers`, `extract`, `expect`,
 `thinkTime`, `weight`, `auth` and `dataset`. See **Schema** in the plan editor for the full
 contract.
+
+### Data sheets and request bodies
+
+**Data** in the sidebar stores project-level testcase tables. Each sheet has named columns and
+up to 10,000 rows; cells can be text, numbers, booleans or empty (`null`).
+
+1. Click **Data → New sheet**, name it, and add columns and rows directly in the grid.
+2. Or click **Import CSV** and pick a file / paste CSV. The first row becomes the columns;
+   RFC4180 quoting, embedded commas, doubled quotes and multi-line cells are supported.
+3. Click **Save sheet**.
+
+Plans reuse sheets without duplicating data:
+
+- Select the sheet in a step's **dataset** field. The visual editor adds the matching entry to
+  `plan.datasets` automatically so validation passes.
+- When a step has a body, its **Data sheet columns** chips appear above the body editor. Drag a
+  chip into the body textarea or click it to insert `{{column}}` at the cursor. The JSON draft is
+  committed on blur, so an insertion outside a string shows a JSON error until it is fixed.
+- With no step dataset selected, chips from every project sheet are available.
+
+At run creation the API appends every project data sheet to the immutable environment snapshot
+as `<name>.csv`. A plan step with `dataset: "customers"` therefore gets a random row per
+iteration and can use `{{email}}`, `{{name}}`, and so on. If the selected environment already
+has a dataset with the same name, the environment wins and the data sheet is ignored for that
+run. Campaign and suite runs inherit the same behaviour because they all create runs through
+the same path.
 
 ### Load presets (k6 test types)
 
@@ -310,8 +337,9 @@ machine-readable output.
 - Project limits: max VUs, max duration, max RPS.
 - Audit log of administrative actions.
 
-Datasets and secrets are encrypted at rest. API responses expose secret keys, never values.
-Logs and exports redact them.
+Environment datasets and secrets are encrypted at rest. Project data sheets are stored as
+JSONB in the project database and are readable by any authenticated project member. API
+responses expose secret keys, never values. Logs and exports redact them.
 
 ## 13. Safety rules
 

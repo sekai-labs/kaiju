@@ -10,6 +10,10 @@ import type {
   CampaignDetail,
   CampaignInput,
   CampaignSummary,
+  DataSheetDto,
+  DataSheetImportResult,
+  DataSheetInput,
+  DataSheetSummary,
   EnvironmentDto,
   EnvironmentInput,
   ErrorSample,
@@ -417,6 +421,32 @@ export const api = {
 
   deleteEnvironment(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/environments/${id}`, { method: "DELETE" });
+  },
+
+  /* ----------------------------- data sheets ---------------------------- */
+
+  listDataSheets(signal?: AbortSignal): Promise<{ items: DataSheetSummary[] }> {
+    return request<{ items: DataSheetSummary[] }>("/api/data-sheets", { signal });
+  },
+
+  getDataSheet(id: string, signal?: AbortSignal): Promise<DataSheetDto> {
+    return request<DataSheetDto>(`/api/data-sheets/${id}`, { signal });
+  },
+
+  createDataSheet(body: DataSheetInput): Promise<DataSheetDto> {
+    return request<DataSheetDto>("/api/data-sheets", { method: "POST", body });
+  },
+
+  updateDataSheet(id: string, body: Partial<DataSheetInput>): Promise<DataSheetDto> {
+    return request<DataSheetDto>(`/api/data-sheets/${id}`, { method: "PATCH", body });
+  },
+
+  deleteDataSheet(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/data-sheets/${id}`, { method: "DELETE" });
+  },
+
+  importDataSheetCsv(csv: string): Promise<DataSheetImportResult> {
+    return request<DataSheetImportResult>("/api/data-sheets/import", { method: "POST", body: { csv } });
   },
 
   listAuthProfiles(signal?: AbortSignal): Promise<{ items: AuthProfileDto[] }> {

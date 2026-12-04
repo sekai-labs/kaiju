@@ -12,6 +12,7 @@ const NAV: Array<{ to: string; label: string; icon: IconName; end?: boolean }> =
   { to: "/exports", label: "Exports", icon: "download" },
   { to: "/schedules", label: "Schedules", icon: "clock" },
   { to: "/environments", label: "Environments", icon: "environments" },
+  { to: "/data", label: "Data", icon: "grid" },
   { to: "/agents", label: "Agents", icon: "agents" },
   { to: "/settings", label: "Settings", icon: "settings" },
 ];

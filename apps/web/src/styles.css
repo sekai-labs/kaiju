@@ -4143,3 +4143,190 @@ textarea:focus-visible {
   border-color: var(--accent);
   color: var(--text-1);
 }
+
+/* ------------------------------ data sheets ------------------------------ */
+
+.data-sheet-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.data-sheet-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.data-sheet-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sheet-grid-wrap {
+  overflow: auto;
+  max-height: 56vh;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+}
+
+.sheet-grid {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.sheet-grid th,
+.sheet-grid td {
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  padding: 0;
+  vertical-align: middle;
+}
+
+.sheet-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-2);
+}
+
+.sheet-grid tbody tr:hover td {
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.sheet-column-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 160px;
+}
+
+.sheet-column-input,
+.sheet-cell-input {
+  min-width: 150px;
+  height: 29px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+}
+
+.sheet-column-input {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.sheet-column-input:hover,
+.sheet-column-input:focus,
+.sheet-cell-input:hover,
+.sheet-cell-input:focus {
+  border-color: var(--line-bright);
+  background: #0b1018;
+}
+
+.sheet-row-index {
+  width: 40px;
+  min-width: 40px;
+  padding: 0 7px;
+  color: var(--text-3);
+  font-size: 10px;
+  text-align: right;
+  background: var(--bg-elev);
+}
+
+.sheet-row-actions {
+  width: 32px;
+  min-width: 32px;
+  text-align: center;
+}
+
+.sheet-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px;
+}
+
+.data-sheet-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.data-sheet-footer-spacer {
+  flex: 1;
+}
+
+.import-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+/* ---------------------- data sheet columns in bodies --------------------- */
+
+.body-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.body-columns-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10px;
+}
+
+.body-columns-head .field-label {
+  font-size: 9.5px;
+}
+
+.body-columns-head .muted {
+  font-size: 9.5px;
+}
+
+.column-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.column-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: grab;
+  user-select: none;
+}
+
+.column-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--accent-dim);
+}
+
+.column-chip:active {
+  cursor: grabbing;
+}

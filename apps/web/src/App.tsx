@@ -8,6 +8,7 @@ import { RunDetailPage } from "./pages/RunDetailPage";
 import { PlansPage } from "./pages/PlansPage";
 import { PlanEditorPage } from "./pages/PlanEditorPage";
 import { EnvironmentsPage } from "./pages/EnvironmentsPage";
+import { DataPage } from "./pages/DataPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { CampaignsPage } from "./pages/CampaignsPage";
@@ -85,6 +86,7 @@ export default function App() {
         <Route path="exports" element={<ExportsPage />} />
         <Route path="schedules" element={<SchedulesPage />} />
         <Route path="environments" element={<EnvironmentsPage />} />
+        <Route path="data" element={<DataPage />} />
         <Route path="agents" element={<AgentsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFound />} />

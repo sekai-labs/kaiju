@@ -9,6 +9,7 @@ import { HttpError } from "./errors.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerPlanRoutes } from "./routes/plans.js";
 import { registerEnvironmentRoutes } from "./routes/environments.js";
+import { registerDataSheetRoutes } from "./routes/data-sheets.js";
 import { registerRunRoutes } from "./routes/runs.js";
 import { registerAgentRoutes } from "./routes/agents.js";
 import { registerSettingsRoutes } from "./routes/settings.js";
@@ -82,6 +83,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await registerAuthRoutes(app);
   await registerPlanRoutes(app);
   await registerEnvironmentRoutes(app);
+  await registerDataSheetRoutes(app);
   await registerRunRoutes(app);
   await registerAgentRoutes(app);
   await registerSettingsRoutes(app);

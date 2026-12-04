@@ -237,6 +237,39 @@ export interface EnvironmentInput {
   datasets?: Array<{ name: string; filename: string; content: string }>;
 }
 
+/* ------------------------------ data sheets ------------------------------ */
+
+export type DataSheetCell = string | number | boolean | null;
+export type DataSheetRowData = Record<string, DataSheetCell>;
+
+export interface DataSheetSummary {
+  id: string;
+  projectId: string;
+  name: string;
+  description: string;
+  columns: string[];
+  rowCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DataSheetDto extends DataSheetSummary {
+  rows: DataSheetRowData[];
+}
+
+export interface DataSheetInput {
+  name: string;
+  description?: string;
+  columns: string[];
+  rows: DataSheetRowData[];
+}
+
+export interface DataSheetImportResult {
+  columns: string[];
+  rows: DataSheetRowData[];
+  rowCount: number;
+}
+
 export interface ExtractRule {
   var: string;
   from: "body" | "header" | "status" | "text";

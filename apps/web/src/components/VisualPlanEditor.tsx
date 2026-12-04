@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import type { Executor, PlanDistribution, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
+import { useEffect, useRef, useState } from "react";
+import type { DataSheetSummary, Executor, PlanDistribution, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "./ui";
 import { Icon } from "./Icon";
 import { KeyValueEditor } from "./KeyValueEditor";
@@ -20,17 +20,33 @@ import { classNames } from "../lib/format";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
+/** Declare a selected data sheet in plan.datasets so schema validation accepts the reference. */
+function ensurePlanDataset(plan: PlanJson, name: string, dataSheets: DataSheetSummary[]): PlanJson {
+  const existing = Array.isArray(plan.datasets) ? plan.datasets : [];
+  const declared = existing.some(
+    (entry) => entry !== null && typeof entry === "object" && "name" in entry && entry.name === name,
+  );
+  if (declared) return plan;
+  const sheet = dataSheets.find((candidate) => candidate.name === name);
+  const definition: Record<string, unknown> = { name };
+  if (sheet) definition.columns = sheet.columns;
+  return { ...plan, datasets: [...existing, definition] };
+}
+
 export function VisualPlanEditor({
   plan,
   agents = [],
+  dataSheets = [],
   onChange,
 }: {
   plan: PlanJson;
   agents?: Array<{ id: string; name: string; status: string; labels: Record<string, unknown> }>;
+  dataSheets?: DataSheetSummary[];
   onChange: (next: PlanJson) => void;
 }) {
   function patchGroup(index: number, patch: Partial<PlanGroup>) {
-    onChange({ ...plan, groups: plan.groups.map((group, i) => (i === index ? { ...group, ...patch } : group)) });
+    const next: PlanJson = { ...plan, groups: plan.groups.map((group, i) => (i === index ? { ...group, ...patch } : group)) };
+    onChange(patch.dataset ? ensurePlanDataset(next, patch.dataset, dataSheets) : next);
   }
 
   function removeGroup(index: number) {
@@ -45,9 +61,15 @@ export function VisualPlanEditor({
 
   function changeGroupStep(groupIndex: number, stepIndex: number, nextStep: PlanStep) {
     const group = plan.groups[groupIndex];
-    patchGroup(groupIndex, {
-      steps: group.steps.map((step, i) => (i === stepIndex ? nextStep : step)),
-    });
+    const next: PlanJson = {
+      ...plan,
+      groups: plan.groups.map((candidate, i) =>
+        i === groupIndex
+          ? { ...group, steps: group.steps.map((step, j) => (j === stepIndex ? nextStep : step)) }
+          : candidate,
+      ),
+    };
+    onChange(nextStep.dataset ? ensurePlanDataset(next, nextStep.dataset, dataSheets) : next);
   }
 
   function removeGroupStep(groupIndex: number, stepIndex: number) {
@@ -72,7 +94,11 @@ export function VisualPlanEditor({
   }
 
   function patchLifecycle(kind: "setup" | "teardown", steps: Array<PlanStep | { block: string }>) {
-    onChange({ ...plan, [kind]: steps });
+    let next: PlanJson = { ...plan, [kind]: steps };
+    for (const step of steps) {
+      if (!isBlockRef(step) && step.dataset) next = ensurePlanDataset(next, step.dataset, dataSheets);
+    }
+    onChange(next);
   }
 
   const distribution = plan.distribution ?? { mode: "single" as const };
@@ -122,7 +148,15 @@ export function VisualPlanEditor({
   }
 
   function changeBlock(index: number, patch: Partial<StepBlock>) {
-    onChange({ ...plan, blocks: (plan.blocks ?? []).map((block, i) => (i === index ? { ...block, ...patch } : block)) });
+    const next: PlanJson = {
+      ...plan,
+      blocks: (plan.blocks ?? []).map((block, i) => (i === index ? { ...block, ...patch } : block)),
+    };
+    let ensured = next;
+    for (const step of patch.steps ?? []) {
+      if (step.dataset) ensured = ensurePlanDataset(ensured, step.dataset, dataSheets);
+    }
+    onChange(ensured);
   }
 
   function applyPreset(index: number, type: TestType) {
@@ -333,6 +367,7 @@ export function VisualPlanEditor({
                       key={`${step.id}-${stepIndex}`}
                       step={step}
                       groupName={group.name}
+                      dataSheets={dataSheets}
                       perEndpointRate={group.executor === "per-endpoint-rate"}
                       onChange={(next) => changeGroupStep(groupIndex, stepIndex, next)}
                       onRemove={() => removeGroupStep(groupIndex, stepIndex)}
@@ -388,6 +423,7 @@ export function VisualPlanEditor({
                   key={`${kind}-${step.id}-${stepIndex}`}
                   step={step}
                   groupName={kind}
+                  dataSheets={dataSheets}
                   onChange={(next) =>
                     patchLifecycle(
                       kind,
@@ -499,6 +535,7 @@ export function VisualPlanEditor({
                   key={`${step.id}-${stepIndex}`}
                   step={step}
                   groupName={block.name ?? block.id}
+                  dataSheets={dataSheets}
                   onChange={(next) =>
                     changeBlock(blockIndex, {
                       steps: block.steps.map((candidate, i) => (i === stepIndex ? next : candidate)),
@@ -702,13 +739,16 @@ function bodyToText(body: unknown, bodyType: string | undefined): string {
 
 function BodyEditor({
   step,
+  dataSheets,
   onChange,
 }: {
   step: PlanStep;
+  dataSheets: DataSheetSummary[];
   onChange: (patch: Partial<PlanStep>) => void;
 }) {
   const [draft, setDraft] = useState(() => bodyToText(step.body, step.bodyType));
   const [error, setError] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     setDraft(bodyToText(step.body, step.bodyType));
@@ -716,6 +756,11 @@ function BodyEditor({
   }, [step.body, step.bodyType]);
 
   if (!step.bodyType || step.bodyType === "none") return null;
+
+  const selectedSheet = step.dataset ? dataSheets.find((sheet) => sheet.name === step.dataset) : undefined;
+  const columns = selectedSheet
+    ? selectedSheet.columns
+    : Array.from(new Set(dataSheets.flatMap((sheet) => sheet.columns)));
 
   function commit() {
     if (!draft.trim()) {
@@ -736,12 +781,63 @@ function BodyEditor({
     setError(null);
   }
 
+  function insertAtCursor(text: string) {
+    const node = textareaRef.current;
+    const start = node?.selectionStart ?? draft.length;
+    const end = node?.selectionEnd ?? start;
+    setDraft(draft.slice(0, start) + text + draft.slice(end));
+    setError(null);
+    requestAnimationFrame(() => {
+      const target = textareaRef.current;
+      if (!target) return;
+      const cursor = start + text.length;
+      target.focus();
+      target.setSelectionRange(cursor, cursor);
+    });
+  }
+
   return (
     <div className="body-editor">
+      {columns.length > 0 && (
+        <div className="body-columns">
+          <div className="body-columns-head">
+            <span className="field-label">{step.dataset ? `${step.dataset} columns` : "Data sheet columns"}</span>
+            <span className="muted">drag or click to insert at the cursor</span>
+          </div>
+          <div className="column-chips">
+            {columns.map((column) => {
+              const token = `{{${column}}}`;
+              return (
+                <button
+                  key={column}
+                  type="button"
+                  className="column-chip mono"
+                  draggable
+                  title={`Insert ${token}`}
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData("text/plain", token);
+                    event.dataTransfer.effectAllowed = "copy";
+                  }}
+                  onClick={() => insertAtCursor(token)}
+                >
+                  {token}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <Textarea
+        ref={textareaRef}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
+        onDrop={(event) => {
+          event.preventDefault();
+          const text = event.dataTransfer.getData("text/plain");
+          if (text) insertAtCursor(text);
+        }}
+        onDragOver={(event) => event.preventDefault()}
         rows={step.bodyType === "json" ? 4 : 3}
         className={classNames("mono", error && "input-invalid")}
         aria-label={`Request body for step ${step.id}`}
@@ -757,12 +853,14 @@ function BodyEditor({
 function StepEditor({
   step,
   groupName,
+  dataSheets,
   perEndpointRate = false,
   onChange,
   onRemove,
 }: {
   step: PlanStep;
   groupName: string;
+  dataSheets: DataSheetSummary[];
   perEndpointRate?: boolean;
   onChange: (next: PlanStep) => void;
   onRemove: () => void;
@@ -847,13 +945,20 @@ function StepEditor({
           placeholder="think time (optional)"
           className="mono step-small-input"
         />
-        <Input
+        <Select
           aria-label={`Dataset for ${step.id}`}
           value={step.dataset ?? ""}
           onChange={(event) => patch({ dataset: event.target.value || undefined })}
-          placeholder="dataset (optional)"
-          className="mono step-small-input"
-        />
+          className="step-small-input"
+        >
+          <option value="">dataset (optional)</option>
+          {dataSheets.map((sheet) => (
+            <option key={sheet.id} value={sheet.name}>{sheet.name}</option>
+          ))}
+          {step.dataset && !dataSheets.some((sheet) => sheet.name === step.dataset) && (
+            <option value={step.dataset}>{step.dataset}</option>
+          )}
+        </Select>
         <Input
           aria-label={`Name override for ${step.id}`}
           value={step.name ?? ""}
@@ -862,7 +967,7 @@ function StepEditor({
           className="step-small-input"
         />
       </div>
-      <BodyEditor step={step} onChange={patch} />
+      <BodyEditor step={step} dataSheets={dataSheets} onChange={patch} />
     </div>
   );
 }
