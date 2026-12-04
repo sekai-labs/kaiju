@@ -9,7 +9,7 @@
   "main": "src/index.ts",
   "scripts": {
     "dev": "tsx src/index.ts",
-    "build": "tsup src/index.ts --format esm --clean --banner.js \"#!/usr/bin/env node\""
+    "build": "tsup src/index.ts --format esm --clean"
   },
   "dependencies": {
     "@kaiju/agent": "workspace:*",
