@@ -28,7 +28,7 @@ const TOKEN_PROPERTY_NAMES = [
   "tokenValue",
 ];
 
-const WRAPPER_PROPERTY_NAMES = ["data", "result", "payload", "body", "auth", "tokens"];
+const WRAPPER_PROPERTY_NAMES = ["data", "result", "payload", "body", "auth", "tokens", "value"];
 
 const LOGIN_BODY_PLACEHOLDER_KEYS = new Set([
   "username",
