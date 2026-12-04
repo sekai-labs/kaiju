@@ -89,6 +89,14 @@ async function listAgents(projectId: string): Promise<ReturnType<typeof agentToD
 }
 
 export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/api/agents/me", { preHandler: authenticateAgent }, async (request) => {
+    const row = await one<AgentRow>(AGENT_SELECT.replace("where a.project_id = $1", "where a.id = $1"), [
+      request.auth!.agentId,
+    ]);
+    if (!row) throw notFound("Agent not found");
+    return agentToDto(row);
+  });
+
   app.get("/api/agents", { preHandler: authenticate }, async (request) => {
     return { items: await listAgents(request.auth!.projectId) };
   });

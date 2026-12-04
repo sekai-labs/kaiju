@@ -105,7 +105,7 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
   setState("busy");
   logger.info(`Claimed run ${runId}`, {
     plan: work.plan.name,
-    agentId: ctx.agentId ?? null,
+    agentId: ctx.agentId ?? (typeof work.run.agentId === "string" ? work.run.agentId : null),
   });
 
   let polling = false;
@@ -307,7 +307,14 @@ export async function runAgent(
     agentId = registration.agentId;
     baseLogger.info(`Registered agent "${resolved.name}"`, { agentId });
   } else {
-    baseLogger.info(`Agent "${resolved.name}" starting`, { serverUrl: resolved.serverUrl });
+    try {
+      const identity = await client.me();
+      agentId = identity.id;
+      baseLogger.info(`Agent "${identity.name}" starting`, { agentId, serverUrl: resolved.serverUrl });
+    } catch (error) {
+      baseLogger.warn(`Could not resolve agent identity: ${errorMessage(error)}`);
+      baseLogger.info(`Agent "${resolved.name}" starting`, { serverUrl: resolved.serverUrl });
+    }
   }
 
   const state: RunContext["state"] = { status: "online" };

@@ -307,6 +307,14 @@ describe("API integration", () => {
     expect(registered.statusCode).toBe(201);
     expect(registered.json().token).toMatch(/^agent_/);
 
+    const me = await app.inject({
+      method: "GET",
+      url: "/api/agents/me",
+      headers: { authorization: `Bearer ${registered.json().token}` },
+    });
+    expect(me.statusCode).toBe(200);
+    expect(me.json()).toMatchObject({ id: registered.json().agent.id, name: "vitest-agent" });
+
     const list = await app.inject({ method: "GET", url: "/api/agents", headers: auth() });
     expect(list.statusCode).toBe(200);
     const agent = list.json().items.find((item: { name: string }) => item.name === "vitest-agent");

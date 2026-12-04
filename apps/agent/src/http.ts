@@ -250,6 +250,12 @@ export class AgentHttpClient {
     await this.request("POST", "/api/agents/heartbeat", payload);
   }
 
+  async me(): Promise<{ id: string; name: string }> {
+    const result = await this.request<{ id: string; name: string }>("GET", "/api/agents/me");
+    if (!result?.id) throw new AgentAuthError("Agent identity endpoint returned no id");
+    return result;
+  }
+
   async claim(): Promise<RunWorkPayload | SkippedWork | null> {
     try {
       const result = await this.request<RunWorkPayload | SkippedWork>("POST", "/api/agents/claim");
