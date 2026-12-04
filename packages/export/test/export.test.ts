@@ -480,6 +480,23 @@ describe("detailed benchmark Excel export", () => {
     expect(cellText(sheet, 6, 13)).toBe("Peak endpoint p99");
   });
 
+  it("excludes 2xx/3xx categories from the failure distribution", async () => {
+    const run = makeRun({ index: 0, label: "Success only", stepIds: ["health"] });
+    run.summary.overall.failures = 0;
+    run.summary.overall.errorRate = 0;
+    run.summary.overall.status = { "200": { count: 1200, category: "2xx" } };
+    for (const step of Object.values(run.summary.steps)) {
+      step.failures = 0;
+      step.errorRate = 0;
+      step.status = { "200": { count: 1200, category: "2xx" } };
+    }
+    const workbook = await readBack(await buildWorkbook([run], { template: "benchmark" }));
+    const sheet = workbook.getWorksheet("Success only")!;
+    const section = findRow(sheet, 1, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY");
+    expect(cellText(sheet, section + 2, 1)).toBe("None");
+    expect(cellText(sheet, section + 2, 3)).toBe("No failures");
+  });
+
   it("writes failure distribution rows with category fills", async () => {
     const workbook = await readBack(buffer);
     const sheet = workbook.getWorksheet("Stage A")!;

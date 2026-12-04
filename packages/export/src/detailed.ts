@@ -230,7 +230,13 @@ function failureDistribution(endpoints: EndpointRow[]): FailureBucket[] {
   const buckets = new Map<string, FailureBucket>();
   for (const endpoint of endpoints) {
     for (const [status, value] of Object.entries(endpoint.summary.status)) {
-      if (value.category === "ok" || value.count <= 0) continue;
+      const numeric = Number(status);
+      const successCategory =
+        value.category === "ok" ||
+        value.category === "2xx" ||
+        value.category === "3xx" ||
+        (Number.isFinite(numeric) && numeric >= 200 && numeric < 400);
+      if (successCategory || value.count <= 0) continue;
       const key = `${status}\u0000${value.category}`;
       const existing = buckets.get(key);
       if (existing) {

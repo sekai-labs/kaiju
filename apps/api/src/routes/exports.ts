@@ -25,7 +25,7 @@ const exportSchema = z.object({
       .optional(),
   }),
   format: z.enum(["xlsx", "csv", "json"]).default("xlsx"),
-  template: z.enum(["classic"]).default("classic"),
+  template: z.enum(["benchmark", "detailed", "classic"]).default("benchmark"),
   includeRaw: z.boolean().optional(),
 });
 
@@ -43,7 +43,7 @@ export async function registerExportRoutes(app: FastifyInstance): Promise<void> 
       const job = await createExport(request.auth!.projectId, request.auth!.userId, {
         scope: body.scope,
         format: body.format ?? "xlsx",
-        template: body.template ?? "classic",
+        template: body.template ?? "benchmark",
         includeRaw: body.includeRaw,
       });
       await audit({
