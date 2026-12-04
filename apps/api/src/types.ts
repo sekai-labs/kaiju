@@ -1,6 +1,45 @@
 import type { Plan } from "@kaiju/schema";
 import type { RunSummary } from "@kaiju/runner";
 
+export type RunDistributionMode = "single" | "all" | "agents";
+
+/** How a run is split across agents. `single` keeps the legacy behaviour. */
+export interface RunDistribution {
+  mode: RunDistributionMode;
+  agentIds?: string[];
+  labels?: Record<string, string>;
+  shards?: number;
+}
+
+export interface RunShardRow {
+  id: string;
+  run_id: string;
+  shard_index: number;
+  shard_count: number;
+  agent_id: string | null;
+  status: string;
+  execution_segment: string;
+  execution_segment_sequence: string;
+  started_at: Date | null;
+  ended_at: Date | null;
+  error: string | null;
+  agent_name?: string | null;
+}
+
+export interface RunShardDto {
+  id: string;
+  shardIndex: number;
+  shardCount: number;
+  agentId: string | null;
+  agentName: string | null;
+  status: string;
+  executionSegment: string;
+  executionSegmentSequence: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  error: string | null;
+}
+
 export interface RunRow {
   id: string;
   project_id: string;
@@ -40,6 +79,8 @@ export interface RunRow {
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
+  distribution: RunDistribution;
+  shards?: RunShardRow[];
   plan_name?: string | null;
   plan_version?: number | null;
   environment_name?: string | null;
@@ -82,6 +123,8 @@ export interface RunDto {
   error: string | null;
   abortReason: string | null;
   createdAt: string;
+  distribution: RunDistribution;
+  shards: RunShardDto[];
   plan: Plan;
 }
 
@@ -151,6 +194,22 @@ export interface RunDetail {
   annotations: Array<{ id: string; ts: string; text: string; userId: string | null; createdAt: string }>;
 }
 
+function shardToDto(row: RunShardRow): RunShardDto {
+  return {
+    id: row.id,
+    shardIndex: row.shard_index,
+    shardCount: row.shard_count,
+    agentId: row.agent_id,
+    agentName: row.agent_name ?? null,
+    status: row.status,
+    executionSegment: row.execution_segment,
+    executionSegmentSequence: row.execution_segment_sequence,
+    startedAt: row.started_at?.toISOString() ?? null,
+    endedAt: row.ended_at?.toISOString() ?? null,
+    error: row.error,
+  };
+}
+
 export function runToDto(row: RunRow): RunDto {
   return {
     id: row.id,
@@ -188,6 +247,8 @@ export function runToDto(row: RunRow): RunDto {
     error: row.error,
     abortReason: row.abort_reason,
     createdAt: row.created_at.toISOString(),
+    distribution: row.distribution ?? { mode: "single" },
+    shards: (row.shards ?? []).map(shardToDto),
     plan: row.plan_snapshot,
   };
 }

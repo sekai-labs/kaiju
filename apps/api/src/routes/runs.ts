@@ -16,10 +16,12 @@ import {
   getTimeline,
 } from "../summaries.js";
 import {
+  attachRunShards,
   completeRun,
   createRun,
   getRunDetail,
   listRuns,
+  loadRunShards,
   stopRun,
 } from "../services/runs.js";
 import { runToDto, type RunRow } from "../types.js";
@@ -42,6 +44,14 @@ const createRunSchema = z.object({
   overrides: z.record(z.unknown()).optional(),
   buildSha: z.string().max(200).nullable().optional(),
   labels: z.record(z.unknown()).optional(),
+  distribution: z
+    .object({
+      mode: z.enum(["single", "all", "agents"]),
+      agentIds: z.array(z.string().uuid()).max(64).optional(),
+      labels: z.record(z.string()).optional(),
+      shards: z.number().int().min(1).max(16).optional(),
+    })
+    .optional(),
   mode: z.enum(["single", "campaign", "probe", "breakpoint", "suite"]).optional(),
   cell: z.record(z.unknown()).nullable().optional(),
   campaignId: z.string().uuid().nullable().optional(),
@@ -81,6 +91,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       overrides: body.overrides,
       buildSha: body.buildSha ?? null,
       labels: body.labels,
+      distribution: body.distribution,
       mode: body.mode,
       cell: body.cell ?? null,
       campaignId: body.campaignId ?? null,
@@ -233,7 +244,8 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/runs/:id/complete", { preHandler: authenticateAny }, async (request) => {
     const { id } = request.params as { id: string };
     const body = parseBody(completeSchema, request.body ?? {});
-    const result = await completeRun(request.auth!.projectId, id, body);
+    const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
+    const result = await completeRun(request.auth!.projectId, id, body, agentId);
     await audit({
       projectId: request.auth!.projectId,
       userId: request.auth!.userId,
@@ -296,6 +308,8 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
         "select * from runs where project_id = $1 and status = 'pending' order by created_at desc limit 200",
         [request.auth!.projectId],
       );
+      const shards = await loadRunShards(rows.map((row) => row.id));
+      for (const row of rows) row.shards = shards.get(row.id) ?? [];
       return { items: rows.map(runToDto) };
     },
   );
@@ -306,7 +320,10 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     async (request) => {
       const { id } = request.params as { id: string };
       const run = await getRunRow(id, request.auth!.projectId);
-      if (!run.approval_required) return runToDto(run);
+      if (!run.approval_required) {
+        await attachRunShards(run);
+        return runToDto(run);
+      }
       await one(
         `update runs set approval_required = false, approved_by = $2, approved_at = now(),
                 status = case when status = 'pending' then 'queued' else status end, updated_at = now()
@@ -320,7 +337,9 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
         targetType: "run",
         targetId: id,
       });
-      return runToDto(await getRunRow(id, request.auth!.projectId));
+      const updated = await getRunRow(id, request.auth!.projectId);
+      await attachRunShards(updated);
+      return runToDto(updated);
     },
   );
 
@@ -332,8 +351,14 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       const run = await getRunRow(id, request.auth!.projectId);
       if (!run.approval_required) throw badRequest("Run is not awaiting approval");
       await one(
-        `update runs set approval_required = false, status = 'cancelled', ended_at = now(), updated_at = now()
+        `update runs set approval_required = false, status = 'cancelled', cancel_requested = true,
+                ended_at = now(), updated_at = now()
          where id = $1`,
+        [id],
+      );
+      await query(
+        `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()), updated_at = now()
+         where run_id = $1 and status in ('queued', 'running')`,
         [id],
       );
       await audit({
@@ -343,7 +368,9 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
         targetType: "run",
         targetId: id,
       });
-      return runToDto(await getRunRow(id, request.auth!.projectId));
+      const updated = await getRunRow(id, request.auth!.projectId);
+      await attachRunShards(updated);
+      return runToDto(updated);
     },
   );
 

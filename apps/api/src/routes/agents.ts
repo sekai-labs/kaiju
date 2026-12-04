@@ -4,8 +4,8 @@ import { authenticate, authenticateAgent, requireRole } from "../auth.js";
 import { generateToken, hashToken } from "../crypto.js";
 import { many, one } from "../db.js";
 import { badRequest, notFound, parseBody } from "../errors.js";
-import { claimNextRun, getRunWork } from "../services/runs.js";
-import type { RunRow } from "../types.js";
+import { claimNextRun, finalizeShardRun, getRunWork } from "../services/runs.js";
+import type { RunRow, RunShardRow } from "../types.js";
 
 const registerSchema = z.object({
   name: z.string().min(1).max(200),
@@ -192,37 +192,39 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/agents/claim", { preHandler: authenticateAgent }, async (request, reply) => {
     await one("update agents set last_heartbeat_at = now() where id = $1", [request.auth!.agentId]);
     const agent = await one<{ max_vus: number }>("select max_vus from agents where id = $1", [request.auth!.agentId]);
-    const run = await claimNextRun(request.auth!.projectId, request.auth!.agentId!);
-    if (!run) {
+    const claimed = await claimNextRun(request.auth!.projectId, request.auth!.agentId!);
+    if (!claimed) {
       await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
       reply.code(204);
       return null;
     }
-    const demand = await one<{ demand: number }>(
-      `select coalesce(sum(
-         case
-           when g->>'executor' in ('constant-vus','per-vu-iterations','shared-iterations') then (g->>'vus')::int
-           when g->>'executor' = 'ramping-vus' then greatest(
-             coalesce((g->>'startVUs')::int, 0),
-             coalesce((select max((s->>'target')::int) from jsonb_array_elements(g->'stages') s), 0)
-           )
-           else (g->>'maxVUs')::int
-         end
-       ), 0)::int as demand
-       from jsonb_array_elements($1::jsonb -> 'groups') g`,
-      [JSON.stringify(run.plan_snapshot)],
-    );
-    if (agent && demand && demand.demand > agent.max_vus) {
-      await one(
-        "update runs set status = 'queued', agent_id = null, updated_at = now() where id = $1",
-        [run.id],
+    const { run, shard } = claimed;
+    if (!shard) {
+      const demand = await one<{ demand: number }>(
+        `select coalesce(sum(
+           case
+             when g->>'executor' in ('constant-vus','per-vu-iterations','shared-iterations') then (g->>'vus')::int
+             when g->>'executor' = 'ramping-vus' then greatest(
+               coalesce((g->>'startVUs')::int, 0),
+               coalesce((select max((s->>'target')::int) from jsonb_array_elements(g->'stages') s), 0)
+             )
+             else (g->>'maxVUs')::int
+           end
+         ), 0)::int as demand
+         from jsonb_array_elements($1::jsonb -> 'groups') g`,
+        [JSON.stringify(run.plan_snapshot)],
       );
-      await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
-      return { skipped: true, reason: `Run needs ${demand.demand} VUs, agent allows ${agent.max_vus}` };
+      if (agent && demand && demand.demand > agent.max_vus) {
+        await one(
+          "update runs set status = 'queued', agent_id = null, updated_at = now() where id = $1",
+          [run.id],
+        );
+        await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
+        return { skipped: true, reason: `Run needs ${demand.demand} VUs, agent allows ${agent.max_vus}` };
+      }
     }
     await one("update agents set status = 'busy' where id = $1", [request.auth!.agentId]);
-    const work = await getRunWork(request.auth!.projectId, run.id);
-    return work;
+    return getRunWork(request.auth!.projectId, run.id, shard);
   });
 
   app.get("/api/agents/runs/:id/status", { preHandler: authenticateAgent }, async (request) => {
@@ -232,6 +234,18 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
       [id, request.auth!.projectId],
     );
     if (!row) throw notFound("Run not found");
+    const shard = await one<Pick<RunShardRow, "status">>(
+      `select status from run_shards
+       where run_id = $1 and agent_id = $2
+       order by shard_index asc limit 1`,
+      [id, request.auth!.agentId],
+    );
+    if (shard) {
+      return {
+        status: shard.status,
+        cancelRequested: row.cancel_requested || shard.status === "cancelled",
+      };
+    }
     if (row.agent_id && row.agent_id !== request.auth!.agentId) {
       throw badRequest("Run is assigned to another agent");
     }
@@ -246,6 +260,42 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
       request.auth!.projectId,
     ]);
     if (!run) throw notFound("Run not found");
+    const shard = await one<RunShardRow>(
+      `select * from run_shards
+       where run_id = $1 and agent_id = $2
+       order by shard_index asc limit 1`,
+      [id, request.auth!.agentId],
+    );
+    if (shard) {
+      if (["completed", "failed", "cancelled"].includes(shard.status)) {
+        await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
+        return { ok: true, shardId: shard.id };
+      }
+      if (body.requeue && !run.cancel_requested) {
+        await one(
+          `update run_shards set status = 'queued', agent_id = null, started_at = null,
+                  ended_at = null, error = null, updated_at = now()
+           where id = $1`,
+          [shard.id],
+        );
+        await one(
+          `update runs set status = 'queued', updated_at = now()
+           where id = $1 and status = 'running'
+             and not exists (select 1 from run_shards where run_id = $1 and status = 'running')`,
+          [id],
+        );
+      } else {
+        await one(
+          `update run_shards set status = $2, ended_at = coalesce(ended_at, now()),
+                  error = coalesce($3, error), updated_at = now()
+           where id = $1`,
+          [shard.id, run.cancel_requested ? "cancelled" : "failed", body.error ?? "Agent released the shard"],
+        );
+        await finalizeShardRun(request.auth!.projectId, id);
+      }
+      await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
+      return { ok: true, shardId: shard.id };
+    }
     if (run.agent_id !== request.auth!.agentId) throw badRequest("Run is assigned to another agent");
     if (body.requeue && !run.cancel_requested) {
       await one("update runs set status = 'queued', agent_id = null, updated_at = now() where id = $1", [id]);
