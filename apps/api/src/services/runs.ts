@@ -18,6 +18,7 @@ import {
   loadEnvSnapshot,
   type EnvSnapshot,
 } from "./environments.js";
+import { loadDataSheetDatasets } from "./data-sheets.js";
 import { enforceGuardrails, loadGuardrails, planVuDemand } from "./guardrails.js";
 import { computeAndStoreSummary, getComparison, getRunRow, getStoredSummary } from "../summaries.js";
 import {
@@ -190,6 +191,13 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
 
   const plan = planSnapshot(version.plan, input.overrides);
   const environment = await loadEnvSnapshot(input.projectId, input.environmentId);
+  const sheetDatasets = await loadDataSheetDatasets(input.projectId);
+  const datasetNames = new Set(environment.datasets.map((dataset) => dataset.name));
+  for (const dataset of sheetDatasets) {
+    if (datasetNames.has(dataset.name)) continue;
+    environment.datasets.push(dataset);
+    datasetNames.add(dataset.name);
+  }
   if (!environment.baseUrl) environment.baseUrl = plan.baseUrl ?? "";
   const overrides = (input.overrides ?? {}) as Record<string, unknown>;
   if (typeof overrides.baseUrl === "string" && overrides.baseUrl.length > 0) {

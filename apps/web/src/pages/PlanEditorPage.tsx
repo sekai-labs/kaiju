@@ -42,6 +42,7 @@ export function PlanEditorPage() {
 
   const environments = useResource((signal) => api.listEnvironments(signal), []);
   const agents = useResource((signal) => api.listAgents(signal), []);
+  const dataSheets = useResource((signal) => api.listDataSheets(signal), []);
 
   const initial = useMemo(() => newPlanJson(), []);
   const initialText = useMemo(() => JSON.stringify(initial, null, 2), [initial]);
@@ -334,7 +335,12 @@ export function PlanEditorPage() {
                 action={<Button onClick={() => setTab("json")}>Fix in JSON editor</Button>}
               />
             ) : (
-              <VisualPlanEditor plan={parsed} agents={agents.data?.items ?? []} onChange={applyPlan} />
+              <VisualPlanEditor
+                plan={parsed}
+                agents={agents.data?.items ?? []}
+                dataSheets={dataSheets.data?.items ?? []}
+                onChange={applyPlan}
+              />
             )}
           </Panel>
         </div>
