@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { EnvironmentDto, PlanSummary, SuiteItem } from "../api/types";
@@ -26,6 +26,7 @@ export function SuiteCreatePage() {
   const [items, setItems] = useState<ItemDraft[]>([{ key: 1, planId: "", environmentId: "", label: "" }]);
   const [nextKey, setNextKey] = useState(2);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<unknown>(null);
 
   const planItems = plans.data?.items ?? [];
@@ -40,6 +41,7 @@ export function SuiteCreatePage() {
   }
 
   async function submit() {
+    if (submittingRef.current) return;
     const resolved: SuiteItem[] = [];
     for (const item of items) {
       const plan = planItems.find((candidate) => candidate.id === item.planId);
@@ -53,6 +55,7 @@ export function SuiteCreatePage() {
         ...(item.label.trim() ? { label: item.label.trim() } : {}),
       });
     }
+    submittingRef.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -66,6 +69,7 @@ export function SuiteCreatePage() {
     } catch (cause) {
       setError(cause);
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -189,7 +193,7 @@ export function SuiteCreatePage() {
               </div>
             </Panel>
 
-            <div className="form-actions">
+            <div className="form-actions form-actions-sticky">
               <Button
                 variant="primary"
                 onClick={submit}
