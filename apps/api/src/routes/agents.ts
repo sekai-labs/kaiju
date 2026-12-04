@@ -21,7 +21,14 @@ const heartbeatSchema = z.object({
   labels: z.record(z.unknown()).optional(),
 });
 
-function agentToDto(row: {
+interface AgentActivity {
+  currentRun: { id: string; planName: string | null; status: string; startedAt: string | null } | null;
+  lastRun: { id: string; planName: string | null; status: string; endedAt: string | null } | null;
+  completedCount: number;
+  failedCount: number;
+}
+
+interface AgentRow {
   id: string;
   name: string;
   region: string | null;
@@ -31,7 +38,13 @@ function agentToDto(row: {
   status: string;
   last_heartbeat_at: Date | null;
   created_at: Date;
-}) {
+  current_run: AgentActivity["currentRun"];
+  last_run: AgentActivity["lastRun"];
+  completed_count: number;
+  failed_count: number;
+}
+
+function agentToDto(row: AgentRow) {
   return {
     id: row.id,
     name: row.name,
@@ -39,28 +52,77 @@ function agentToDto(row: {
     labels: row.labels,
     maxVus: row.max_vus,
     version: row.version,
-    status: row.status,
+    status: row.current_run ? "busy" : row.status,
     lastHeartbeatAt: row.last_heartbeat_at?.toISOString() ?? null,
     createdAt: row.created_at.toISOString(),
+    currentRun: row.current_run,
+    lastRun: row.last_run,
+    completedCount: row.completed_count,
+    failedCount: row.failed_count,
   };
+}
+
+const AGENT_SELECT = `
+  select a.id, a.name, a.region, a.labels, a.max_vus, a.version, a.status,
+         a.last_heartbeat_at, a.created_at,
+         (select row_to_json(x) from (
+            select r.id, r.plan_snapshot->>'name' as "planName", r.status, r.started_at as "startedAt"
+            from runs r
+            where r.agent_id = a.id and r.status in ('queued', 'running')
+            order by r.started_at desc nulls last, r.created_at desc limit 1
+         ) x) as current_run,
+         (select row_to_json(y) from (
+            select r.id, r.plan_snapshot->>'name' as "planName", r.status, r.ended_at as "endedAt"
+            from runs r
+            where r.agent_id = a.id and r.status in ('completed', 'failed', 'cancelled')
+            order by coalesce(r.ended_at, r.updated_at) desc limit 1
+         ) y) as last_run,
+         (select count(*)::int from runs r where r.agent_id = a.id and r.status = 'completed') as completed_count,
+         (select count(*)::int from runs r where r.agent_id = a.id and r.status = 'failed') as failed_count
+  from agents a
+  where a.project_id = $1
+  order by a.name asc`;
+
+async function listAgents(projectId: string): Promise<ReturnType<typeof agentToDto>[]> {
+  const rows = await many<AgentRow>(AGENT_SELECT, [projectId]);
+  return rows.map(agentToDto);
 }
 
 export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/agents", { preHandler: authenticate }, async (request) => {
-    const rows = await many<{
-      id: string;
-      name: string;
-      region: string | null;
-      labels: Record<string, unknown>;
-      max_vus: number;
-      version: string | null;
-      status: string;
-      last_heartbeat_at: Date | null;
-      created_at: Date;
-    }>("select id, name, region, labels, max_vus, version, status, last_heartbeat_at, created_at from agents where project_id = $1 order by name asc", [
-      request.auth!.projectId,
-    ]);
-    return { items: rows.map(agentToDto) };
+    return { items: await listAgents(request.auth!.projectId) };
+  });
+
+  app.get("/api/agents/stream", { preHandler: authenticate }, async (request, reply) => {
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    let closed = false;
+    const send = async (): Promise<void> => {
+      if (closed) return;
+      try {
+        const items = await listAgents(request.auth!.projectId);
+        reply.raw.write(`event: agents\ndata: ${JSON.stringify({ items, at: new Date().toISOString() })}\n\n`);
+      } catch (error) {
+        reply.raw.write(
+          `event: error\ndata: ${JSON.stringify({ message: error instanceof Error ? error.message : String(error) })}\n\n`,
+        );
+        closed = true;
+        clearInterval(timer);
+        reply.raw.end();
+      }
+    };
+    const timer = setInterval(() => void send(), 2000);
+    timer.unref?.();
+    request.raw.on("close", () => {
+      closed = true;
+      clearInterval(timer);
+    });
+    await send();
   });
 
   app.post("/api/agents/register", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request, reply) => {
@@ -96,8 +158,9 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
     );
     if (!row) throw new Error("Failed to register agent");
     reply.code(201);
+    const created = await one<AgentRow>(AGENT_SELECT.replace("where a.project_id = $1", "where a.id = $1"), [row.id]);
     return {
-      agent: agentToDto(row),
+      agent: created ? agentToDto(created) : null,
       token,
       note: "Store this agent token now; it cannot be shown again.",
     };
@@ -115,10 +178,11 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/agents/claim", { preHandler: authenticateAgent }, async (request, reply) => {
-    await one("update agents set last_heartbeat_at = now(), status = 'busy' where id = $1", [request.auth!.agentId]);
+    await one("update agents set last_heartbeat_at = now() where id = $1", [request.auth!.agentId]);
     const agent = await one<{ max_vus: number }>("select max_vus from agents where id = $1", [request.auth!.agentId]);
     const run = await claimNextRun(request.auth!.projectId, request.auth!.agentId!);
     if (!run) {
+      await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
       reply.code(204);
       return null;
     }
@@ -144,6 +208,7 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
       await one("update agents set status = 'online' where id = $1", [request.auth!.agentId]);
       return { skipped: true, reason: `Run needs ${demand.demand} VUs, agent allows ${agent.max_vus}` };
     }
+    await one("update agents set status = 'busy' where id = $1", [request.auth!.agentId]);
     const work = await getRunWork(request.auth!.projectId, run.id);
     return work;
   });

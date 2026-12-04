@@ -297,6 +297,29 @@ describe("API integration", () => {
     expect(download.rawPayload.subarray(0, 2).toString()).toBe("PK");
   });
 
+  it("reports agent fleet activity for the console", async () => {
+    const registered = await app.inject({
+      method: "POST",
+      url: "/api/agents/register",
+      headers: auth(),
+      payload: { name: "vitest-agent", region: "test", maxVus: 50, labels: { runtime: "vitest" } },
+    });
+    expect(registered.statusCode).toBe(201);
+    expect(registered.json().token).toMatch(/^agent_/);
+
+    const list = await app.inject({ method: "GET", url: "/api/agents", headers: auth() });
+    expect(list.statusCode).toBe(200);
+    const agent = list.json().items.find((item: { name: string }) => item.name === "vitest-agent");
+    expect(agent).toMatchObject({
+      status: "online",
+      maxVus: 50,
+      completedCount: 0,
+      failedCount: 0,
+      currentRun: null,
+      lastRun: null,
+    });
+  });
+
   it("validates schedules and exposes CI webhooks", async () => {
     const invalid = await app.inject({
       method: "POST",

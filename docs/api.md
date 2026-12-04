@@ -125,7 +125,8 @@ Agent protocol:
 | Method | Path | Notes |
 | --- | --- | --- |
 | POST | `/api/agents/register` | user token: `{name,region?,labels?,maxVus?,version?}` → `{agent, token}` |
-| GET | `/api/agents` | list |
+| GET | `/api/agents` | fleet list with `currentRun`, `lastRun`, completed/failed counts |
+| GET | `/api/agents/stream` | SSE `event: agents` every 2s with the same list (bearer auth) |
 | POST | `/api/agents/heartbeat` | agent token |
 | POST | `/api/agents/claim` | agent token → work payload or 204; claims oldest queued run atomically |
 | GET | `/api/agents/runs/:id/status` | `{status, cancelRequested}` |

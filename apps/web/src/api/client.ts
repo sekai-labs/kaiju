@@ -558,6 +558,51 @@ export const api = {
   listAgents(signal?: AbortSignal): Promise<{ items: AgentDto[] }> {
     return request<{ items: AgentDto[] }>("/api/agents", { signal });
   },
+
+  /**
+   * Subscribes to the agent fleet SSE endpoint. EventSource cannot attach bearer
+   * headers, so parse the fetch stream directly.
+   */
+  async streamAgents(
+    onItems: (items: AgentDto[]) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const token = getToken();
+    const response = await fetch(buildPath("/api/agents/stream"), {
+      headers: token ? { Authorization: `Bearer ${token}`, Accept: "text/event-stream" } : { Accept: "text/event-stream" },
+      signal,
+    });
+    if (!response.ok || !response.body) {
+      throw new ApiError(response.status, "stream_failed", "Could not open the agent stream.");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const event = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = event
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (data) {
+          try {
+            const payload = JSON.parse(data) as { items?: AgentDto[] };
+            if (Array.isArray(payload.items)) onItems(payload.items);
+          } catch {
+            // A malformed frame should not tear down the fleet view.
+          }
+        }
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+  },
 };
 
 export type { RunStatus };
