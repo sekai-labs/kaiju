@@ -1,6 +1,7 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { buildClassicWorkbook, buildCsv, buildJson, type ExportRunData } from "@kaiju/export";
+import { buildCsv, buildJson, buildWorkbook, type ExportRunData, type PlanStepMeta } from "@kaiju/export";
+import type { Plan } from "@kaiju/schema";
 import { config } from "../config.js";
 import { many, one, query } from "../db.js";
 import { badRequest, notFound } from "../errors.js";
@@ -84,6 +85,27 @@ export async function resolveRunIds(projectId: string, scope: ExportScope): Prom
   return listed.items.map((run) => run.id);
 }
 
+/** Flattens group/block step refs into method/path/name metadata keyed by step id. */
+function planStepMeta(plan: Plan): Record<string, PlanStepMeta> {
+  const blocks = new Map(plan.blocks.map((block) => [block.id, block]));
+  const meta: Record<string, PlanStepMeta> = {};
+  for (const group of plan.groups) {
+    for (const ref of group.steps) {
+      const steps = "block" in ref ? blocks.get(ref.block)?.steps ?? [] : [ref];
+      for (const step of steps) {
+        if (meta[step.id]) continue;
+        meta[step.id] = {
+          method: step.method,
+          path: step.path,
+          name: step.name ?? null,
+          group: group.name ?? group.id,
+        };
+      }
+    }
+  }
+  return meta;
+}
+
 export async function buildExportData(projectId: string, runIds: string[]): Promise<ExportRunData[]> {
   const data: ExportRunData[] = [];
   for (const runId of runIds) {
@@ -113,6 +135,7 @@ export async function buildExportData(projectId: string, runIds: string[]): Prom
       timeline,
       errors,
       target: meta?.baseUrl || run.plan_snapshot.baseUrl || "",
+      planSteps: planStepMeta(run.plan_snapshot),
     });
   }
   return data;
@@ -132,8 +155,9 @@ async function runExport(job: ExportJobRow): Promise<void> {
     const filename = `kaiju-${job.scope.type}-${job.id.slice(0, 8)}.${EXPORT_EXT[job.format]}`;
     const filePath = join(directory, filename);
     if (job.format === "xlsx") {
-      const buffer = await buildClassicWorkbook(data, {
-        template: "classic",
+      const template = job.template === "classic" ? "classic" : job.template === "detailed" ? "detailed" : "benchmark";
+      const buffer = await buildWorkbook(data, {
+        template,
         includeRaw: job.scope.includeRaw === true,
       });
       await writeFile(filePath, buffer);

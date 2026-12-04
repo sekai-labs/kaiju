@@ -386,7 +386,7 @@ function buildComparisonSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[],
   return worksheet;
 }
 
-function buildTimelineSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+export function buildTimelineSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
   const worksheet = workbook.addWorksheet("Timeline");
   titleRow(worksheet, 1, "Timeline — numeric time series", 13);
   headerRow(worksheet, 2, [
@@ -432,7 +432,7 @@ function buildTimelineSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], l
   worksheet.views = [{ state: "frozen", ySplit: 2 }];
 }
 
-function buildErrorsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+export function buildErrorsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
   const worksheet = workbook.addWorksheet("Errors");
   titleRow(worksheet, 1, "Errors — capped at 1000 samples", 10);
   headerRow(worksheet, 2, [
@@ -470,7 +470,7 @@ function buildErrorsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], lab
   worksheet.views = [{ state: "frozen", ySplit: 2 }];
 }
 
-function buildHeatmapSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+export function buildHeatmapSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
   const worksheet = workbook.addWorksheet("Heatmap");
   const span = Math.max(1, 1 + runs.length * 2);
   titleRow(worksheet, 1, "Heatmap — endpoint p95 / error % by stage", span);
@@ -538,7 +538,7 @@ function sloActualFormat(result: SloResult): string {
   return MS;
 }
 
-function buildSloSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+export function buildSloSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
   const worksheet = workbook.addWorksheet("SLO verdict");
   titleRow(worksheet, 1, "SLO verdict — one row per SLO", 9);
   headerRow(worksheet, 2, [
@@ -587,7 +587,7 @@ function buildSloSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels
   worksheet.views = [{ state: "frozen", ySplit: 2 }];
 }
 
-function buildRawSheet(
+export function buildRawSheet(
   workbook: ExcelJS.Workbook,
   runs: ExportRunData[],
   labels: string[],

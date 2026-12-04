@@ -10,6 +10,7 @@ import {
   buildClassicWorkbook,
   buildCsv,
   buildJson,
+  buildWorkbook,
   type ExportRunData,
   type TimelinePoint,
 } from "../src/index.js";
@@ -169,6 +170,18 @@ function makeRun(config: RunConfig): ExportRunData {
     };
   });
 
+  const planSteps = Object.fromEntries(
+    stepIds.map((stepId) => [
+      stepId,
+      {
+        method: stepId === "create-order" ? "POST" : "GET",
+        path: stepId === "check-health" ? "/health" : `/api/${stepId}`,
+        name: stepId.replace(/-/g, " "),
+        group: "browse",
+      },
+    ]),
+  );
+
   return {
     run: {
       id: `run-${index + 1}`,
@@ -214,6 +227,7 @@ function makeRun(config: RunConfig): ExportRunData {
       },
     ],
     target: "http://localhost:4100",
+    planSteps,
   };
 }
 
@@ -362,6 +376,187 @@ describe("classic Excel export", () => {
     const sharedStrings = await zip.file("xl/sharedStrings.xml")!.async("string");
     expect(sharedStrings).not.toContain("SECRETVALUE");
     expect(sharedStrings).not.toContain("hunter2");
+  });
+});
+
+describe("detailed benchmark Excel export", () => {
+  let buffer: Buffer;
+  let runs: ExportRunData[];
+
+  beforeAll(async () => {
+    runs = makeRuns(4);
+    buffer = await buildWorkbook(runs);
+  });
+
+  it("writes the plan comparison banner, stage summary and endpoint comparison", async () => {
+    const workbook = await readBack(buffer);
+    const sheet = workbook.getWorksheet("Plan comparison")!;
+    expect(workbook.worksheets[0].name).toBe("Plan comparison");
+    expect(cellText(sheet, 1, 1)).toContain("API benchmark plan comparison");
+    expect(cellText(sheet, 2, 1)).toContain("Target: http://localhost:4100");
+    expect(cellText(sheet, 2, 1)).toContain("Plans compared: 3");
+
+    const stageSection = findRow(sheet, 1, "STAGE SUMMARY");
+    expect(stageSection).toBeGreaterThan(0);
+    const stageHeader = stageSection + 1;
+    expect(cellText(sheet, stageHeader, 1)).toBe("Stage");
+    expect(cellText(sheet, stageHeader, 2)).toBe("VUs");
+    expect(cellText(sheet, stageHeader, 6)).toBe("Failures");
+    expect(cellText(sheet, stageHeader, 9)).toBe("Aggregate observed req/s");
+    expect(cellText(sheet, stageHeader, 11)).toBe("Peak p99");
+
+    const firstStage = stageHeader + 1;
+    expect(cellText(sheet, firstStage, 1)).toContain("Stage A");
+    expect(sheet.getCell(firstStage, 2).value).toBe(5);
+    expect(sheet.getCell(firstStage, 4).value).toBe(runs[0].summary.overall.requests);
+    expect(sheet.getCell(firstStage, 5).value).toBe(
+      runs[0].summary.overall.requests - runs[0].summary.overall.failures,
+    );
+    expect(sheet.getCell(firstStage, 6).value).toBe(runs[0].summary.overall.failures);
+    expect(sheet.getCell(firstStage, 9).numFmt).toBe('#,##0.00');
+
+    const endpointSection = findRow(sheet, 1, "ENDPOINT COMPARISON ACROSS STAGES");
+    expect(endpointSection).toBeGreaterThan(0);
+    const endpointHeader = endpointSection + 1;
+    expect(cellText(sheet, endpointHeader, 5)).toBe("Method");
+    expect(cellText(sheet, endpointHeader, 6)).toBe("Path");
+    expect(cellText(sheet, endpointHeader, 7)).toBe("Name");
+    expect(cellText(sheet, endpointHeader, 11)).toBe("Failure %");
+    expect(cellText(sheet, endpointHeader, 12)).toBe("% of Plan Failures");
+    expect(cellText(sheet, endpointHeader, 17)).toBe("Status counts");
+    expect(sheet.autoFilter).toBe(`A${endpointHeader}:Q${sheet.rowCount}`);
+
+    const healthRow = findRow(sheet, 6, "/health");
+    expect(healthRow).toBeGreaterThan(0);
+    expect(cellText(sheet, healthRow, 1)).toBe("Stage A");
+    expect(cellText(sheet, healthRow, 5)).toBe("GET");
+    expect(cellText(sheet, healthRow, 7)).toBe("check health");
+    expect(cellText(sheet, healthRow, 17)).toContain("server_error");
+
+    const orderRow = findRow(sheet, 6, "/api/create-order");
+    expect(cellText(sheet, orderRow, 5)).toBe("POST");
+    expect(sheet.getCell(orderRow, 8).value).toBe(runs[0].summary.steps["create-order"].requests);
+  });
+
+  it("writes the run banner, subtitle, metadata and KPI tiles", async () => {
+    const workbook = await readBack(buffer);
+    const sheet = workbook.getWorksheet("Stage A")!;
+    expect(cellText(sheet, 1, 1)).toContain("Stage A");
+    expect(cellText(sheet, 1, 1)).toContain("Sample API campaign");
+    expect(cellText(sheet, 2, 1)).toContain("Target: http://localhost:4100");
+    expect(cellText(sheet, 2, 1)).toContain("Environment: env-1");
+    expect(cellText(sheet, 2, 1)).toContain("Build: abc1230");
+    expect(cellText(sheet, 2, 1)).toContain("Timeout: 120s");
+    expect(cellText(sheet, 2, 1)).toContain(`Dropped: ${runs[0].run.droppedIterations}`);
+
+    expect(cellText(sheet, 3, 1)).toBe("Execution mode");
+    expect(cellText(sheet, 3, 2)).toContain("campaign");
+    expect(cellText(sheet, 3, 3)).toBe("Plan VUs");
+    expect(sheet.getCell(3, 4).value).toBe(5);
+    expect(cellText(sheet, 3, 5)).toBe("Duration");
+    expect(cellText(sheet, 3, 6)).toBe("30s");
+    expect(cellText(sheet, 3, 7)).toBe("Target RPS");
+    expect(sheet.getCell(3, 8).value).toBe(20);
+    expect(cellText(sheet, 3, 9)).toBe("Measured");
+    expect(cellText(sheet, 3, 11)).toBe("Warm-up");
+    expect(cellText(sheet, 3, 12)).toBe("10s");
+    expect(cellText(sheet, 3, 13)).toBe("Thresholds");
+    expect(cellText(sheet, 3, 14)).toContain("p95");
+
+    expect(cellText(sheet, 5, 1)).toBe("KPI SUMMARY");
+    expect(cellText(sheet, 6, 1)).toBe("Endpoints");
+    expect(sheet.getCell(7, 1).value).toBe(4);
+    expect(cellText(sheet, 6, 3)).toBe("Requests");
+    expect(sheet.getCell(7, 3).value).toBe(runs[0].summary.overall.requests);
+    expect(cellText(sheet, 6, 5)).toBe("Successes");
+    expect(sheet.getCell(7, 5).value).toBe(
+      runs[0].summary.overall.requests - runs[0].summary.overall.failures,
+    );
+    expect(cellText(sheet, 6, 7)).toBe("Failures");
+    expect(sheet.getCell(7, 7).value).toBe(runs[0].summary.overall.failures);
+    expect(cellText(sheet, 6, 9)).toBe("Failure %");
+    expect(sheet.getCell(7, 9).numFmt).toBe("0.00%");
+    expect(cellText(sheet, 6, 11)).toBe("Aggregate RPS");
+    expect(cellText(sheet, 6, 13)).toBe("Peak endpoint p99");
+  });
+
+  it("writes failure distribution rows with category fills", async () => {
+    const workbook = await readBack(buffer);
+    const sheet = workbook.getWorksheet("Stage A")!;
+    const section = findRow(sheet, 1, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY");
+    expect(section).toBeGreaterThan(0);
+    const header = section + 1;
+    expect(cellText(sheet, header, 1)).toBe("Status");
+    expect(cellText(sheet, header, 2)).toBe("Category");
+    expect(cellText(sheet, header, 5)).toBe("% of Failures");
+    expect(cellText(sheet, header, 6)).toBe("Affected Endpoints");
+
+    const first = header + 1;
+    expect(cellText(sheet, first, 1)).toBe("500");
+    expect(cellText(sheet, first, 2)).toBe("server_error");
+    expect(sheet.getCell(first, 4).value).toBe(runs[0].summary.overall.failures);
+    expect(sheet.getCell(first, 5).numFmt).toBe("0.00%");
+    expect(sheet.getCell(first, 6).value).toBeGreaterThan(0);
+    expect(sheet.getCell(first, 2).fill).toMatchObject({
+      type: "pattern",
+      fgColor: { argb: "FFFEE2E2" },
+    });
+  });
+
+  it("writes endpoint performance rows with metadata, failures and filters", async () => {
+    const workbook = await readBack(buffer);
+    const sheet = workbook.getWorksheet("Stage A")!;
+    const section = findRow(sheet, 1, "ENDPOINT PERFORMANCE & FAILURE BREAKDOWN");
+    expect(section).toBeGreaterThan(0);
+    const header = section + 1;
+    const headers = [
+      "Method",
+      "Path",
+      "Name / description",
+      "Requests",
+      "Successes",
+      "Failures",
+      "Failure %",
+      "Observed RPS",
+      "p50",
+      "p95",
+      "p99",
+      "% of Total Failures",
+      "Status / category counts",
+      "Failure breakdown",
+    ];
+    headers.forEach((value, index) => expect(cellText(sheet, header, index + 1)).toBe(value));
+
+    const healthRow = findRow(sheet, 2, "/health");
+    expect(healthRow).toBeGreaterThan(header);
+    const health = runs[0].summary.steps["check-health"];
+    expect(cellText(sheet, healthRow, 1)).toBe("GET");
+    expect(cellText(sheet, healthRow, 3)).toBe("check health");
+    expect(sheet.getCell(healthRow, 4).value).toBe(health.requests);
+    expect(sheet.getCell(healthRow, 5).value).toBe(health.requests - health.failures);
+    expect(sheet.getCell(healthRow, 6).value).toBe(health.failures);
+    expect(sheet.getCell(healthRow, 7).numFmt).toBe("0.00%");
+    expect(sheet.getCell(healthRow, 9).numFmt).toBe('#,##0.00" ms"');
+    expect(sheet.getCell(healthRow, 12).numFmt).toBe("0.00%");
+    expect(cellText(sheet, healthRow, 13)).toContain("200:");
+    expect(cellText(sheet, healthRow, 14)).toBe("None (0.00%)");
+
+    expect(sheet.autoFilter).toBe(`A${header}:N${sheet.rowCount}`);
+    expect(sheet.views[0].state).toBe("frozen");
+    const failingRow = findRow(sheet, 2, "/api/list-products");
+    expect(cellText(sheet, failingRow, 13)).toContain("500:");
+    expect(cellText(sheet, failingRow, 14)).toContain("server_error");
+    expect(sheet.getCell(failingRow, 6).fill).toMatchObject({
+      type: "pattern",
+      fgColor: { argb: "FFFEF3C7" },
+    });
+  });
+
+  it("keeps the classic template available", async () => {
+    const classic = await buildWorkbook(makeRuns(2), { template: "classic" });
+    const workbook = await readBack(classic);
+    const sheet = workbook.getWorksheet("Plan comparison")!;
+    expect(cellText(sheet, 1, 1)).toBe("kaiju report — Plan comparison");
   });
 });
 

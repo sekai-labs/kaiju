@@ -28,6 +28,15 @@ export interface ExportError {
   snippet: string;
 }
 
+/** Static plan metadata for a step, used to label endpoint report rows. */
+export interface PlanStepMeta {
+  method: string | null;
+  path: string | null;
+  name: string | null;
+  /** Owning group name, or the group id when it has no name. */
+  group: string | null;
+}
+
 export interface ExportRunData {
   run: {
     id: string;
@@ -51,10 +60,13 @@ export interface ExportRunData {
   errors: ExportError[];
   /** Base URL that was under test. */
   target: string;
+  /** Optional static plan metadata keyed by step id. */
+  planSteps?: Record<string, PlanStepMeta>;
 }
 
 export interface ExportOptions {
-  template?: "classic";
+  /** `benchmark`/`detailed` build the report-style workbook; `classic` keeps the legacy layout. */
+  template?: "classic" | "benchmark" | "detailed";
   includeRaw?: boolean;
   /** Maximum number of Raw sheet rows. Defaults to 5000. */
   rawLimit?: number;
