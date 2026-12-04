@@ -153,7 +153,97 @@ Work payload: `{run: RunDto, plan, env:{baseUrl,variables,secrets,auth,datasets}
 - Cloud metadata hosts are always rejected.
 - Plan overrides (campaign cells) are compiled and re-validated against the plan JSON Schema.
 
-## Phase 2 in progress
+## Phase 2 note
 
 Still to add: `/api/exports`, `/api/openapi/*`, `/api/campaigns`, `/api/suites`, `/mcp`.
 The web app consumes only the routes above.
+
+## OpenAPI import
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| POST | `/api/openapi/import` | `{url, allowPrivateHosts?}` → source + catalog + `suggestedAuth`; SSRF-safe |
+| GET | `/api/openapi` | `{items: OpenApiSource[]}` |
+| GET | `/api/openapi/:id` | source with `catalog` and `tags` |
+| GET | `/api/openapi/:id/endpoints` | `?search&tag&method` → `{items: OpenApiEndpoint[]}` |
+| POST | `/api/openapi/:id/resync` | `{diff, removedInUse, catalog}`; `removedInUse` lists plans/steps using deleted operations |
+| DELETE | `/api/openapi/:id` | admin |
+
+`POST /api/openapi/import` accepts `http(s)` specs up to 10 MB, follows at most 5 redirects,
+blocks private/metadata ranges unless the API sets `KAIJU_ALLOW_PRIVATE_IMPORT=1` (local
+demo only).
+
+## Campaigns
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET/POST | `/api/campaigns` | create `{name, planVersionId, environmentId?, vuLevels[], rpsLevels[], repeats, randomize, baselineProbe?, breakpoint?}` |
+| GET | `/api/campaigns/:id` | `{campaign, runs, cells, probes, capacity, heatmap}` |
+| POST | `/api/campaigns/:id/stop` | cancels queued/running campaign runs |
+
+Cells carry `variance` (median/min/max/stddev) and `drift` when repeated. Capacity returns
+`{points,maxSustainableRps,kneeRps}`; breakpoint mode gates each stage on the previous
+stage's SLO verdict.
+
+## Suites
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET/POST | `/api/suites` | `{name, mode:"sequential"|"parallel", items:[{planVersionId,environmentId?,label?}], continueOnFailure}` |
+| GET/DELETE | `/api/suites/:id` | suite config |
+| POST | `/api/suites/:id/run` | starts a suite run; sequential items are released as the previous finishes |
+| GET | `/api/suites/:id/runs` | suite run history |
+| GET/POST | `/api/suite-runs/:id`, `/api/suite-runs/:id/stop` | suite run detail / stop |
+
+## Exports
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| POST | `/api/exports` | `{scope:{type:"run"|"runs"|"campaign"|"filtered", runIds?, campaignId?, filters?}, format:"xlsx"|"csv"|"json", includeRaw?}` → 202 job |
+| GET | `/api/exports` | recent jobs |
+| GET | `/api/exports/:id` | job status (`queued|running|done|failed`) |
+| GET | `/api/exports/:id/download` | file stream with `content-disposition` |
+
+Rate limit: 10 export jobs per project per minute. Workbook sheets: Summary, Timeline,
+Errors, Heatmap, SLO, Raw (optional), Plan comparison.
+
+## Scheduling and CI
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET/POST | `/api/schedules` | `{name,targetType:"plan"|"suite",targetId,cron,enabled?,environmentId?,overrides?,webhookSecret?}` |
+| PATCH/DELETE | `/api/schedules/:id` | update / delete |
+| POST | `/api/schedules/:id/trigger` | manual trigger → `{runId}` |
+| GET | `/api/schedules/:id/webhook` | `{url,hasSecret}` |
+| POST | `/api/webhooks/:id` | CI trigger; header `x-kaiju-secret`, body `{buildSha?}` → 202 `{runId}` |
+
+Cron uses 5-field expressions (UTC) via `croner`. The API worker claims due schedules with
+`FOR UPDATE SKIP LOCKED` every 15 s. Webhook secrets are stored as given (they are needed to
+compare) and never returned. Rate limit: 30 manual runs/min and 60 webhooks/min per project.
+
+## Live updates, approvals, logs
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/runs/:id/stream` | SSE: `status`, `summary`, `verdict`, `log` events; auth via bearer header |
+| GET | `/api/runs/:id/logs` | `?limit&after` agent/runner logs |
+| POST | `/api/runs/:id/logs` | agent token batch `{logs:[{ts?,level,message}]}` |
+| POST | `/api/runs/:id/approve` | admin; releases a `pending` run |
+| POST | `/api/runs/:id/reject` | admin; cancels a `pending` run |
+| GET | `/api/approvals` | pending runs for admins |
+
+Runs whose VU demand exceeds `settings.approvalVuThreshold` and are requested by a
+non-admin start in `pending` with `approvalRequired:true`; they never reach an agent until
+approved.
+
+## MCP
+
+`POST /mcp` implements Streamable HTTP (stateless, one server per request) using the same
+bearer tokens as the REST API. Tools include plan CRUD/validation, JSON Patch updates,
+OpenAPI import/endpoint listing, suites, runs, results, comparison, exports and schedules.
+Resources expose the plan/environment/auth/suite/campaign JSON Schemas and example plans.
+
+```bash
+claude mcp add --transport http kaiju https://kaiju.example.com/mcp \
+  --header "Authorization: Bearer kaiju_..."
+```

@@ -60,3 +60,39 @@ exports and logs never include them.
 ## D12 — Local agent = CLI
 `kaiju run` is the local agent for phase 1: spawns k6, aggregates, prints. The distributed
 agent reuses the same runner/aggregator code in phase 4.
+
+## D13 — Runs store full snapshots, not references
+`runs.plan_snapshot` and `env_snapshot_encrypted` capture exactly what executed. Editing a
+plan or environment later cannot change historical results, and a run can be replayed or
+audited without joining mutable tables.
+
+## D14 — Summaries are computed from windows, not stored counters
+Ingest writes idempotent 5s windows keyed by `(run_id,bucket_start,phase,scope,group_id,
+step_id,agent_id,sequence)`. Completion merges histograms and computes summaries from those
+windows. Re-delivery is safe and partial agent uploads converge.
+
+## D15 — Approval is a run state, not a queue policy
+Runs above the approval threshold enter `status='pending'` with `approval_required=true` and
+are invisible to agents. Admins release them to `queued` or cancel them. Keeping this in the
+run row makes the decision auditable and avoids a second queue state machine.
+
+## D16 — Scheduling uses croner and DB leases, not an external scheduler
+5-field cron expressions are parsed by `croner`. The API worker claims due schedules with
+`FOR UPDATE SKIP LOCKED` and advances `next_run_at` before executing, so multiple API
+instances do not double-trigger. CI uses the same schedule row with an `x-kaiju-secret`
+webhook header.
+
+## D17 — Docker runs the TypeScript sources via tsx
+The API, agent and sample images install the workspace and run `tsx`/pnpm scripts. This keeps
+workspace package imports and migrations straightforward for a self-hosted tool; bundling
+with tsup remains available but is not required. Images are built from the same lockfile.
+
+## D18 — Webhook secrets are compared, not hashed
+The CI webhook needs the raw secret to compare against the caller, so `webhook_secret` is
+stored as text and never returned by the API. It is separate from agent/API tokens, which are
+hash-only.
+
+## D19 — MCP is stateless HTTP
+`POST /mcp` creates a `StreamableHTTPServerTransport` with no session id per request and
+delegates to the REST API with the caller's bearer token. No in-memory MCP session state, no
+second authorization model, and horizontal scaling works without sticky sessions.
