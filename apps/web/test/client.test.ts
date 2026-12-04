@@ -73,6 +73,16 @@ describe("api client", () => {
     expect(headers.Authorization).toBe("Bearer abc.def.ghi");
   });
 
+  it("authenticates plan validation used by the editor save flow", async () => {
+    setToken("abc.def.ghi");
+    const fetchMock = stubFetch(jsonResponse(200, { valid: true, issues: [] }));
+    await api.validatePlan({ schemaVersion: 1, name: "x", groups: [] });
+    const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/plans/validate");
+    const headers = options.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer abc.def.ghi");
+  });
+
   it("serializes query parameters and drops empty values", async () => {
     const fetchMock = stubFetch(jsonResponse(200, { items: [], total: 0 }));
     await request("/api/runs", { query: { planId: "p1", status: undefined, limit: 50 } });

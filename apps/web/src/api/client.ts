@@ -360,7 +360,7 @@ export const api = {
   },
 
   validatePlan(plan: unknown): Promise<ValidationResult> {
-    return request<ValidationResult>("/api/plans/validate", { method: "POST", body: { plan }, auth: false });
+    return request<ValidationResult>("/api/plans/validate", { method: "POST", body: { plan } });
   },
 
   getPlanSchema(signal?: AbortSignal): Promise<Record<string, unknown>> {
