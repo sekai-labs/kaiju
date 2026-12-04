@@ -10,9 +10,8 @@ import {
   applyTestType,
   defaultGroup,
   defaultStep,
-  durationToSeconds,
   isBlockRef,
-  testTypeTimeout,
+  presetTimeout,
   uniqueId,
   type TestType,
 } from "../lib/plan";
@@ -85,11 +84,9 @@ export function VisualPlanEditor({ plan, onChange }: { plan: PlanJson; onChange:
   function applyPreset(index: number, type: TestType) {
     const group = plan.groups[index];
     const next = applyTestType(group, type);
-    const timeout = testTypeTimeout(type);
-    const keepTimeout = durationToSeconds(plan.timeout ?? "0s") >= durationToSeconds(timeout);
     onChange({
       ...plan,
-      timeout: keepTimeout ? plan.timeout : timeout,
+      timeout: presetTimeout(plan.timeout, type),
       groups: plan.groups.map((candidate, i) => (i === index ? next : candidate)),
     });
   }
