@@ -64,6 +64,7 @@ const metrics = {
   requestSize: new Trend("kaiju_request_size"),
   errorSample: new Counter("kaiju_error_sample"),
   authLogin: new Rate("kaiju_auth_login_failed"),
+  blockedRequest: new Counter("kaiju_blocked_request"),
 };
 
 const DATASETS = {};
@@ -350,7 +351,8 @@ function contentTypeFor(step) {
   return null;
 }
 
-function errorCategory(status, errorCode, timedOut) {
+function errorCategory(status, errorCode, timedOut, authFailed) {
+  if (authFailed) return "auth";
   if (timedOut) return "timeout";
   if (status === 0) return errorCode ? "transport" : "no-response";
   if (status >= 500) return "5xx";
@@ -424,7 +426,8 @@ function processStepResponse(request, response) {
   const statusOk = expectedStatus(step, response);
   const errorText = String(response.error || "");
   const timedOut = response.error_code === 1050 || /timeout/i.test(errorText);
-  let failed = !statusOk || response.status === 0 || /^(dial|connection|EOF)/i.test(errorText);
+  const authFailed = request.authFailed === true;
+  let failed = authFailed || !statusOk || response.status === 0 || /^(dial|connection|EOF)/i.test(errorText);
   if (step.expect && step.expect.maxDuration) {
     if (response.timings && response.timings.duration > planLib.durationToMs(step.expect.maxDuration)) failed = true;
   }
@@ -434,6 +437,7 @@ function processStepResponse(request, response) {
 
   metrics.failed.add(failed ? 1 : 0, tags);
   metrics.timeout.add(timedOut ? 1 : 0, tags);
+  if (authFailed) metrics.blockedRequest.add(1, tags);
   // Dedicated global series for auto-abort thresholds: sharing a threshold key
   // with SLOs would make SLO failures abort the run.
   metrics.abortError.add(failed ? 1 : 0, { phase: phase });
@@ -448,7 +452,7 @@ function processStepResponse(request, response) {
       group: group.id,
       phase: phase,
       status: String(response.status),
-      error_category: errorCategory(response.status, response.error_code, timedOut),
+      error_category: errorCategory(response.status, response.error_code, timedOut, authFailed),
       error_code: String(response.error_code || ""),
       method: step.method,
       endpoint: step.method + " " + step.path,

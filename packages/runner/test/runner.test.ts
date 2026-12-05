@@ -392,6 +392,26 @@ describe("metric aggregation and summaries", () => {
     expect(summary.generatorEvidence.some((line) => /Dropped/.test(line))).toBe(true);
   });
 
+  it("counts blocked auth requests as failed requests", () => {
+    const plan = setup().plan;
+    const aggregator = new MetricsAggregator("run-auth-blocked");
+    const start = "2026-12-04T13:00:00.000Z";
+    const tags = {
+      step_id: "create-order",
+      kaiju_group: "checkout",
+      group: "checkout",
+      phase: "test",
+      auth_profile: "alice",
+    };
+    aggregator.addPoint(point("kaiju_blocked_request", 1, tags, start));
+    aggregator.addPoint(point("kaiju_failed", 1, tags, start));
+    const windows = aggregator.flushAll(Date.parse(start) + 5_000);
+    const summary = summarizeWindows(plan, "run-auth-blocked", windows, { requestTimeoutMs: 10_000 });
+    expect(summary.overall.requests).toBe(1);
+    expect(summary.overall.failures).toBe(1);
+    expect(summary.overall.status["0"]).toEqual({ category: "auth", count: 1 });
+  });
+
   it("derives target RPS from per-endpoint-rate step rates", () => {
     const plan = perEndpointPlan();
     const aggregator = new MetricsAggregator("run-per-endpoint");

@@ -138,7 +138,12 @@ export class MetricsAggregator {
     }
 
     for (const acc of scopes) {
-      if (metric === "http_reqs") {
+      if (metric === "kaiju_blocked_request") {
+        acc.requests += value;
+        const existing = acc.status.get("0");
+        if (existing) existing.count += value;
+        else acc.status.set("0", { category: "auth", count: value });
+      } else if (metric === "http_reqs") {
         acc.requests += 1;
         const statusTag = tag(tags, "status");
         if (statusTag !== undefined) {
