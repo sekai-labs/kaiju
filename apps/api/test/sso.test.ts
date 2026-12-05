@@ -1,6 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  createServer,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
 import { hashPassword, signJwt, verifyJwt } from "../src/crypto.js";
 import { closePool, one } from "../src/db.js";
@@ -17,46 +25,211 @@ let ssoAdminToken = "";
 let memberToken = "";
 let app: FastifyInstance;
 
-const IDP_ISSUER = "https://idp.example.test";
-const discovery = {
-  issuer: IDP_ISSUER,
-  authorization_endpoint: `${IDP_ISSUER}/authorize`,
-  token_endpoint: `${IDP_ISSUER}/token`,
-  userinfo_endpoint: `${IDP_ISSUER}/userinfo`,
-};
+/**
+ * A local fake identity provider reached over real HTTP from the API test
+ * process. Google discovery/token/userinfo and GitHub token/user/emails are
+ * rewritten to this server by `localIdpFetch`; custom OIDC points at it
+ * directly. No test ever touches an external host.
+ */
+let idpBase = "";
+let idpServer: Server;
 
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
+interface RecordedRequest {
+  method: string;
+  path: string;
+  headers: IncomingHttpHeaders;
+  body: string;
 }
 
-const profiles: Record<string, { sub: string; email: string; name: string }> = {
-  "code-one": { sub: "subject-one", email: "sso-one@example.test", name: "SSO One" },
-  "code-two": { sub: "subject-two", email: "sso-two@example.test", name: "SSO Two" },
-  "code-three": { sub: "subject-three", email: "linked@example.test", name: "Linked User" },
+const requests: RecordedRequest[] = [];
+
+const googleEmail = `${ssoSlug}-google@example.test`;
+const googleUnverifiedEmail = `${ssoSlug}-google-unverified@example.test`;
+const customEmail = `${ssoSlug}-custom@example.test`;
+const customSecondEmail = `${ssoSlug}-custom-two@example.test`;
+const customLinkedEmail = `${ssoSlug}-custom-linked@example.test`;
+const githubEmail = `${ssoSlug}-github@example.test`;
+const githubLinkedEmail = `${ssoSlug}-github-linked@example.test`;
+const githubUnverifiedEmail = `${ssoSlug}-github-unverified@example.test`;
+const githubSecondaryEmail = `${ssoSlug}-github-secondary@example.test`;
+
+const googleProfiles: Record<string, Record<string, unknown>> = {
+  "google-code": {
+    sub: "google-subject-1",
+    // Mixed case proves the userinfo mapping lower-cases addresses.
+    email: `Google.${ssoSlug}@Example.test`,
+    email_verified: true,
+    name: "Google User",
+  },
+  "google-unverified": {
+    sub: "google-subject-unverified",
+    email: googleUnverifiedEmail,
+    email_verified: false,
+    name: "Unverified Google",
+  },
+  "google-nosub": { email: googleEmail, email_verified: true },
 };
 
-/** Minimal OIDC provider: discovery, token exchange, and userinfo. */
-async function mockOidcFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  if (url.endsWith("/.well-known/openid-configuration")) return jsonResponse(discovery);
-  if (url === `${IDP_ISSUER}/token`) {
-    const form = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
-    return jsonResponse({ access_token: `access-${form.get("code") ?? ""}`, token_type: "Bearer" });
+const customProfiles: Record<string, Record<string, unknown>> = {
+  "custom-code": {
+    sub: "custom-subject-1",
+    email: `Custom.${ssoSlug}@Example.test`,
+    email_verified: true,
+    name: "Custom User",
+  },
+  "custom-second": {
+    sub: "custom-subject-2",
+    email: customSecondEmail,
+    email_verified: true,
+    name: "Custom Two",
+  },
+  "custom-linked": {
+    sub: "custom-subject-linked",
+    email: customLinkedEmail,
+    email_verified: true,
+    name: "Custom Linked",
+  },
+};
+
+const githubUsers: Record<string, { id: number; login: string; name?: string }> = {
+  "github-code": { id: 4242, login: "octo", name: "Octo Cat" },
+  "github-link": { id: 9090, login: "linked-octo", name: "Linked Octo" },
+  "github-unverified": { id: 5050, login: "unverified-octo", name: "Unverified Octo" },
+};
+
+const githubEmailLists: Record<string, Array<{ email: string; primary: boolean; verified: boolean }>> = {
+  "github-code": [
+    { email: `Octo.${ssoSlug}@Example.test`, primary: true, verified: true },
+    { email: `${ssoSlug}-github-spam@example.test`, primary: false, verified: false },
+  ],
+  "github-link": [{ email: githubLinkedEmail, primary: true, verified: true }],
+  "github-unverified": [
+    { email: githubUnverifiedEmail, primary: true, verified: false },
+    { email: githubSecondaryEmail, primary: false, verified: true },
+  ],
+};
+
+function sendJson(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(body));
+}
+
+function bearer(headers: IncomingHttpHeaders): string {
+  const header = headers.authorization;
+  const value = Array.isArray(header) ? header[0] : (header ?? "");
+  return value.replace(/^Bearer\s+/i, "");
+}
+
+function tokenResult(body: string): { status: number; payload: Record<string, unknown> } {
+  const code = new URLSearchParams(body).get("code") ?? "";
+  if (code.endsWith("-bad")) return { status: 400, payload: { error: "invalid_grant" } };
+  if (code.endsWith("-no-token")) return { status: 200, payload: { token_type: "Bearer" } };
+  return { status: 200, payload: { access_token: `access-${code}`, token_type: "Bearer" } };
+}
+
+function oidcDocument(base: string) {
+  return {
+    issuer: base,
+    authorization_endpoint: `${base}/authorize`,
+    token_endpoint: `${base}/token`,
+    userinfo_endpoint: `${base}/userinfo`,
+  };
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
-  if (url === `${IDP_ISSUER}/userinfo`) {
-    const authorization = new Headers(init?.headers).get("authorization") ?? "";
-    const code = authorization.replace(/^Bearer access-/, "");
-    const profile = profiles[code];
-    if (!profile) return jsonResponse({ error: "invalid_token" }, 401);
-    return jsonResponse(profile);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function handleIdp(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const url = new URL(request.url ?? "/", "http://127.0.0.1");
+  const method = request.method ?? "GET";
+  const body = await readBody(request);
+  requests.push({ method, path: url.pathname, headers: request.headers, body });
+
+  if (method === "GET" && url.pathname === "/.well-known/openid-configuration") {
+    // Mirrors https://accounts.google.com/.well-known/openid-configuration.
+    return sendJson(response, 200, oidcDocument(`${idpBase}/google`));
   }
-  return jsonResponse({ error: "not_found" }, 404);
+  if (method === "POST" && url.pathname === "/google/token") {
+    const result = tokenResult(body);
+    return sendJson(response, result.status, result.payload);
+  }
+  if (method === "GET" && url.pathname === "/google/userinfo") {
+    const code = bearer(request.headers).replace(/^access-/, "");
+    const profile = googleProfiles[code];
+    if (!profile) return sendJson(response, 401, { error: "invalid_token" });
+    return sendJson(response, 200, profile);
+  }
+
+  if (method === "POST" && url.pathname === "/github/login/oauth/access_token") {
+    const result = tokenResult(body);
+    return sendJson(response, result.status, result.payload);
+  }
+  if (method === "GET" && url.pathname === "/github/user") {
+    const code = bearer(request.headers).replace(/^access-/, "");
+    if (code === "github-user-error") return sendJson(response, 500, { message: "boom" });
+    const user = githubUsers[code];
+    if (!user) return sendJson(response, 404, { message: "unknown user" });
+    return sendJson(response, 200, user);
+  }
+  if (method === "GET" && url.pathname === "/github/user/emails") {
+    const code = bearer(request.headers).replace(/^access-/, "");
+    if (code === "github-user-error") return sendJson(response, 500, { message: "boom" });
+    return sendJson(response, 200, githubEmailLists[code] ?? []);
+  }
+
+  if (method === "GET" && url.pathname === "/custom/.well-known/openid-configuration") {
+    return sendJson(response, 200, oidcDocument(`${idpBase}/custom`));
+  }
+  if (method === "POST" && url.pathname === "/custom/token") {
+    const result = tokenResult(body);
+    return sendJson(response, result.status, result.payload);
+  }
+  if (method === "GET" && url.pathname === "/custom/userinfo") {
+    const code = bearer(request.headers).replace(/^access-/, "");
+    const profile = customProfiles[code];
+    if (!profile) return sendJson(response, 401, { error: "invalid_token" });
+    return sendJson(response, 200, profile);
+  }
+
+  return sendJson(response, 404, { error: "not_found" });
+}
+
+/** Map the hard-coded Google/GitHub hosts onto the local HTTP provider. */
+async function localIdpFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const url = new URL(raw);
+  let target = raw;
+  if (url.hostname === "accounts.google.com") {
+    target = `${idpBase}${url.pathname}${url.search}`;
+  } else if (url.hostname === "github.com" || url.hostname === "api.github.com") {
+    target = `${idpBase}/github${url.pathname}${url.search}`;
+  }
+  return fetch(target, init);
 }
 
 beforeAll(async () => {
+  idpServer = createServer((request, response) => {
+    void handleIdp(request, response).catch((error: unknown) => {
+      if (!response.headersSent) sendJson(response, 500, { error: String(error) });
+      else response.end();
+    });
+  });
+  const listening = Promise.withResolvers<void>();
+  idpServer.once("error", listening.reject);
+  idpServer.listen(0, "127.0.0.1", () => {
+    const address = idpServer.address() as AddressInfo;
+    idpBase = `http://127.0.0.1:${address.port}`;
+    listening.resolve();
+  });
+  await listening.promise;
+  setOAuthFetch(localIdpFetch);
+  resetOAuthCache();
+
   await one("insert into projects (id, name, slug) values ($1,$2,$3)", [projectId, "SSO integration", slug]);
   await one("insert into projects (id, name, slug) values ($1,$2,$3)", [ssoProjectId, "SSO users", ssoSlug]);
   await one(
@@ -74,43 +247,65 @@ beforeAll(async () => {
   await app.ready();
 });
 
+beforeEach(() => {
+  requests.length = 0;
+});
+
 afterAll(async () => {
   setOAuthFetch(null);
   resetOAuthCache();
   await one("delete from projects where id = any($1::uuid[])", [[projectId, ssoProjectId]]);
   await app.close();
   await closePool();
+  const stopped = Promise.withResolvers<void>();
+  idpServer.close(() => stopped.resolve());
+  (idpServer as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+  await stopped.promise;
 });
 
 function auth(): Record<string, string> {
   return { authorization: `Bearer ${adminToken}` };
 }
 
+function ssoAuth(): Record<string, string> {
+  return { authorization: `Bearer ${ssoAdminToken}` };
+}
+
 function memberAuth(): Record<string, string> {
   return { authorization: `Bearer ${memberToken}` };
 }
 
-async function createProvider(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+async function createProvider(
+  payload: Record<string, unknown>,
+  headers: Record<string, string> = auth(),
+): Promise<Record<string, unknown>> {
   const response = await app.inject({
     method: "POST",
     url: "/api/auth/providers",
-    headers: auth(),
+    headers,
     payload,
   });
   expect(response.statusCode).toBe(201);
   return response.json();
 }
 
-async function startFlow(providerId: string): Promise<string> {
+interface StartedFlow {
+  state: string;
+  location: string;
+  params: URLSearchParams;
+}
+
+async function startFlow(providerId: string, returnTo = "/runs"): Promise<StartedFlow> {
   const response = await app.inject({
     method: "GET",
-    url: `/api/auth/oauth/${providerId}/start?return_to=/runs`,
+    url: `/api/auth/oauth/${providerId}/start?return_to=${encodeURIComponent(returnTo)}`,
   });
   expect(response.statusCode).toBe(302);
   const location = response.headers.location as string;
-  const state = new URL(location).searchParams.get("state");
+  const params = new URL(location).searchParams;
+  const state = params.get("state");
   expect(state).toBeTruthy();
-  return state!;
+  return { state: state!, location, params };
 }
 
 async function callback(providerId: string, state: string, code: string) {
@@ -125,6 +320,32 @@ function tokenFromRedirect(location: string): string {
   const token = params.get("token");
   expect(token).toBeTruthy();
   return token!;
+}
+
+async function storedVerifier(state: string): Promise<string> {
+  const row = await one<{ code_verifier: string | null }>(
+    "select code_verifier from oauth_states where state = $1",
+    [state],
+  );
+  expect(row?.code_verifier).toBeTruthy();
+  return row!.code_verifier!;
+}
+
+function expectPkce(verifier: string, challenge: string | null): void {
+  expect(challenge).toBeTruthy();
+  expect(createHash("sha256").update(verifier).digest("base64url")).toBe(challenge);
+}
+
+function recordedPost(path: string): RecordedRequest {
+  const request = requests.find((entry) => entry.method === "POST" && entry.path === path);
+  expect(request).toBeTruthy();
+  return request!;
+}
+
+function recordedGet(path: string): RecordedRequest {
+  const request = requests.find((entry) => entry.method === "GET" && entry.path === path);
+  expect(request).toBeTruthy();
+  return request!;
 }
 
 describe("SSO providers", () => {
@@ -214,7 +435,7 @@ describe("SSO providers", () => {
       payload: {
         name: "Public OIDC client",
         type: "oidc",
-        issuer: "https://public.example.test",
+        issuer: `${idpBase}/custom`,
         clientId: "public-client",
       },
     });
@@ -223,35 +444,31 @@ describe("SSO providers", () => {
   });
 
   it("rejects missing, expired, and foreign-provider state values", async () => {
-    setOAuthFetch(mockOidcFetch);
-    resetOAuthCache();
     const provider = await createProvider({
       name: "State OIDC",
       type: "oidc",
-      issuer: IDP_ISSUER,
+      issuer: `${idpBase}/custom`,
       clientId: "state-client",
       clientSecret: "state-secret",
       scopes: ["openid", "email", "profile"],
     });
     const providerId = provider.id as string;
 
-    const start = await app.inject({
-      method: "GET",
-      url: `/api/auth/oauth/${providerId}/start?return_to=/runs`,
-    });
-    expect(start.statusCode).toBe(302);
-    const location = new URL(start.headers.location as string);
-    expect(location.origin + location.pathname).toBe(`${IDP_ISSUER}/authorize`);
-    expect(location.searchParams.get("client_id")).toBe("state-client");
-    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(location.searchParams.get("code_challenge")).toBeTruthy();
-    expect(location.searchParams.get("state")).toBeTruthy();
-    expect(location.searchParams.get("redirect_uri")).toBe(
+    const started = await startFlow(providerId);
+    expect(new URL(started.location).origin + new URL(started.location).pathname).toBe(
+      `${idpBase}/custom/authorize`,
+    );
+    expect(started.params.get("client_id")).toBe("state-client");
+    expect(started.params.get("code_challenge_method")).toBe("S256");
+    expect(started.params.get("code_challenge")).toBeTruthy();
+    expect(started.params.get("state")).toBe(started.state);
+    expect(started.params.get("redirect_uri")).toBe(
       `http://localhost:4000/api/auth/oauth/${providerId}/callback`,
     );
-    expect(location.searchParams.get("scope")).toBe("openid email profile");
+    expect(started.params.get("scope")).toBe("openid email profile");
+    expectPkce(await storedVerifier(started.state), started.params.get("code_challenge"));
 
-    const missing = await callback(providerId, "not-a-real-state", "code-one");
+    const missing = await callback(providerId, "not-a-real-state", "custom-code");
     expect(missing.statusCode).toBe(400);
     expect(missing.json().error.code).toBe("bad_request");
 
@@ -261,7 +478,7 @@ describe("SSO providers", () => {
        values ($1,$2,$3, now() - interval '1 minute')`,
       [expiredState, providerId, "verifier"],
     );
-    const expired = await callback(providerId, expiredState, "code-one");
+    const expired = await callback(providerId, expiredState, "custom-code");
     expect(expired.statusCode).toBe(400);
 
     const foreignState = `foreign-${randomUUID()}`;
@@ -273,11 +490,11 @@ describe("SSO providers", () => {
     const other = await createProvider({
       name: "Other OIDC",
       type: "oidc",
-      issuer: IDP_ISSUER,
+      issuer: `${idpBase}/custom`,
       clientId: "other-client",
       clientSecret: "other-secret",
     });
-    const mismatched = await callback(other.id as string, foreignState, "code-one");
+    const mismatched = await callback(other.id as string, foreignState, "custom-code");
     expect(mismatched.statusCode).toBe(400);
 
     const disabled = await app.inject({
@@ -294,27 +511,23 @@ describe("SSO providers", () => {
     expect(startDisabled.statusCode).toBe(404);
   });
 
-  it("creates and links users through mocked OIDC, and rejects replayed state", async () => {
-    setOAuthFetch(mockOidcFetch);
-    resetOAuthCache();
-    const provider = await app.inject({
-      method: "POST",
-      url: "/api/auth/providers",
-      headers: { authorization: `Bearer ${ssoAdminToken}` },
-      payload: {
+  it("creates and links users through custom OIDC, and rejects replayed state", async () => {
+    const provider = await createProvider(
+      {
         name: "Users OIDC",
         type: "oidc",
-        issuer: IDP_ISSUER,
+        issuer: `${idpBase}/custom`,
         clientId: "users-client",
         clientSecret: "users-secret",
         autoCreateUsers: true,
       },
-    });
-    expect(provider.statusCode).toBe(201);
-    const providerId = provider.json().id as string;
+      ssoAuth(),
+    );
+    const providerId = provider.id as string;
 
-    const stateOne = await startFlow(providerId);
-    const first = await callback(providerId, stateOne, "code-one");
+    const started = await startFlow(providerId);
+    const verifier = await storedVerifier(started.state);
+    const first = await callback(providerId, started.state, "custom-code");
     expect(first.statusCode).toBe(302);
     const firstLocation = first.headers.location as string;
     expect(firstLocation.startsWith("http://localhost:8080/login#")).toBe(true);
@@ -322,20 +535,33 @@ describe("SSO providers", () => {
     const payload = verifyJwt(firstToken);
     expect(payload).toBeTruthy();
 
+    const tokenRequest = recordedPost("/custom/token");
+    const form = new URLSearchParams(tokenRequest.body);
+    expect(form.get("grant_type")).toBe("authorization_code");
+    expect(form.get("code")).toBe("custom-code");
+    expect(form.get("client_id")).toBe("users-client");
+    expect(form.get("client_secret")).toBe("users-secret");
+    expect(form.get("redirect_uri")).toBe(
+      `http://localhost:4000/api/auth/oauth/${providerId}/callback`,
+    );
+    expect(form.get("code_verifier")).toBe(verifier);
+    expect(recordedGet("/custom/userinfo").headers.authorization).toBe("Bearer access-custom-code");
+
+    const expectedEmail = `custom.${ssoSlug}@example.test`;
     const createdUser = await one<{ id: string; email: string; role: string; project_id: string }>(
       "select id, email, role, project_id from users where id = $1",
       [payload!.sub],
     );
     expect(createdUser).toMatchObject({
-      email: "sso-one@example.test",
+      email: expectedEmail,
       role: "admin",
       project_id: ssoProjectId,
     });
     const identity = await one<{ user_id: string; email: string }>(
       "select user_id, email from user_identities where provider_id = $1 and subject = $2",
-      [providerId, "subject-one"],
+      [providerId, "custom-subject-1"],
     );
-    expect(identity).toMatchObject({ user_id: createdUser!.id, email: "sso-one@example.test" });
+    expect(identity).toMatchObject({ user_id: createdUser!.id, email: expectedEmail });
 
     const me = await app.inject({
       method: "GET",
@@ -343,36 +569,316 @@ describe("SSO providers", () => {
       headers: { authorization: `Bearer ${firstToken}` },
     });
     expect(me.statusCode).toBe(200);
-    expect(me.json().user.email).toBe("sso-one@example.test");
+    expect(me.json().user.email).toBe(expectedEmail);
 
-    const replay = await callback(providerId, stateOne, "code-one");
+    const replay = await callback(providerId, started.state, "custom-code");
     expect(replay.statusCode).toBe(400);
 
     const disabledAutoCreate = await app.inject({
       method: "PATCH",
       url: `/api/auth/providers/${providerId}`,
-      headers: { authorization: `Bearer ${ssoAdminToken}` },
+      headers: ssoAuth(),
       payload: { autoCreateUsers: false },
     });
     expect(disabledAutoCreate.statusCode).toBe(200);
-    const stateTwo = await startFlow(providerId);
-    const rejected = await callback(providerId, stateTwo, "code-two");
+    const secondStart = await startFlow(providerId);
+    const rejected = await callback(providerId, secondStart.state, "custom-second");
     expect(rejected.statusCode).toBe(403);
 
     const linkedId = randomUUID();
     await one(
       "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'member')",
-      [linkedId, ssoProjectId, "linked@example.test", hashPassword("secret123"), "Linked User"],
+      [linkedId, ssoProjectId, customLinkedEmail, hashPassword("secret123"), "Custom Linked"],
     );
-    const stateThree = await startFlow(providerId);
-    const linked = await callback(providerId, stateThree, "code-three");
+    const linkStart = await startFlow(providerId);
+    const linked = await callback(providerId, linkStart.state, "custom-linked");
     expect(linked.statusCode).toBe(302);
     const linkedPayload = verifyJwt(tokenFromRedirect(linked.headers.location as string));
     expect(linkedPayload?.sub).toBe(linkedId);
-    const linkedIdentity = await one<{ user_id: string }>(
-      "select user_id from user_identities where provider_id = $1 and subject = $2",
-      [providerId, "subject-three"],
+    const linkedIdentity = await one<{ user_id: string; email: string }>(
+      "select user_id, email from user_identities where provider_id = $1 and subject = $2",
+      [providerId, "custom-subject-linked"],
     );
-    expect(linkedIdentity?.user_id).toBe(linkedId);
+    expect(linkedIdentity).toMatchObject({ user_id: linkedId, email: customLinkedEmail });
+  });
+
+  it("runs the Google OIDC flow: discovery, PKCE, token exchange, userinfo mapping, and replay rejection", async () => {
+    const provider = await createProvider(
+      {
+        name: "Google flow",
+        type: "google",
+        clientId: "google-flow-client",
+        clientSecret: "google-flow-secret",
+        autoCreateUsers: true,
+      },
+      ssoAuth(),
+    );
+    const providerId = provider.id as string;
+
+    const started = await startFlow(providerId);
+    const authorizeUrl = new URL(started.location);
+    expect(authorizeUrl.origin + authorizeUrl.pathname).toBe(`${idpBase}/google/authorize`);
+    expect(started.params.get("response_type")).toBe("code");
+    expect(started.params.get("client_id")).toBe("google-flow-client");
+    expect(started.params.get("redirect_uri")).toBe(
+      `http://localhost:4000/api/auth/oauth/${providerId}/callback`,
+    );
+    expect(started.params.get("scope")).toBe("openid email profile");
+    expect(started.params.get("code_challenge_method")).toBe("S256");
+    const verifier = await storedVerifier(started.state);
+    expectPkce(verifier, started.params.get("code_challenge"));
+
+    const result = await callback(providerId, started.state, "google-code");
+    expect(result.statusCode).toBe(302);
+    const token = tokenFromRedirect(result.headers.location as string);
+    const payload = verifyJwt(token);
+    expect(payload).toBeTruthy();
+
+    const form = new URLSearchParams(recordedPost("/google/token").body);
+    expect(form.get("grant_type")).toBe("authorization_code");
+    expect(form.get("code")).toBe("google-code");
+    expect(form.get("client_id")).toBe("google-flow-client");
+    expect(form.get("client_secret")).toBe("google-flow-secret");
+    expect(form.get("code_verifier")).toBe(verifier);
+    expect(recordedGet("/google/userinfo").headers.authorization).toBe("Bearer access-google-code");
+
+    const expectedEmail = `google.${ssoSlug}@example.test`;
+    const user = await one<{ id: string; email: string; display_name: string; project_id: string }>(
+      "select id, email, display_name, project_id from users where id = $1",
+      [payload!.sub],
+    );
+    expect(user).toMatchObject({
+      email: expectedEmail,
+      display_name: "Google User",
+      project_id: ssoProjectId,
+    });
+    const identity = await one<{ subject: string; user_id: string; email: string }>(
+      "select subject, user_id, email from user_identities where provider_id = $1",
+      [providerId],
+    );
+    expect(identity).toMatchObject({
+      subject: "google-subject-1",
+      user_id: user!.id,
+      email: expectedEmail,
+    });
+
+    const replay = await callback(providerId, started.state, "google-code");
+    expect(replay.statusCode).toBe(400);
+
+    // Unverified Google email is not trusted for matching, but the identity is created.
+    const unverifiedStart = await startFlow(providerId);
+    const unverified = await callback(providerId, unverifiedStart.state, "google-unverified");
+    expect(unverified.statusCode).toBe(302);
+    const unverifiedPayload = verifyJwt(tokenFromRedirect(unverified.headers.location as string));
+    expect(unverifiedPayload).toBeTruthy();
+    const unverifiedIdentity = await one<{ subject: string; email: string | null }>(
+      "select subject, email from user_identities where provider_id = $1 and subject = $2",
+      [providerId, "google-subject-unverified"],
+    );
+    expect(unverifiedIdentity).toEqual({ subject: "google-subject-unverified", email: null });
+  });
+
+  it("runs the GitHub OAuth flow: authorize redirect, token exchange, verified email mapping, link, and replay rejection", async () => {
+    const provider = await createProvider(
+      {
+        name: "GitHub flow",
+        type: "github",
+        clientId: "github-flow-client",
+        clientSecret: "github-flow-secret",
+        autoCreateUsers: true,
+      },
+      ssoAuth(),
+    );
+    const providerId = provider.id as string;
+
+    const started = await startFlow(providerId);
+    const authorizeUrl = new URL(started.location);
+    expect(authorizeUrl.origin + authorizeUrl.pathname).toBe(
+      "https://github.com/login/oauth/authorize",
+    );
+    expect(started.params.get("client_id")).toBe("github-flow-client");
+    expect(started.params.get("redirect_uri")).toBe(
+      `http://localhost:4000/api/auth/oauth/${providerId}/callback`,
+    );
+    expect(started.params.get("scope")).toBe("read:user user:email");
+    expect(started.params.get("code_challenge_method")).toBe("S256");
+    const verifier = await storedVerifier(started.state);
+    expectPkce(verifier, started.params.get("code_challenge"));
+
+    const result = await callback(providerId, started.state, "github-code");
+    expect(result.statusCode).toBe(302);
+    const payload = verifyJwt(tokenFromRedirect(result.headers.location as string));
+    expect(payload).toBeTruthy();
+
+    const tokenRequest = recordedPost("/github/login/oauth/access_token");
+    const form = new URLSearchParams(tokenRequest.body);
+    expect(form.get("grant_type")).toBe("authorization_code");
+    expect(form.get("code")).toBe("github-code");
+    expect(form.get("client_id")).toBe("github-flow-client");
+    expect(form.get("client_secret")).toBe("github-flow-secret");
+    expect(form.get("code_verifier")).toBe(verifier);
+    expect(recordedGet("/github/user").headers.authorization).toBe("Bearer access-github-code");
+    expect(recordedGet("/github/user/emails").headers.authorization).toBe(
+      "Bearer access-github-code",
+    );
+
+    const expectedEmail = `octo.${ssoSlug}@example.test`;
+    const user = await one<{ id: string; email: string; display_name: string }>(
+      "select id, email, display_name from users where id = $1",
+      [payload!.sub],
+    );
+    expect(user).toMatchObject({ email: expectedEmail, display_name: "Octo Cat" });
+    const identity = await one<{ subject: string; user_id: string; email: string }>(
+      "select subject, user_id, email from user_identities where provider_id = $1",
+      [providerId],
+    );
+    expect(identity).toMatchObject({
+      subject: "4242",
+      user_id: user!.id,
+      email: expectedEmail,
+    });
+
+    const replay = await callback(providerId, started.state, "github-code");
+    expect(replay.statusCode).toBe(400);
+
+    // Only verified addresses are considered, even when the primary one is not.
+    const unverifiedStart = await startFlow(providerId);
+    const unverified = await callback(providerId, unverifiedStart.state, "github-unverified");
+    expect(unverified.statusCode).toBe(302);
+    const unverifiedPayload = verifyJwt(tokenFromRedirect(unverified.headers.location as string));
+    expect(unverifiedPayload).toBeTruthy();
+    const unverifiedIdentity = await one<{ subject: string; email: string }>(
+      "select subject, email from user_identities where provider_id = $1 and subject = $2",
+      [providerId, "5050"],
+    );
+    expect(unverifiedIdentity).toEqual({ subject: "5050", email: githubSecondaryEmail.toLowerCase() });
+
+    // An existing account with the verified email is linked instead of duplicated.
+    const linkedId = randomUUID();
+    await one(
+      "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'member')",
+      [linkedId, ssoProjectId, githubLinkedEmail, hashPassword("secret123"), "GitHub Linked"],
+    );
+    const linkStart = await startFlow(providerId);
+    const linked = await callback(providerId, linkStart.state, "github-link");
+    expect(linked.statusCode).toBe(302);
+    const linkedPayload = verifyJwt(tokenFromRedirect(linked.headers.location as string));
+    expect(linkedPayload?.sub).toBe(linkedId);
+    const linkedIdentity = await one<{ user_id: string; email: string }>(
+      "select user_id, email from user_identities where provider_id = $1 and subject = $2",
+      [providerId, "9090"],
+    );
+    expect(linkedIdentity).toMatchObject({ user_id: linkedId, email: githubLinkedEmail });
+  });
+
+  it("surfaces provider errors for Google, GitHub, and custom OIDC without leaking upstream details", async () => {
+    const google = await createProvider(
+      {
+        name: "Google errors",
+        type: "google",
+        clientId: "google-error-client",
+        clientSecret: "google-error-secret",
+        autoCreateUsers: true,
+      },
+      ssoAuth(),
+    );
+    const googleId = google.id as string;
+
+    // Identity-provider denial deletes the state so it cannot be replayed.
+    const denied = await startFlow(googleId);
+    const deniedResponse = await app.inject({
+      method: "GET",
+      url: `/api/auth/oauth/${googleId}/callback?state=${encodeURIComponent(denied.state)}&error=access_denied`,
+    });
+    expect(deniedResponse.statusCode).toBe(302);
+    expect(deniedResponse.headers.location).toBe(
+      "http://localhost:8080/login#error=access_denied",
+    );
+    const deniedReplay = await callback(googleId, denied.state, "google-code");
+    expect(deniedReplay.statusCode).toBe(400);
+
+    const tokenFailure = await startFlow(googleId);
+    const tokenFailureResponse = await callback(googleId, tokenFailure.state, "google-bad");
+    expect(tokenFailureResponse.statusCode).toBe(502);
+    expect(tokenFailureResponse.json().error.code).toBe("oauth_failed");
+
+    const userinfoFailure = await startFlow(googleId);
+    const userinfoFailureResponse = await callback(
+      googleId,
+      userinfoFailure.state,
+      "google-user-error",
+    );
+    expect(userinfoFailureResponse.statusCode).toBe(502);
+    expect(userinfoFailureResponse.json().error.code).toBe("oauth_failed");
+
+    const missingSubject = await startFlow(googleId);
+    const missingSubjectResponse = await callback(googleId, missingSubject.state, "google-nosub");
+    expect(missingSubjectResponse.statusCode).toBe(502);
+    expect(missingSubjectResponse.json().error.code).toBe("oauth_failed");
+
+    const github = await createProvider(
+      {
+        name: "GitHub errors",
+        type: "github",
+        clientId: "github-error-client",
+        clientSecret: "github-error-secret",
+        autoCreateUsers: true,
+      },
+      ssoAuth(),
+    );
+    const githubId = github.id as string;
+
+    const githubTokenFailure = await startFlow(githubId);
+    const githubTokenResponse = await callback(githubId, githubTokenFailure.state, "github-bad");
+    expect(githubTokenResponse.statusCode).toBe(502);
+    expect(githubTokenResponse.json().error.code).toBe("oauth_failed");
+
+    const githubNoToken = await startFlow(githubId);
+    const githubNoTokenResponse = await callback(
+      githubId,
+      githubNoToken.state,
+      "github-no-token",
+    );
+    expect(githubNoTokenResponse.statusCode).toBe(502);
+    expect(githubNoTokenResponse.json().error.code).toBe("oauth_failed");
+
+    const githubUserFailure = await startFlow(githubId);
+    const githubUserResponse = await callback(
+      githubId,
+      githubUserFailure.state,
+      "github-user-error",
+    );
+    expect(githubUserResponse.statusCode).toBe(502);
+    expect(githubUserResponse.json().error.code).toBe("oauth_failed");
+
+    const custom = await createProvider(
+      {
+        name: "Custom errors",
+        type: "oidc",
+        issuer: `${idpBase}/custom`,
+        clientId: "custom-error-client",
+        clientSecret: "custom-error-secret",
+        autoCreateUsers: true,
+      },
+      ssoAuth(),
+    );
+    const customId = custom.id as string;
+
+    const customTokenFailure = await startFlow(customId);
+    const customTokenResponse = await callback(customId, customTokenFailure.state, "custom-bad");
+    expect(customTokenResponse.statusCode).toBe(502);
+    expect(customTokenResponse.json().error.code).toBe("oauth_failed");
+
+    const customUserinfoFailure = await startFlow(customId);
+    const customUserinfoResponse = await callback(
+      customId,
+      customUserinfoFailure.state,
+      "custom-user-error",
+    );
+    expect(customUserinfoResponse.statusCode).toBe(502);
+    expect(customUserinfoResponse.json().error.code).toBe("oauth_failed");
+
+    const missingState = await callback(customId, "missing-state", "custom-code");
+    expect(missingState.statusCode).toBe(400);
   });
 });
