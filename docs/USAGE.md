@@ -8,8 +8,21 @@ This guide covers the running local stack and the normal UI workflows.
 |---|---|
 | Dashboard | http://localhost:8080 |
 | REST API | http://localhost:4000 |
-| MCP | http://localhost:8080/mcp |
+| MCP console | http://localhost:8080/mcp-console |
+| MCP transport | http://localhost:8080/mcp |
 | Sample API | http://localhost:4100 |
+
+The MCP management page is **MCP** in the sidebar (direct URL `/mcp-console`); `/mcp` is the
+transport endpoint.
+
+### Web/API topology
+
+The browser talks to the API through same-origin `/api`, `/mcp` and `/healthz`. The web server
+proxies those paths to the API: Vite's dev proxy in development and `apps/web/bff.ts` (Bun) in
+production. The API origin comes from `KAIJU_API_URL` (see `.env.example`), which is read
+server-side only; there are no public `VITE_*` API URLs. Use `http://localhost:4000` locally
+and `http://api:4000` for the compose `web` service. The MCP page shows
+`window.location.origin + "/mcp"`.
 
 Local admin account:
 
@@ -222,7 +235,8 @@ On the run page:
   status codes and error samples.
 - **Request waterfall** — blocked (connection-slot wait), TCP handshake, TLS, send, TTFB and receive averages, plus
   request and response body bytes separately (headers excluded).
-- **Errors** — sampled error responses with status and endpoint.
+- **Errors** — sampled error responses with HTTP status, error code and response snippet;
+  click a snippet to expand the full body instead of reading a truncated row.
 - **Comparison** — deltas against the pinned baseline.
 - **Annotations** — record deploys/incidents against the run.
 - **Export** — download the workbook.
@@ -357,21 +371,87 @@ does not multiply a weighted group's per-endpoint rate.
 
 ## 10. MCP (Claude / other clients)
 
-1. Create an API token:
+Open **MCP** in the sidebar, or go directly to `/mcp-console`. The page has three areas:
+
+- **Connection** — the same-origin endpoint (`window.location.origin + "/mcp"`), a copy-ready
+  Claude Code command, and a generic client JSON block.
+- **Access tokens** — create a project token, see every project token's prefix, scopes,
+  last-used time and state, and revoke it.
+- **Capabilities** — a searchable catalog of all 79 tools in 11 groups plus 6 resources.
+
+**Test connection** sends an MCP `initialize` request with your signed-in session. It checks
+the endpoint and gateway, not a token that is only configured in an external client.
+
+The page route is `/mcp-console`; `/mcp` is the transport endpoint, so do not use `/mcp` as a
+browser page URL.
+
+### Create a token
+
+1. Open **MCP → Access tokens**.
+2. Enter a name (for example `claude`) and keep the default scopes `read`, `write`, `run`,
+   `mcp`. The transport requires `mcp`; the other scopes record the intended access for the
+   client.
+3. Click **Create token** and copy the value from the one-time dialog. Only a prefix and a
+   hash are stored; the value cannot be shown again.
+4. Click **Revoke** when a client should stop. Revocation is immediate; last-used and revoked
+   state stay visible in the list.
+
+Tokens belong to the current project; a client using one sees only that project. Admins and
+members can create tokens. The same token can be created from the API:
 
 ```bash
+JWT=$(curl -s -X POST http://localhost:4000/api/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
 curl -s -X POST http://localhost:4000/api/tokens \
   -H "authorization: Bearer $JWT" \
   -H 'content-type: application/json' \
   -d '{"name":"claude","scopes":["read","write","run","mcp"]}'
 ```
 
-2. Register the server:
+### Connect a client
+
+The page shows the endpoint for the current origin. Docker:
+`http://localhost:8080/mcp`; local Vite: `http://localhost:5173/mcp`. Claude Code:
 
 ```bash
 claude mcp add --transport http kaiju http://localhost:8080/mcp \
   --header "Authorization: Bearer kaiju_..."
 ```
+
+Generic client JSON (the page provides the same block with the current URL):
+
+```json
+{
+  "mcpServers": {
+    "kaiju": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": { "Authorization": "Bearer <YOUR_TOKEN>" }
+    }
+  }
+}
+```
+
+### Capabilities
+
+The **Capabilities** panel is rendered from `GET /api/mcp/info`, so it matches the running
+server. Use the filter box to search names and descriptions. The catalog is 79 tools in 11
+groups:
+
+| Group | Tools | Covers |
+| --- | ---: | --- |
+| Plans & versions | 10 | plan CRUD, RFC 6902 JSON Patch edits, validation, groups/steps, versions, baseline pinning |
+| Runs & results | 17 | run creation/status, timeline, steps, histogram, errors, logs, annotations, comparison, exports |
+| Approvals | 3 | list, approve and reject pending runs |
+| Suites | 7 | create/list suites, run and inspect suite runs |
+| Campaigns | 4 | create/list campaigns, cells, stop |
+| Environments & auth | 10 | environments, auth profiles, SSO provider listing |
+| Data sheets | 6 | sheets CRUD and CSV parsing |
+| Schedules | 6 | cron schedules, triggers, webhooks |
+| OpenAPI | 6 | import, list, inspect, filter, resync, delete sources |
+| Agents | 2 | list/register agents |
+| Access & project | 8 | tokens, project, settings, limits, audit |
 
 Example requests:
 
@@ -380,9 +460,9 @@ Example requests:
 - “Validate plan X, then run it.”
 - “Compare the last two runs and export the newer one.”
 
-MCP tools cover plan CRUD and JSON Patch edits, OpenAPI import, suites, runs, results,
-comparison, exports and schedules. Resources expose the plan/environment/auth/suite/campaign
-JSON Schemas.
+MCP authentication is bearer-token only. `/mcp` has no OAuth authorization-server or callback
+flow; use the API token above. The server is stateless, and run creation is rate-limited by the
+API.
 
 ## 11. CLI
 

@@ -61,8 +61,14 @@ more browser coverage and production deployment tuning.
 
 ## Phase 6 — MCP, suites, guardrails, audit, scheduling, CI — DONE
 
-- [x] `@kaiju/mcp`: ~20 tools, 6 resources, RFC 6902 JSON Patch, typed API client.
-- [x] Stateless Streamable HTTP `/mcp` route with bearer auth.
+- [x] `@kaiju/mcp`: 79 tools in 11 groups, 6 resources, RFC 6902 JSON Patch, typed API client,
+      catalog/tool-list parity test.
+- [x] Stateless Streamable HTTP `/mcp` route with bearer auth; authenticated
+      `GET /api/mcp/info` catalog.
+- [x] MCP sidebar page (`/mcp-console`): same-origin endpoint and client config, one-time token
+      create/revoke, searchable 79-tool/11-group catalog and `initialize` handshake test.
+- [x] Same-origin web BFF (`/api`, `/mcp`, `/healthz` → `KAIJU_API_URL`): Vite dev proxy in
+      development, Bun `apps/web/bff.ts` in production; no public `VITE_*` API URL.
 - [x] Suites (sequential/parallel, continue-on-failure) with orchestrated advancement.
 - [x] Approval threshold for non-admin large runs; admin approve/reject and approvals list.
 - [x] Cron schedules, manual trigger, CI webhooks with per-schedule secrets.

@@ -7,7 +7,15 @@ COPY packages ./packages
 RUN bun install --frozen-lockfile
 RUN bun run --cwd apps/web build
 
-FROM nginx:1.27-alpine
-COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=build /app/apps/web/dist /usr/share/nginx/html
-EXPOSE 80
+FROM oven/bun:1.4.5
+
+WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=8080 \
+    KAIJU_API_URL=http://api:4000
+
+COPY --from=build /app/apps/web/dist ./dist
+COPY --from=build /app/apps/web/bff.ts ./bff.ts
+
+EXPOSE 8080
+CMD ["bun", "bff.ts"]

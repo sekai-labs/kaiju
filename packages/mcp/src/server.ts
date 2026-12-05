@@ -496,6 +496,538 @@ export function createKaijuMcpServer(config: KaijuMcpConfig): McpServer {
     async ({ scheduleId }) => guarded(() => client.delete(`/api/schedules/${scheduleId}`)),
   );
 
+  /* --------------------------- plan lifecycle --------------------------- */
+
+  server.registerTool(
+    "list_plan_versions",
+    {
+      title: "List plan versions",
+      description: "List immutable versions of a plan, newest first.",
+      inputSchema: { planId: z.string().uuid() },
+    },
+    async ({ planId }) => guarded(() => client.get(`/api/plans/${planId}/versions`)),
+  );
+
+  server.registerTool(
+    "pin_baseline",
+    {
+      title: "Pin baseline",
+      description: "Pin a completed run as the comparison baseline for a plan. Omit runId to clear the baseline.",
+      inputSchema: { planId: z.string().uuid(), runId: z.string().uuid().nullable().optional() },
+    },
+    async ({ planId, runId }) =>
+      guarded(() => client.post(`/api/plans/${planId}/baseline`, { runId: runId ?? null })),
+  );
+
+  server.registerTool(
+    "delete_plan",
+    {
+      title: "Delete plan",
+      description: "Delete a plan, its versions and derived artifacts. Requires an admin token.",
+      inputSchema: { planId: z.string().uuid() },
+    },
+    async ({ planId }) => guarded(() => client.delete(`/api/plans/${planId}`)),
+  );
+
+  /* ------------------------------ approvals ----------------------------- */
+
+  server.registerTool(
+    "list_approvals",
+    {
+      title: "List approvals",
+      description: "List pending runs above the project approval threshold. Requires an admin token.",
+      inputSchema: {},
+    },
+    async () => guarded(() => client.get("/api/approvals")),
+  );
+
+  server.registerTool(
+    "approve_run",
+    {
+      title: "Approve run",
+      description: "Approve a pending run and queue it. Requires an admin token.",
+      inputSchema: { runId: z.string().uuid() },
+    },
+    async ({ runId }) => guarded(() => client.post(`/api/runs/${runId}/approve`, {})),
+  );
+
+  server.registerTool(
+    "reject_run",
+    {
+      title: "Reject run",
+      description: "Reject and cancel a pending run. Requires an admin token.",
+      inputSchema: { runId: z.string().uuid() },
+    },
+    async ({ runId }) => guarded(() => client.post(`/api/runs/${runId}/reject`, {})),
+  );
+
+  /* --------------------------- run inspection --------------------------- */
+
+  server.registerTool(
+    "get_timeline",
+    {
+      title: "Get timeline",
+      description: "Fetch time buckets for a run. phase=test excludes lifecycle traffic.",
+      inputSchema: {
+        runId: z.string().uuid(),
+        phase: z.enum(["test", "warmup"]).optional(),
+        from: z.string().datetime().optional(),
+        to: z.string().datetime().optional(),
+      },
+    },
+    async ({ runId, phase, from, to }) =>
+      guarded(() => {
+        const params = new URLSearchParams();
+        if (phase) params.set("phase", phase);
+        if (from) params.set("from", from);
+        if (to) params.set("to", to);
+        const query = params.toString();
+        return client.get(`/api/runs/${runId}/timeline${query ? `?${query}` : ""}`);
+      }),
+  );
+
+  server.registerTool(
+    "get_steps",
+    {
+      title: "Get steps",
+      description: "Fetch step-level aggregates and group summaries for a run.",
+      inputSchema: { runId: z.string().uuid() },
+    },
+    async ({ runId }) => guarded(() => client.get(`/api/runs/${runId}/steps`)),
+  );
+
+  server.registerTool(
+    "get_histogram",
+    {
+      title: "Get histogram",
+      description: "Fetch the merged latency histogram for a run, step or group.",
+      inputSchema: {
+        runId: z.string().uuid(),
+        stepId: z.string().optional(),
+        groupId: z.string().optional(),
+        phase: z.enum(["test", "warmup"]).optional(),
+      },
+    },
+    async ({ runId, stepId, groupId, phase }) =>
+      guarded(() => {
+        const params = new URLSearchParams();
+        if (stepId) params.set("stepId", stepId);
+        if (groupId) params.set("groupId", groupId);
+        if (phase) params.set("phase", phase);
+        const query = params.toString();
+        return client.get(`/api/runs/${runId}/histogram${query ? `?${query}` : ""}`);
+      }),
+  );
+
+  server.registerTool(
+    "get_errors",
+    {
+      title: "Get errors",
+      description: "Fetch sampled error responses, optionally scoped to a step.",
+      inputSchema: {
+        runId: z.string().uuid(),
+        stepId: z.string().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+    },
+    async ({ runId, stepId, limit }) =>
+      guarded(() => {
+        const params = new URLSearchParams();
+        if (stepId) params.set("stepId", stepId);
+        if (limit) params.set("limit", String(limit));
+        const query = params.toString();
+        return client.get(`/api/runs/${runId}/errors${query ? `?${query}` : ""}`);
+      }),
+  );
+
+  server.registerTool(
+    "get_run_logs",
+    {
+      title: "Get run logs",
+      description: "Fetch runner and agent log lines for a run.",
+      inputSchema: { runId: z.string().uuid(), limit: z.number().int().min(1).max(2000).optional() },
+    },
+    async ({ runId, limit }) =>
+      guarded(() => client.get(`/api/runs/${runId}/logs${limit ? `?limit=${limit}` : ""}`)),
+  );
+
+  server.registerTool(
+    "list_annotations",
+    { title: "List annotations", description: "List notes attached to a run.", inputSchema: { runId: z.string().uuid() } },
+    async ({ runId }) => guarded(() => client.get(`/api/runs/${runId}/annotations`)),
+  );
+
+  server.registerTool(
+    "annotate_run",
+    {
+      title: "Annotate run",
+      description: "Attach a note to a run at a timestamp (defaults to run start).",
+      inputSchema: { runId: z.string().uuid(), text: z.string().min(1).max(5000), ts: z.string().datetime().optional() },
+    },
+    async ({ runId, text, ts }) => guarded(() => client.post(`/api/runs/${runId}/annotations`, { text, ts })),
+  );
+
+  server.registerTool(
+    "list_exports",
+    { title: "List exports", description: "List export jobs in the project.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/exports")),
+  );
+
+  server.registerTool(
+    "get_export",
+    { title: "Get export", description: "Fetch one export job and its download status.", inputSchema: { exportId: z.string().uuid() } },
+    async ({ exportId }) => guarded(() => client.get(`/api/exports/${exportId}`)),
+  );
+
+  /* -------------------------------- suites ------------------------------ */
+
+  server.registerTool(
+    "list_suites",
+    { title: "List suites", description: "List suites in the project.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/suites")),
+  );
+
+  server.registerTool(
+    "get_suite",
+    { title: "Get suite", description: "Fetch a suite and its ordered items.", inputSchema: { suiteId: z.string().uuid() } },
+    async ({ suiteId }) => guarded(() => client.get(`/api/suites/${suiteId}`)),
+  );
+
+  server.registerTool(
+    "run_suite",
+    { title: "Run suite", description: "Start a suite run.", inputSchema: { suiteId: z.string().uuid() } },
+    async ({ suiteId }) => guarded(() => client.post(`/api/suites/${suiteId}/run`, {})),
+  );
+
+  server.registerTool(
+    "list_suite_runs",
+    { title: "List suite runs", description: "List runs for a suite.", inputSchema: { suiteId: z.string().uuid() } },
+    async ({ suiteId }) => guarded(() => client.get(`/api/suites/${suiteId}/runs`)),
+  );
+
+  server.registerTool(
+    "get_suite_run",
+    { title: "Get suite run", description: "Fetch suite-run progress and child runs.", inputSchema: { suiteRunId: z.string().uuid() } },
+    async ({ suiteRunId }) => guarded(() => client.get(`/api/suite-runs/${suiteRunId}`)),
+  );
+
+  server.registerTool(
+    "stop_suite_run",
+    { title: "Stop suite run", description: "Stop a suite run and its active children.", inputSchema: { suiteRunId: z.string().uuid() } },
+    async ({ suiteRunId }) => guarded(() => client.post(`/api/suite-runs/${suiteRunId}/stop`, {})),
+  );
+
+  /* ------------------------------ campaigns ----------------------------- */
+
+  server.registerTool(
+    "list_campaigns",
+    { title: "List campaigns", description: "List matrix campaigns in the project.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/campaigns")),
+  );
+
+  server.registerTool(
+    "get_campaign",
+    { title: "Get campaign", description: "Fetch campaign cells and child runs.", inputSchema: { campaignId: z.string().uuid() } },
+    async ({ campaignId }) => guarded(() => client.get(`/api/campaigns/${campaignId}`)),
+  );
+
+  server.registerTool(
+    "create_campaign",
+    {
+      title: "Create campaign",
+      description:
+        "Create and start a matrix campaign. Read kaiju://schemas/campaign first. Every cell uses a plan version, " +
+        "load override and optional test type.",
+      inputSchema: { campaign: z.record(z.unknown()) },
+    },
+    async ({ campaign }) => guarded(() => client.post("/api/campaigns", campaign)),
+  );
+
+  server.registerTool(
+    "stop_campaign",
+    { title: "Stop campaign", description: "Stop a campaign and its queued cells.", inputSchema: { campaignId: z.string().uuid() } },
+    async ({ campaignId }) => guarded(() => client.post(`/api/campaigns/${campaignId}/stop`, {})),
+  );
+
+  /* ------------------------- environments & auth ------------------------ */
+
+  server.registerTool(
+    "get_environment",
+    { title: "Get environment", description: "Fetch one environment DTO.", inputSchema: { environmentId: z.string().uuid() } },
+    async ({ environmentId }) => guarded(() => client.get(`/api/environments/${environmentId}`)),
+  );
+
+  server.registerTool(
+    "create_environment",
+    {
+      title: "Create environment",
+      description:
+        "Create an environment. Secrets are write-only and encrypted at rest. Read kaiju://schemas/environment first.",
+      inputSchema: { environment: z.record(z.unknown()) },
+    },
+    async ({ environment }) => guarded(() => client.post("/api/environments", environment)),
+  );
+
+  server.registerTool(
+    "update_environment",
+    {
+      title: "Update environment",
+      description: "Update an environment. Omit secret values to keep existing secrets.",
+      inputSchema: { environmentId: z.string().uuid(), environment: z.record(z.unknown()) },
+    },
+    async ({ environmentId, environment }) =>
+      guarded(() => client.patch(`/api/environments/${environmentId}`, environment)),
+  );
+
+  server.registerTool(
+    "delete_environment",
+    {
+      title: "Delete environment",
+      description: "Delete an environment. Requires an admin token.",
+      inputSchema: { environmentId: z.string().uuid() },
+    },
+    async ({ environmentId }) => guarded(() => client.delete(`/api/environments/${environmentId}`)),
+  );
+
+  server.registerTool(
+    "list_auth_profiles",
+    { title: "List auth profiles", description: "List named auth profiles; login request bodies are redacted.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/auth-profiles")),
+  );
+
+  server.registerTool(
+    "get_auth_profile",
+    { title: "Get auth profile", description: "Fetch one auth profile; the login request body is redacted.", inputSchema: { profileId: z.string().uuid() } },
+    async ({ profileId }) => guarded(() => client.get(`/api/auth-profiles/${profileId}`)),
+  );
+
+  server.registerTool(
+    "delete_auth_profile",
+    {
+      title: "Delete auth profile",
+      description: "Delete an auth profile. Requires an admin token.",
+      inputSchema: { profileId: z.string().uuid() },
+    },
+    async ({ profileId }) => guarded(() => client.delete(`/api/auth-profiles/${profileId}`)),
+  );
+
+  server.registerTool(
+    "list_auth_providers",
+    { title: "List SSO providers", description: "List configured OAuth/OIDC identity providers. Requires an admin token.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/auth/providers")),
+  );
+
+  /* ------------------------------ data sheets --------------------------- */
+
+  server.registerTool(
+    "list_data_sheets",
+    { title: "List data sheets", description: "List datasets with row and column counts.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/data-sheets")),
+  );
+
+  server.registerTool(
+    "get_data_sheet",
+    { title: "Get data sheet", description: "Fetch columns and rows of a dataset.", inputSchema: { dataSheetId: z.string().uuid() } },
+    async ({ dataSheetId }) => guarded(() => client.get(`/api/data-sheets/${dataSheetId}`)),
+  );
+
+  server.registerTool(
+    "create_data_sheet",
+    {
+      title: "Create data sheet",
+      description: "Create a dataset from columns and rows. Rows are objects keyed by column name.",
+      inputSchema: {
+        name: z.string().min(1).max(200),
+        description: z.string().max(2000).optional(),
+        columns: z.array(z.string()).min(1),
+        rows: z.array(z.record(z.union([z.string(), z.number(), z.boolean(), z.null()]))),
+      },
+    },
+    async (input) => guarded(() => client.post("/api/data-sheets", input)),
+  );
+
+  server.registerTool(
+    "update_data_sheet",
+    {
+      title: "Update data sheet",
+      description: "Update a dataset's name, description, columns or rows.",
+      inputSchema: {
+        dataSheetId: z.string().uuid(),
+        name: z.string().min(1).max(200).optional(),
+        description: z.string().max(2000).optional(),
+        columns: z.array(z.string()).min(1).optional(),
+        rows: z.array(z.record(z.union([z.string(), z.number(), z.boolean(), z.null()]))).optional(),
+      },
+    },
+    async ({ dataSheetId, ...patch }) =>
+      guarded(() => client.patch(`/api/data-sheets/${dataSheetId}`, patch)),
+  );
+
+  server.registerTool(
+    "delete_data_sheet",
+    { title: "Delete data sheet", description: "Delete a dataset.", inputSchema: { dataSheetId: z.string().uuid() } },
+    async ({ dataSheetId }) => guarded(() => client.delete(`/api/data-sheets/${dataSheetId}`)),
+  );
+
+  server.registerTool(
+    "parse_csv",
+    { title: "Parse CSV", description: "Parse CSV text into columns and rows without saving.", inputSchema: { csv: z.string().min(1) } },
+    async ({ csv }) => guarded(() => client.post("/api/data-sheets/import", { csv })),
+  );
+
+  /* ------------------------------- schedules ---------------------------- */
+
+  server.registerTool(
+    "update_schedule",
+    {
+      title: "Update schedule",
+      description: "Edit a schedule's cron, target, environment, overrides or webhook secret.",
+      inputSchema: { scheduleId: z.string().uuid(), schedule: z.record(z.unknown()) },
+    },
+    async ({ scheduleId, schedule }) => guarded(() => client.patch(`/api/schedules/${scheduleId}`, schedule)),
+  );
+
+  server.registerTool(
+    "get_schedule_webhook",
+    {
+      title: "Get webhook",
+      description: "Fetch the webhook URL and secret status. Requires an admin token.",
+      inputSchema: { scheduleId: z.string().uuid() },
+    },
+    async ({ scheduleId }) => guarded(() => client.get(`/api/schedules/${scheduleId}/webhook`)),
+  );
+
+  /* -------------------------------- agents ------------------------------ */
+
+  server.registerTool(
+    "list_agents",
+    { title: "List agents", description: "List agents with health, capacity and labels.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/agents")),
+  );
+
+  server.registerTool(
+    "register_agent",
+    {
+      title: "Register agent",
+      description:
+        "Register an agent and return its one-time token. Store the token now; it cannot be shown again. " +
+        "Re-registering the same name rotates the token and marks the agent offline.",
+      inputSchema: {
+        name: z.string().min(1).max(200),
+        region: z.string().max(100).optional(),
+        maxVus: z.number().int().min(1).max(100_000).optional(),
+        labels: z.record(z.string()).optional(),
+        version: z.string().max(100).optional(),
+      },
+    },
+    async (input) => guarded(() => client.post("/api/agents/register", input)),
+  );
+
+  /* --------------------------- access & project ------------------------- */
+
+  server.registerTool(
+    "list_tokens",
+    { title: "List tokens", description: "List API tokens; token values are never returned.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/tokens")),
+  );
+
+  server.registerTool(
+    "create_token",
+    {
+      title: "Create token",
+      description:
+        "Create a scoped API/MCP token. The token value is returned once; store it immediately. " +
+        "Use scope mcp for MCP clients.",
+      inputSchema: {
+        name: z.string().min(1).max(200),
+        scopes: z.array(z.enum(["read", "write", "run", "mcp"])).min(1).optional(),
+      },
+    },
+    async (input) => guarded(() => client.post("/api/tokens", input)),
+  );
+
+  server.registerTool(
+    "revoke_token",
+    { title: "Revoke token", description: "Revoke an API token.", inputSchema: { tokenId: z.string().uuid() } },
+    async ({ tokenId }) => guarded(() => client.delete(`/api/tokens/${tokenId}`)),
+  );
+
+  server.registerTool(
+    "get_project",
+    { title: "Get project", description: "Fetch the current project id, name and slug.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/project")),
+  );
+
+  server.registerTool(
+    "get_settings",
+    { title: "Get settings", description: "Fetch guardrails and project limits.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/settings")),
+  );
+
+  server.registerTool(
+    "update_settings",
+    {
+      title: "Update settings",
+      description: "Update the kill switch, approval threshold or allowlist enforcement. Requires an admin token.",
+      inputSchema: {
+        killSwitch: z.boolean().optional(),
+        approvalVuThreshold: z.number().int().min(1).max(100_000).optional(),
+        allowlistEnforced: z.boolean().optional(),
+      },
+    },
+    async (input) => guarded(() => client.patch("/api/settings", input)),
+  );
+
+  server.registerTool(
+    "update_project_settings",
+    {
+      title: "Update project limits",
+      description: "Update project name, target allowlist, max VUs, max duration and max rate. Requires an admin token.",
+      inputSchema: {
+        name: z.string().min(1).max(200).optional(),
+        targetAllowlist: z.array(z.string()).max(200).optional(),
+        maxVus: z.number().int().min(1).max(100_000).optional(),
+        maxDurationSeconds: z.number().int().min(10).max(86_400).optional(),
+        maxRatePerSecond: z.number().int().min(1).max(10_000_000).optional(),
+      },
+    },
+    async (input) => guarded(() => client.patch("/api/settings/project", input)),
+  );
+
+  server.registerTool(
+    "list_audit",
+    { title: "List audit log", description: "Read recent audit entries.", inputSchema: { limit: z.number().int().min(1).max(500).optional() } },
+    async ({ limit }) => guarded(() => client.get(`/api/audit${limit ? `?limit=${limit}` : ""}`)),
+  );
+
+  /* ------------------------------- OpenAPI ------------------------------ */
+
+  server.registerTool(
+    "get_openapi_source",
+    { title: "Get OpenAPI source", description: "Fetch one OpenAPI catalog with tags and suggested auth.", inputSchema: { sourceId: z.string().uuid() } },
+    async ({ sourceId }) => guarded(() => client.get(`/api/openapi/${sourceId}`)),
+  );
+
+  server.registerTool(
+    "resync_openapi",
+    {
+      title: "Re-sync OpenAPI source",
+      description: "Re-fetch an OpenAPI catalog and return the endpoint diff.",
+      inputSchema: { sourceId: z.string().uuid() },
+    },
+    async ({ sourceId }) => guarded(() => client.post(`/api/openapi/${sourceId}/resync`, {})),
+  );
+
+  server.registerTool(
+    "delete_openapi_source",
+    {
+      title: "Delete OpenAPI source",
+      description: "Delete an imported catalog. Requires an admin token.",
+      inputSchema: { sourceId: z.string().uuid() },
+    },
+    async ({ sourceId }) => guarded(() => client.delete(`/api/openapi/${sourceId}`)),
+  );
+
   for (const resource of [
     { name: "plan-schema", uri: "kaiju://schemas/plan", title: "Plan JSON Schema", schema: PLAN_JSON_SCHEMA },
     { name: "environment-schema", uri: "kaiju://schemas/environment", title: "Environment JSON Schema", schema: ENVIRONMENT_JSON_SCHEMA },

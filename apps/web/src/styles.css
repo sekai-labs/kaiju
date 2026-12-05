@@ -1661,8 +1661,8 @@ textarea:focus-visible {
   gap: 10px;
   flex-wrap: wrap;
   padding: 2px 4px 4px;
-  color: var(--text-3);
-  font-size: 10.5px;
+  color: var(--text-2);
+  font-size: 11.5px;
 }
 
 .endpoint-panel-body {

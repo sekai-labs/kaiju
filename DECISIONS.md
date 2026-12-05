@@ -1,6 +1,6 @@
 # Decisions
 
-Recorded assumptions and why. Newest first.
+Recorded assumptions and why. Numbered in decision order.
 
 ## D1 — npm scope `@kaiju/*` is free
 `npm view @kaiju/schema` and `@kaiju/runner` both return 404. GitHub has unrelated projects
@@ -145,3 +145,23 @@ creation instead of silently running unauthenticated.
 `metric_rollup_1m` is recreated in migration 009 with `sum(request_bytes)`. The base
 `metric_points` table is untouched; only the unused continuous aggregate is rebuilt and its
 refresh policy reinstalled.
+
+## D27 — MCP management is catalog-driven behind the same-origin BFF (2026-12-06)
+The sidebar **MCP** page (`/mcp-console`) is the management surface for assistant access:
+same-origin endpoint and client config, token create/revoke, a searchable tool/resource
+catalog, and an `initialize` handshake test. The catalog lives in
+`packages/mcp/src/catalog.ts` and is served by authenticated `GET /api/mcp/info`; the page
+renders that response instead of keeping a second hardcoded tool list. A test compares the
+catalog with the server's `listTools`/`listResources`, so adding a tool without cataloguing it
+fails the suite.
+
+Tokens reuse `POST /api/tokens` and `DELETE /api/tokens/:id`; there is no second auth model,
+and the value is shown once. MCP auth is bearer-token only: no OAuth authorization-server,
+dynamic client registration or callback flow is implemented or validated, so docs must not
+claim one. The handshake button uses the signed-in session, not a stored client token.
+
+The browser talks to the API through same-origin `/api`, `/mcp` and `/healthz`; Vite's dev
+proxy or the Bun `apps/web/bff.ts` production server forwards them to `KAIJU_API_URL`, read
+server-side. No public `VITE_*` API URL is exposed. `/mcp-console` is the page route and `/mcp`
+is the transport endpoint; the page is linked as **MCP** in the sidebar and is directly
+addressable at `/mcp-console`.

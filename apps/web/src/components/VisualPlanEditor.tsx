@@ -193,10 +193,10 @@ export function VisualPlanEditor({
   }
 
   return (
-    <div className="visual-editor">
+    <div className="visual-editor min-w-0">
       <section className="editor-section">
         <h3 className="editor-section-title">Plan basics</h3>
-        <div className="form-grid form-grid-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
           <Field label="Name" htmlFor="plan-name" required>
             <Input
               id="plan-name"
@@ -263,14 +263,14 @@ export function VisualPlanEditor({
         <div className="group-editors">
           {plan.groups.map((group, groupIndex) => (
             <article className="group-editor" key={`${group.id}-${groupIndex}`}>
-              <header className="group-editor-head">
+              <header className="group-editor-head flex-wrap">
                 <span className="group-index mono">{String(groupIndex + 1).padStart(2, "0")}</span>
-                <div className="group-editor-title">
+                <div className="group-editor-title flex-wrap">
                   <Input
                     aria-label={`Group ${groupIndex + 1} name`}
                     value={group.name}
                     onChange={(event) => patchGroup(groupIndex, { name: event.target.value })}
-                    className="group-name-input"
+                    className="group-name-input min-w-0 grow basis-full sm:basis-0"
                   />
                   <Input
                     aria-label={`Group ${groupIndex + 1} id`}
@@ -310,7 +310,7 @@ export function VisualPlanEditor({
                 </button>
               </header>
 
-              <div className="form-grid form-grid-4 group-fields">
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-white/15 bg-slate-900/50 p-3 sm:grid-cols-2 xl:grid-cols-3">
                 <Field label="Executor" htmlFor={`executor-${groupIndex}`}>
                   <Select
                     id={`executor-${groupIndex}`}
@@ -371,7 +371,9 @@ export function VisualPlanEditor({
                 </Field>
               </div>
 
-              <ExecutorFields group={group} index={groupIndex} patch={(patch) => patchGroup(groupIndex, patch)} />
+              <div className="mt-3 rounded-xl border border-white/15 bg-slate-900/50 p-3">
+                <ExecutorFields group={group} index={groupIndex} patch={(patch) => patchGroup(groupIndex, patch)} />
+              </div>
 
               <div className="group-options">
                 <Checkbox
@@ -382,7 +384,7 @@ export function VisualPlanEditor({
                 />
               </div>
 
-              <div className="test-type-row">
+              <div className="test-type-row px-3">
                 <span className="test-type-label">Load preset</span>
                 {TEST_TYPES.map((type) => (
                   <button
@@ -397,7 +399,7 @@ export function VisualPlanEditor({
                 ))}
               </div>
 
-              <div className="steps-editor">
+              <div className="steps-editor mt-3 rounded-xl border border-white/15 bg-slate-900/40">
                 <div className="steps-head">
                   <h4>Steps</h4>
                   <Button size="sm" variant="ghost" icon={<Icon name="plus" size={12} />} onClick={() => addGroupStep(groupIndex)}>
@@ -450,7 +452,7 @@ export function VisualPlanEditor({
         </p>
         {(["setup", "teardown"] as const).map((kind) => (
           <article className="group-editor" key={kind}>
-            <header className="group-editor-head">
+            <header className="group-editor-head flex-wrap">
               <span className="group-index mono">{kind === "setup" ? "S" : "T"}</span>
               <div className="group-editor-title">
                 <h4>{kind === "setup" ? "Setup" : "Teardown"}</h4>
@@ -511,7 +513,7 @@ export function VisualPlanEditor({
           Single runs use one agent. All/selected modes split one run into k6 execution segments
           across agents; metrics merge into one summary.
         </p>
-        <div className="form-grid form-grid-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Mode" htmlFor="plan-distribution">
             <Select
               id="plan-distribution"
@@ -577,7 +579,7 @@ export function VisualPlanEditor({
           <p className="section-hint">Blocks are reusable step sequences referenced from groups.</p>
           {plan.blocks?.map((block, blockIndex) => (
             <article className="group-editor block-editor" key={block.id}>
-              <header className="group-editor-head">
+              <header className="group-editor-head flex-wrap">
                 <span className="group-index mono">B{blockIndex + 1}</span>
                 <div className="group-editor-title">
                   <Input
@@ -585,7 +587,7 @@ export function VisualPlanEditor({
                     value={block.name ?? ""}
                     onChange={(event) => changeBlock(blockIndex, { name: event.target.value })}
                     placeholder={block.id}
-                    className="group-name-input"
+                    className="group-name-input min-w-0 flex-1"
                   />
                   <Input
                     aria-label={`Block ${blockIndex + 1} id`}
@@ -673,7 +675,7 @@ function ExecutorFields({
 
   const stages = (label: string, startLabel: string, startField: "startVUs" | "startRate") => (
     <>
-      <div className="form-grid form-grid-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {number(startField, startLabel)}
         {number("preAllocatedVUs", "Pre-allocated VUs", 1)}
         {number("maxVUs", "Max VUs", 1)}
@@ -684,11 +686,11 @@ function ExecutorFields({
 
   switch (group.executor) {
     case "constant-vus":
-      return <div className="form-grid form-grid-4">{number("vus", "VUs", 1)}{duration("duration", "Duration")}</div>;
+      return <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">{number("vus", "VUs", 1)}{duration("duration", "Duration")}</div>;
     case "ramping-vus":
       return (
         <>
-          <div className="form-grid form-grid-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {number("startVUs", "Start VUs")}
             {duration("gracefulRampDown", "Graceful ramp-down")}
           </div>
@@ -697,7 +699,7 @@ function ExecutorFields({
       );
     case "constant-arrival-rate":
       return (
-        <div className="form-grid form-grid-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {number("rate", "Rate", 1)}
           {duration("timeUnit", "Per time unit")}
           {duration("duration", "Duration")}
@@ -709,7 +711,7 @@ function ExecutorFields({
       return stages("Rate stages", "Start rate", "startRate");
     case "per-vu-iterations":
       return (
-        <div className="form-grid form-grid-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {number("vus", "VUs", 1)}
           {number("iterations", "Iterations", 1)}
           {duration("maxDuration", "Max duration")}
@@ -717,7 +719,7 @@ function ExecutorFields({
       );
     case "shared-iterations":
       return (
-        <div className="form-grid form-grid-4">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {number("vus", "VUs", 1)}
           {number("iterations", "Iterations", 1)}
           {duration("maxDuration", "Max duration")}
@@ -738,7 +740,7 @@ function StageEditor({
   label: string;
 }) {
   return (
-    <div className="stage-editor">
+    <div className="stage-editor mt-3 px-0!">
       <div className="stage-head">
         <span className="field-label">{label}</span>
         <Button
@@ -974,7 +976,7 @@ function StepEditor({
 
   return (
     <div className="step-editor">
-      <div className="step-row">
+      <div className="step-row max-[900px]:grid-cols-2!">
         <Input
           aria-label={`Step id in ${groupName}`}
           value={step.id}
@@ -1025,7 +1027,7 @@ function StepEditor({
           <Icon name="trash" size={14} />
         </button>
       </div>
-      <div className="step-row step-row-secondary">
+      <div className="step-row step-row-secondary max-[900px]:grid-cols-2!">
         {(onMoveUp || onMoveDown) && (
           <div className="flex items-center gap-1">
             <button

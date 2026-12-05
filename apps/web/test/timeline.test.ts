@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ErrorSample, StepRow, TimelinePoint } from "../src/api/types";
+import { buildTimelineOption } from "../src/lib/charts";
 import { countRangeErrors, filterStepsByRange, selectTimelineRange } from "../src/lib/timeline";
 
 function point(index: number): TimelinePoint {
@@ -128,5 +129,37 @@ describe("filterStepsByRange", () => {
     expect(range.from).toBe(items[0].ts);
     expect(range.to).toBe(items[1].ts);
     expect(countRangeErrors(errors, range)).toBe(1);
+  });
+});
+
+describe("buildTimelineOption axis layout", () => {
+  const option = buildTimelineOption(items) as {
+    grid: { right: number };
+    dataZoom: Array<{
+      type: string;
+      filterMode?: string;
+      fillerColor?: string;
+      handleStyle?: { borderWidth?: number };
+      selectedDataBackground?: { areaStyle?: { color?: string } };
+    }>;
+    yAxis: Array<{ position?: string; offset?: number; name?: string }>;
+  };
+
+  it("keeps latency and error-rate axes on the right with separated offsets", () => {
+    expect(option.yAxis[1]).toMatchObject({ position: "right", name: "latency ms" });
+    expect(option.yAxis[2]).toMatchObject({ position: "right", name: "error %" });
+    const latencyOffset = option.yAxis[1].offset ?? 0;
+    const errorOffset = option.yAxis[2].offset ?? 0;
+    expect(errorOffset - latencyOffset).toBeGreaterThanOrEqual(56);
+    expect(option.grid.right).toBeGreaterThanOrEqual(errorOffset + 60);
+  });
+
+  it("keeps the range slider range-preserving and readable", () => {
+    const slider = option.dataZoom.find((zoom) => zoom.type === "slider");
+    expect(slider).toBeDefined();
+    expect(slider?.filterMode).toBe("none");
+    expect(slider?.fillerColor).toBe("rgba(240,160,60,0.28)");
+    expect(slider?.handleStyle?.borderWidth).toBeGreaterThanOrEqual(2);
+    expect(slider?.selectedDataBackground?.areaStyle?.color).toBe("rgba(240,160,60,0.18)");
   });
 });

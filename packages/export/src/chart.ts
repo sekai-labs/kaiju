@@ -91,8 +91,8 @@ function chartXml(spec: ChartSpec): string {
 ${series}
 <c:gapWidth val="60"/><c:axId val="500001"/><c:axId val="500002"/>
 </c:barChart>
-<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="500002"/>${axisTitle(spec.xTitle)}</c:catAx>
-<c:valAx><c:axId val="500002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="500001"/><c:numFmt formatCode="0" sourceLinked="0"/>${axisTitle(spec.yTitle)}</c:valAx>
+<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>${axisTitle(spec.xTitle)}<c:crossAx val="500002"/></c:catAx>
+<c:valAx><c:axId val="500002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>${axisTitle(spec.yTitle)}<c:numFmt formatCode="0" sourceLinked="0"/><c:crossAx val="500001"/></c:valAx>
 </c:plotArea>${legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/>
 </c:chart>
 </c:chartSpace>`;

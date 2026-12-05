@@ -30,8 +30,10 @@ MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds 
 - **Exports.** ExcelJS benchmark workbook (Plan comparison, per-stage metadata/KPI/failure/
   endpoint detail, native stage and failure charts, optional Raw), plus CSV/JSON. A legacy
   `classic` template remains available.
-- **MCP.** Streamable HTTP server with ~20 tools for plan editing, OpenAPI import, runs,
-  results, comparison and exports.
+- **MCP.** Stateless Streamable HTTP server with 79 tools in 11 groups — plans/versions,
+  runs/results, approvals, suites, campaigns, environments/auth, data sheets, schedules,
+  OpenAPI, agents, and access/project — plus a sidebar page for endpoint config, token
+  lifecycle, a searchable catalog and an `initialize` handshake test.
 - **Guardrails.** Kill switch, VU/duration/rate limits, target allowlist, metadata-IP blocking,
   approval threshold for large non-admin runs, audit log, rate-limited run/export creation.
 
@@ -43,7 +45,8 @@ docker compose up --build
 
 - UI: <http://localhost:8080>
 - API: <http://localhost:4000>
-- MCP: `http://localhost:8080/mcp`
+- MCP console: <http://localhost:8080/mcp-console>
+- MCP endpoint: `http://localhost:8080/mcp`
 - Sample API: <http://localhost:4100> (also serves `/openapi.json`)
 
 Seed the demo project (admin, plan, synthetic runs, baseline, demo agent token):
@@ -100,6 +103,22 @@ bun run kaiju run packages/schema/examples/plan.json
 per-group/per-step summaries plus the SLO verdict. `kaiju agent start --server <url> --token
 <agent-token>` runs the distributed worker (also available as `KAIJU_AGENT_TOKEN=... bun run
 --cwd apps/agent start`).
+
+## Configuration
+
+The browser talks to the API through same-origin `/api`, `/mcp` and `/healthz`. The web server
+is a small BFF: Vite's dev proxy in development and `apps/web/bff.ts` (Bun) in production. Both
+forward those paths to `KAIJU_API_URL`, which is read server-side and never embedded in the
+browser bundle. There are no public `VITE_*` API URLs, and the MCP page shows
+`window.location.origin + "/mcp"`.
+
+| Variable | Read by | Value |
+| --- | --- | --- |
+| `KAIJU_API_URL` | web server (Vite dev proxy or Bun BFF) | API origin: `http://localhost:4000` locally, `http://api:4000` for the compose `web` service. |
+
+`.env.example` documents the variable; the Vite dev server loads the repo-root `.env`
+server-side. The compose `web` service sets `KAIJU_API_URL=http://api:4000`; the browser still
+talks only to `http://localhost:8080`.
 
 ## Architecture
 
@@ -166,12 +185,22 @@ The canonical schema is `packages/schema/src/plan.ts`; JSON Schema is served at
 
 ## MCP
 
+Open **MCP** in the sidebar (direct URL `/mcp-console`). The page shows the same-origin
+endpoint (`window.location.origin + "/mcp"`), copy-ready Claude Code and JSON client config,
+token lifecycle, a searchable catalog of every tool and resource, and **Test connection**,
+which performs an MCP `initialize` handshake with the signed-in session. `/mcp` remains the
+Streamable HTTP transport endpoint.
+
+Create a token in **MCP → Access tokens** (the default set is `read`, `write`, `run`, `mcp`;
+the transport requires `mcp`), copy it from the one-time dialog, then register the server:
+
 ```bash
 claude mcp add --transport http kaiju http://localhost:8080/mcp \
   --header "Authorization: Bearer kaiju_..."
 ```
 
-Create an API token with the REST API (the token value is returned once):
+Local Vite development uses `http://localhost:5173/mcp`; the page always shows the current
+origin. The same token can be created with the REST API (the value is returned once):
 
 ```bash
 JWT=$(curl -s -X POST http://localhost:4000/api/auth/login \
@@ -182,11 +211,18 @@ curl -s -X POST http://localhost:4000/api/tokens \
   -d '{"name":"claude","scopes":["read","write","run","mcp"]}'
 ```
 
-The MCP server is stateless and rate-limits run creation through the API. Tools cover
-`import_openapi`, `list_endpoints`, `create_plan`, `update_plan` (RFC 6902 JSON Patch),
-`validate_plan`, `add_group`, `add_step`, `set_auth`, `create_suite`, `run_plan`,
-`get_run_status`, `stop_run`, `get_results`, `compare_runs`, `export_run`, and schedule
-management. Resources expose the plan/environment/auth/suite/campaign schemas and examples.
+`GET /api/mcp/info` returns the catalog (`toolCount`, `groups`, `resources`), endpoint and
+instructions; the page renders this response. The server is stateless and rate-limits run
+creation through the API.
+
+79 tools in 11 groups cover plans/versions and baseline pinning; runs/results (timeline, steps,
+histogram, errors, logs, annotations, exports); approvals; suites; campaigns; environments,
+auth profiles and SSO provider listing; data sheets and CSV; schedules/webhooks; OpenAPI
+import; agents; and tokens/project/settings/audit. Six resources expose the plan/environment/
+auth/suite/campaign JSON Schemas and an example plan.
+
+MCP authentication is bearer-token only. `/mcp` does not implement or validate an OAuth
+authorization-server/callback flow; use a kaiju API token.
 
 ## Safety
 
@@ -207,7 +243,7 @@ bun test
 Covers plan validation/defaults, k6 option/threshold compilation, histogram merge invariants,
 5s aggregation, a real k6 end-to-end run, OpenAPI import/auth detection, Excel cell layout,
 agent protocol, API routes (plans, ingest, summary, exports, schedules/webhooks), MCP JSON
-Patch, and web client/timeline helpers.
+Patch and catalog/tool-list parity, and web client/timeline helpers.
 
 ## Docs
 

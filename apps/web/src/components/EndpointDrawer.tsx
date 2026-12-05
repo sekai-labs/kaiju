@@ -236,23 +236,36 @@ export function EndpointDrawer({
               {errors.data && errors.data.items.length === 0 && <p className="text-xs text-slate-500">No error samples for this endpoint.</p>}
               {errors.data && errors.data.items.length > 0 && (
                 <div className="max-h-64 overflow-auto rounded-xl border border-white/5">
-                  <table className="w-full text-left text-[11px]">
+                  <table className="w-full min-w-[560px] text-left text-[11px]">
                     <thead className="sticky top-0 bg-slate-900 text-slate-400">
                       <tr>
                         <th className="px-2 py-2 font-medium">Time</th>
-                        <th className="px-2 py-2 font-medium">Status</th>
-                        <th className="px-2 py-2 font-medium">Code</th>
-                        <th className="px-2 py-2 font-medium">Snippet</th>
+                        <th className="px-2 py-2 font-medium" title="HTTP response status">HTTP status</th>
+                        <th className="px-2 py-2 font-medium" title="Protocol or client error code">Error code</th>
+                        <th className="px-2 py-2 font-medium">Sample</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
                       {errors.data.items.map((error: ErrorSample, index: number) => (
-                        <tr key={`${error.ts}-${index}`} className="text-slate-300">
+                        <tr key={`${error.ts}-${index}`} className="align-top text-slate-300">
                           <td className="whitespace-nowrap px-2 py-1.5 font-mono">{new Date(error.ts).toLocaleTimeString()}</td>
                           <td className="px-2 py-1.5 font-mono text-red-300">{error.status || "—"}</td>
                           <td className="px-2 py-1.5 font-mono">{error.errorCode ?? "—"}</td>
-                          <td className="max-w-[220px] truncate px-2 py-1.5 font-mono text-slate-400" title={error.snippet}>
-                            {error.snippet}
+                          <td className="px-2 py-1.5 font-mono text-slate-400">
+                            {error.snippet.trim() ? (
+                              <details className="group">
+                                <summary className="cursor-pointer text-sky-300 marker:text-slate-500 hover:text-sky-200">
+                                  <span className="line-clamp-2 max-w-[380px] whitespace-pre-wrap break-words text-left">
+                                    {error.snippet.trim()}
+                                  </span>
+                                </summary>
+                                <pre className="mt-1 max-h-48 max-w-[560px] overflow-auto whitespace-pre-wrap break-all rounded-md border border-white/10 bg-black/40 p-2 text-[11px] leading-relaxed text-slate-200">
+                                  {error.snippet}
+                                </pre>
+                              </details>
+                            ) : (
+                              "—"
+                            )}
                           </td>
                         </tr>
                       ))}

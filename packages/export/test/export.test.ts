@@ -498,8 +498,7 @@ describe("detailed benchmark Excel export", () => {
   it("writes the run banner, subtitle, metadata and KPI tiles", async () => {
     const workbook = await readBack(buffer);
     const sheet = workbook.getWorksheet("Stage A")!;
-    expect(cellText(sheet, 1, 1)).toContain("Stage A");
-    expect(cellText(sheet, 1, 1)).toContain("Sample API campaign");
+    expect(cellText(sheet, 1, 1)).toBe("API Benchmark Plan Report — 5 VUs @ 20 req/s (30s)");
     expect(cellText(sheet, 2, 1)).toContain("Target: http://localhost:4100");
     expect(cellText(sheet, 2, 1)).toContain("Environment: env-1");
     expect(cellText(sheet, 2, 1)).toContain("Build: abc1230");
@@ -588,6 +587,8 @@ describe("detailed benchmark Excel export", () => {
     expect(cellText(sheet, section + 2, 1)).toBe("None");
     expect(cellText(sheet, section + 2, 3)).toBe("No failures (0)");
     expect(findRow(sheet, 2, "/api/health")).toBeGreaterThan(0);
+    const zip = await JSZip.loadAsync(await buildWorkbook([run], { template: "benchmark" }));
+    expect(Object.keys(zip.files).filter((name) => /^xl\/charts\/chart\d+\.xml$/.test(name))).toHaveLength(3);
   });
 
   it("reconciles sampled failure statuses to the endpoint failure total", async () => {
@@ -625,6 +626,32 @@ describe("detailed benchmark Excel export", () => {
     expect(sheet.getCell(first, 4).value).toBe(40);
     expect(findRow(sheet, 1, "401")).toBe(-1);
     expect(sheet.getCell(first, 5).value).toBe(1);
+  });
+
+  it("keeps zero-status buckets distinct from timeouts", async () => {
+    const run = makeRun({ index: 0, label: "Zero status", stepIds: ["health"] });
+    const status = {
+      "200": { count: 90, category: "ok" },
+      timeout: { count: 5, category: "timeout" },
+      "0": { count: 5, category: "auth" },
+    };
+    const step = run.summary.steps.health;
+    step.requests = 100;
+    step.failures = 10;
+    step.errorRate = 10 / 100;
+    step.status = status;
+    run.summary.overall.requests = 100;
+    run.summary.overall.failures = 10;
+    run.summary.overall.errorRate = 10 / 100;
+    run.summary.overall.status = status;
+
+    const workbook = await readBack(await buildWorkbook([run], { template: "benchmark" }));
+    const sheet = workbook.getWorksheet("Zero status")!;
+    const row = findRow(sheet, 2, "/api/health");
+    const text = cellText(sheet, row, 13);
+    expect(text).toContain("timeout: 5 (timeout)");
+    expect(text).toContain("0: 5 (auth)");
+    expect(text).not.toContain("0: 5 (timeout)");
   });
 
   it("writes failure distribution rows with category fills", async () => {
@@ -690,12 +717,14 @@ describe("detailed benchmark Excel export", () => {
     expect(sheet.getCell(healthRow, 8).value).toBe(health.rps);
     expect(sheet.getCell(healthRow, 9).numFmt).toBe('#,##0.00" ms"');
     expect(sheet.getCell(healthRow, 12).numFmt).toBe("0.00%");
-    expect(cellText(sheet, healthRow, 13)).toContain('"200":');
+    expect(cellText(sheet, healthRow, 13)).toContain("200:");
+    expect(cellText(sheet, healthRow, 13)).toContain("(success)");
     expect(cellText(sheet, healthRow, 14)).toBe("None (0.00%)");
 
     expect(sheet.autoFilter).toBe(`A${header}:N${sheet.rowCount}`);
     const failingRow = findRow(sheet, 2, "/api/list-products");
-    expect(cellText(sheet, failingRow, 13)).toContain('"500":');
+    expect(cellText(sheet, failingRow, 13)).toContain("500:");
+    expect(cellText(sheet, failingRow, 13)).toContain("(server_error)");
     expect(cellText(sheet, failingRow, 14)).toContain("server_error");
     expect(sheet.getCell(failingRow, 6).fill).toMatchObject({
       type: "pattern",
@@ -718,6 +747,16 @@ describe("detailed benchmark Excel export", () => {
     const stageChart = await zip.file("xl/charts/chart3.xml")!.async("string");
     expect(stageChart).toContain("$C$11:$C$11");
     expect(stageChart).toContain("$D$11:$D$11");
+
+    for (const part of chartParts) {
+      const xml = await zip.file(part)!.async("string");
+      const catAx = xml.slice(xml.indexOf("<c:catAx>"), xml.indexOf("</c:catAx>"));
+      const valAx = xml.slice(xml.indexOf("<c:valAx>"), xml.indexOf("</c:valAx>"));
+      expect(catAx.indexOf("<c:title>")).toBeGreaterThan(0);
+      expect(catAx.indexOf("<c:title>")).toBeLessThan(catAx.indexOf("<c:crossAx"));
+      expect(valAx.indexOf("<c:title>")).toBeLessThan(valAx.indexOf("<c:numFmt"));
+      expect(valAx.indexOf("<c:numFmt")).toBeLessThan(valAx.indexOf("<c:crossAx"));
+    }
   });
 
   it("keeps the classic template available", async () => {

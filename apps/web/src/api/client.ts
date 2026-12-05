@@ -1,6 +1,7 @@
 import type {
   AgentDto,
   Annotation,
+  ApiTokenDto,
   AuditEntry,
   AuthProfileConfig,
   AuthProfileDto,
@@ -10,6 +11,7 @@ import type {
   CampaignDetail,
   CampaignInput,
   CampaignSummary,
+  CreatedApiToken,
   DataSheetDto,
   DataSheetImportResult,
   DataSheetInput,
@@ -23,6 +25,7 @@ import type {
   HistogramResult,
   Issue,
   LoginResponse,
+  McpInfo,
   MeResponse,
   OpenApiEndpoint,
   OpenApiImportResult,
@@ -562,6 +565,24 @@ export const api = {
 
   stopSuiteRun(id: string): Promise<SuiteRunDetail> {
     return request<SuiteRunDetail>(`/api/suite-runs/${id}/stop`, { method: "POST" });
+  },
+
+  /* ------------------------------- MCP --------------------------------- */
+
+  getMcpInfo(signal?: AbortSignal): Promise<McpInfo> {
+    return request<McpInfo>("/api/mcp/info", { signal });
+  },
+
+  listTokens(signal?: AbortSignal): Promise<{ items: ApiTokenDto[] }> {
+    return request<{ items: ApiTokenDto[] }>("/api/tokens", { signal });
+  },
+
+  createToken(body: { name: string; scopes?: Array<"read" | "write" | "run" | "mcp"> }): Promise<CreatedApiToken> {
+    return request<CreatedApiToken>("/api/tokens", { method: "POST", body });
+  },
+
+  revokeToken(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/tokens/${id}`, { method: "DELETE" });
   },
 
   /* ------------------------------ schedules ----------------------------- */

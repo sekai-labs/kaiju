@@ -3,6 +3,11 @@
 Base URL: `http://localhost:4000` (dev). All routes are JSON unless noted.
 Auth: `Authorization: Bearer <jwt | kaiju_api_token | agent_token>`.
 
+The browser does not call this origin directly. It talks to the API through same-origin
+`/api`, `/mcp` and `/healthz`; the web server (Vite's dev proxy or `apps/web/bff.ts`) forwards
+those paths to `KAIJU_API_URL`, which is read server-side. Direct API, CLI and agent clients
+keep using the API origin above.
+
 - **JWT**: returned by `POST /api/auth/login` and `/api/auth/register`. 7-day expiry.
 - **API token**: `kaiju_...`, created by `POST /api/tokens`. Used by CLI/MCP/CI.
 - **Agent token**: `agent_...`, returned once by `POST /api/agents/register`. Only agent routes and run ingest accept it.
@@ -281,9 +286,57 @@ approved.
 ## MCP
 
 `POST /mcp` implements Streamable HTTP (stateless, one server per request) using the same
-bearer tokens as the REST API. Tools include plan CRUD/validation, JSON Patch updates,
-OpenAPI import/endpoint listing, suites, runs, results, comparison, exports and schedules.
-Resources expose the plan/environment/auth/suite/campaign JSON Schemas and example plans.
+bearer tokens as the REST API. Every request carries the caller's token; no MCP session id is
+stored, and the route requires the `mcp` token scope. `GET /mcp` and `DELETE /mcp` return
+`405` with `allow: POST`.
+
+Authentication is bearer-token only. `/mcp` does not expose an OAuth authorization-server or
+callback flow; create a `kaiju_...` API token and send it in the `Authorization` header. Tokens
+use the standard routes (`GET`/`POST /api/tokens`, `DELETE /api/tokens/:id`); the value is
+returned once, and the list exposes the prefix, scopes, last-used time and revoked state.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/mcp/info` | authenticated (JWT or API token) catalog: `name`, `version`, `transport`, `stateless`, `endpoint`, `projectId`, `instructions`, `toolCount`, `groups`, `resources` |
+| POST | `/mcp` | Streamable HTTP JSON-RPC; requires the `mcp` scope |
+| GET | `/mcp` | `405`, stateless server has no stream/session to open |
+| DELETE | `/mcp` | `405`, no session to delete |
+
+`GET /api/mcp/info` response:
+
+```ts
+{
+  name: "kaiju", version: string, transport: "streamable-http", stateless: true,
+  endpoint: "/mcp", projectId: string, instructions: string, toolCount: 79,
+  groups: [{ id, label, description, tools: [{ name, title, description }] }],
+  resources: [{ uri, title, description }]
+}
+```
+
+The catalog has 79 tools in 11 groups and 6 resources:
+
+| Group (`id`) | Tools |
+| --- | --- |
+| Plans & versions (`plans`) | `list_plans`, `get_plan`, `create_plan`, `update_plan`, `validate_plan`, `add_group`, `add_step`, `list_plan_versions`, `pin_baseline`, `delete_plan` |
+| Runs & results (`runs`) | `run_plan`, `list_runs`, `get_run_status`, `get_run_status_full`, `get_results`, `get_timeline`, `get_steps`, `get_histogram`, `get_errors`, `get_run_logs`, `list_annotations`, `annotate_run`, `stop_run`, `compare_runs`, `export_run`, `list_exports`, `get_export` |
+| Approvals (`approvals`) | `list_approvals`, `approve_run`, `reject_run` |
+| Suites (`suites`) | `list_suites`, `get_suite`, `create_suite`, `run_suite`, `list_suite_runs`, `get_suite_run`, `stop_suite_run` |
+| Campaigns (`campaigns`) | `list_campaigns`, `get_campaign`, `create_campaign`, `stop_campaign` |
+| Environments & auth (`targets`) | `list_environments`, `get_environment`, `create_environment`, `update_environment`, `delete_environment`, `list_auth_profiles`, `get_auth_profile`, `set_auth`, `delete_auth_profile`, `list_auth_providers` |
+| Data sheets (`data`) | `list_data_sheets`, `get_data_sheet`, `create_data_sheet`, `update_data_sheet`, `delete_data_sheet`, `parse_csv` |
+| Schedules (`schedules`) | `list_schedules`, `create_schedule`, `update_schedule`, `trigger_schedule`, `get_schedule_webhook`, `delete_schedule` |
+| OpenAPI (`import`) | `import_openapi`, `list_openapi_sources`, `get_openapi_source`, `list_endpoints`, `resync_openapi`, `delete_openapi_source` |
+| Agents (`agents`) | `list_agents`, `register_agent` |
+| Access & project (`access`) | `list_tokens`, `create_token`, `revoke_token`, `get_project`, `get_settings`, `update_settings`, `update_project_settings`, `list_audit` |
+
+Resources: `kaiju://schemas/plan`, `kaiju://schemas/environment`,
+`kaiju://schemas/auth-profile`, `kaiju://schemas/suite`, `kaiju://schemas/campaign`, and
+`kaiju://examples/plan`.
+
+The sidebar **MCP** page (`/mcp-console`) renders this catalog and shows the same-origin
+endpoint (`window.location.origin + "/mcp"`). It also creates and revokes API tokens and runs
+an `initialize` handshake with the signed-in session (not with a client token). `/mcp` remains
+the transport endpoint; `/mcp-console` is the web page route.
 
 ```bash
 claude mcp add --transport http kaiju https://kaiju.example.com/mcp \

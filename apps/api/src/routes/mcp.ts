@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { createKaijuMcpServer } from "@kaiju/mcp";
+import { createKaijuMcpServer, MCP_RESOURCES, MCP_TOOL_GROUPS } from "@kaiju/mcp";
 import { authenticate, requireScope } from "../auth.js";
 import { config } from "../config.js";
 
@@ -10,6 +10,24 @@ function bearer(request: { headers: { authorization?: string } }): string {
 }
 
 export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
+  app.get("/api/mcp/info", { preHandler: authenticate }, async (request) => {
+    const toolCount = MCP_TOOL_GROUPS.reduce((total, group) => total + group.tools.length, 0);
+    return {
+      name: "kaiju",
+      version: "0.2.0",
+      transport: "streamable-http",
+      stateless: true,
+      endpoint: "/mcp",
+      projectId: request.auth!.projectId,
+      instructions:
+        "Use validate_plan before saving. Plans are immutable versions; edits create a new version. " +
+        "Run load only against authorized targets. Percentiles come from merged histograms, never averages.",
+      toolCount,
+      groups: MCP_TOOL_GROUPS,
+      resources: MCP_RESOURCES,
+    };
+  });
+
   app.get("/mcp", async (_request, reply) => {
     reply.header("allow", "POST");
     reply.code(405).send({

@@ -14,6 +14,7 @@ const NAV: Array<{ to: string; label: string; icon: IconName; end?: boolean }> =
   { to: "/environments", label: "Environments", icon: "environments" },
   { to: "/data", label: "Data", icon: "grid" },
   { to: "/agents", label: "Agents", icon: "agents" },
+  { to: "/mcp-console", label: "MCP", icon: "code" },
   { to: "/settings", label: "Settings", icon: "settings" },
 ];
 

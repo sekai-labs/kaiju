@@ -434,7 +434,7 @@ export function RunDetailPage() {
         <div className="run-main">
           <Panel
             title="Timeline"
-            subtitle="RPS, VUs, p95 latency and error rate on one shared axis. Drag the slider or scroll to select a range."
+            subtitle="RPS and VUs on the left; p95 latency (ms) and error rate (%) on separate right-hand axes. Drag the slider or scroll to select a range."
             actions={
               activeRange ? (
                 <Button size="sm" variant="ghost" icon={<Icon name="x" size={13} />} onClick={clearRange}>
@@ -467,9 +467,9 @@ export function RunDetailPage() {
                       {range.full ? " · full run" : ""}
                     </span>
                   ) : (
-                    <span className="muted">full run — no range selected</span>
+                    <span className="text-slate-400">full run — no range selected</span>
                   )}
-                  {activeRange && <span className="muted">endpoint table filtered by range</span>}
+                  {activeRange && <span className="text-slate-400">KPI values reflect the selected range; endpoint rows remain run-wide.</span>}
                 </div>
               </>
             )}
@@ -477,7 +477,7 @@ export function RunDetailPage() {
 
           <Panel
             title="Endpoints"
-            subtitle="Step-level aggregates from the computed summary. Expand a row for histograms, timing and error samples."
+            subtitle="Step-level aggregates from the computed summary. Open a row for histograms, timing and error samples."
             bodyClassName="endpoint-panel-body"
           >
             <EndpointTable

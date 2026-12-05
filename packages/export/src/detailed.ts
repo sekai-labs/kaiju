@@ -19,7 +19,7 @@ import { buildRawSheet } from "./workbook.js";
 const NAVY = "FF1B365D";
 const SLATE = "FF2C5282";
 const SECTION = "FF334155";
-const HEADER = "FF1F3864";
+const HEADER = "FF1B365D";
 const WHITE = "FFFFFFFF";
 const ZEBRA = "FFF8FAFC";
 const META_LABEL = "FFEBF3FA";
@@ -56,15 +56,18 @@ function put(
   column: number,
   value: Scalar,
   numFmt?: string,
-  options: { fill?: string; color?: string; bold?: boolean; align?: "left" | "right" | "center"; wrap?: boolean } = {},
+  options: { fill?: string; color?: string; bold?: boolean; align?: "left" | "right" | "center"; wrap?: boolean; size?: number } = {},
 ): ExcelJS.Cell {
   const cell = worksheet.getCell(row, column);
   cell.value = value;
   if (numFmt) cell.numFmt = numFmt;
   if (options.fill) cell.fill = fill(options.fill);
-  if (options.color || options.bold) {
-    cell.font = { bold: options.bold === true, color: { argb: options.color ?? "FF0F172A" } };
-  }
+  cell.font = {
+    name: "Calibri",
+    size: options.size ?? 10,
+    bold: options.bold === true,
+    color: { argb: options.color ?? "FF0F172A" },
+  };
   if (options.align || options.wrap) {
     cell.alignment = { horizontal: options.align ?? "left", vertical: "middle", wrapText: options.wrap === true };
   }
@@ -79,7 +82,7 @@ function bannerCell(worksheet: Worksheet, row: number, text: string, span: numbe
   worksheet.mergeCells(row, 1, row, Math.max(1, span));
   const cell = worksheet.getCell(row, 1);
   cell.value = text;
-  cell.font = { bold: true, size: 14, color: { argb: WHITE } };
+  cell.font = { name: "Calibri", bold: true, size: 14, color: { argb: WHITE } };
   cell.fill = fill(NAVY);
   cell.alignment = { horizontal: "left", vertical: "middle", indent: 1 };
   worksheet.getRow(row).height = height;
@@ -89,7 +92,7 @@ function subtitleCell(worksheet: Worksheet, row: number, text: string, span: num
   worksheet.mergeCells(row, 1, row, Math.max(1, span));
   const cell = worksheet.getCell(row, 1);
   cell.value = text;
-  cell.font = { size: 10, color: { argb: "FFF8FAFC" } };
+  cell.font = { name: "Calibri", size: 10, color: { argb: "FFF8FAFC" } };
   cell.fill = fill(SLATE);
   cell.alignment = { horizontal: "left", vertical: "middle", indent: 1 };
   worksheet.getRow(row).height = 20;
@@ -99,7 +102,7 @@ function sectionCell(worksheet: Worksheet, row: number, text: string, span: numb
   worksheet.mergeCells(row, 1, row, Math.max(1, span));
   const cell = worksheet.getCell(row, 1);
   cell.value = text;
-  cell.font = { bold: true, size: 10.5, color: { argb: WHITE } };
+  cell.font = { name: "Calibri", bold: true, size: 10.5, color: { argb: WHITE } };
   cell.fill = fill(SECTION);
   cell.alignment = { horizontal: "left", vertical: "middle", indent: 1 };
   worksheet.getRow(row).height = 22;
@@ -109,7 +112,7 @@ function headerCells(worksheet: Worksheet, row: number, headers: string[]): void
   headers.forEach((header, index) => {
     const cell = worksheet.getCell(row, index + 1);
     cell.value = header;
-    cell.font = { bold: true, size: 10, color: { argb: WHITE } };
+    cell.font = { name: "Calibri", bold: true, size: 10, color: { argb: WHITE } };
     cell.fill = fill(HEADER);
     cell.border = BORDER;
     cell.alignment = { horizontal: index === 0 ? "left" : "center", vertical: "middle", wrapText: true };
@@ -137,7 +140,9 @@ function categoryPalette(category: string): FillColor {
   }
   if (key === "rate_limit" || key === "client_error") return { bg: "FFFEF3C7", fg: "FF92400E" };
   if (key === "timeout") return { bg: "FFFFEDD5", fg: "FF9A3412" };
-  if (key === "transport_error" || key === "network") return { bg: "FFEDE9FE", fg: "FF5B21B6" };
+  if (key === "transport_error" || key === "transport" || key === "network") {
+    return { bg: "FFEDE9FE", fg: "FF5B21B6" };
+  }
   return { bg: "FFE2E8F0", fg: "FF334155" };
 }
 
@@ -166,6 +171,15 @@ function thresholdLabel(run: ExportRunData): string {
     .join(", ");
 }
 
+function categoryLabel(category: string): string {
+  if (category === "ok" || category === "2xx") return "success";
+  if (category === "3xx") return "redirect";
+  if (category === "4xx") return "client_error";
+  if (category === "5xx") return "server_error";
+  if (category === "no-response") return "no_response";
+  return category;
+}
+
 function statusJson(summary: ScopeSummary): string {
   const counts: Record<string, number> = {};
   for (const [key, value] of Object.entries(summary.status)) {
@@ -174,7 +188,20 @@ function statusJson(summary: ScopeSummary): string {
     counts[normalized] = (counts[normalized] ?? 0) + value.count;
   }
   if (summary.timeouts > 0 && counts.timeout === undefined) counts.timeout = summary.timeouts;
-  return JSON.stringify(counts);
+  const entries = Object.entries(counts).sort(([a], [b]) =>
+    a.localeCompare(b, undefined, { numeric: true }),
+  );
+  return `{${entries.map(([key, value]) => `"${key}": ${value}`).join(", ")}}`;
+}
+
+function statusText(summary: ScopeSummary): string {
+  const entries = Object.entries(summary.status)
+    .filter(([, value]) => value.count > 0)
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+  if (entries.length === 0) return "None";
+  return entries
+    .map(([key, value]) => `${normalizeStatus(key, value.category)}: ${value.count} (${categoryLabel(value.category)})`)
+    .join(", ");
 }
 
 function failureBreakdown(buckets: FailureCount[]): string {
@@ -184,7 +211,7 @@ function failureBreakdown(buckets: FailureCount[]): string {
     .filter((bucket) => bucket.count > 0)
     .map((bucket) => {
       const pct = (bucket.count / total) * 100;
-      return `${bucket.status} (${bucket.category}): ${bucket.count} (${pct.toFixed(2)}%)`;
+      return `${bucket.status} (${categoryLabel(bucket.category)}): ${bucket.count} (${pct.toFixed(2)}%)`;
     })
     .join(", ");
 }
@@ -235,7 +262,9 @@ interface FailureBucket {
 type FailureCount = Pick<FailureBucket, "status" | "category" | "count">;
 
 function normalizeStatus(status: string, category?: string): string {
-  if (status === "0" || category === "timeout") return "timeout";
+  // MetricsAggregator stores non-HTTP outcomes as their category and blocked
+  // requests as "0"/auth; only legacy summaries used "0" for timeouts.
+  if (status === "0" && category === "timeout") return "timeout";
   return status;
 }
 
@@ -345,6 +374,7 @@ function writeStageMetadata(worksheet: Worksheet, run: ExportRunData, overall: S
       color: "FF1E293B",
       bold: true,
       align: "left",
+      size: 9.5,
     });
     border(labelCell);
     const valueCell = put(worksheet, 3, valueCol, value, numFmt, {
@@ -386,6 +416,7 @@ function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: 
       bold: true,
       align: "center",
       wrap: true,
+      size: 9.5,
     });
     border(labelCell);
     worksheet.mergeCells(7, labelCol, 7, valueCol);
@@ -395,8 +426,9 @@ function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: 
       bold: true,
       align: "center",
     });
-    valueCell.font = { bold: true, size: 13, color: { argb: tile.fg } };
+    valueCell.font = { name: "Calibri", bold: true, size: 13, color: { argb: tile.fg } };
     border(valueCell);
+    valueCell.border = { ...BORDER, bottom: { style: "medium", color: { argb: BORDER_COLOR } } };
     for (const column of [labelCol, valueCol]) {
       border(worksheet.getCell(6, column));
       border(worksheet.getCell(7, column));
@@ -412,7 +444,7 @@ function writeFailureDistribution(
   totalFailures: number,
   startRow: number,
 ): { endRow: number; firstDataRow: number; lastDataRow: number; buckets: FailureBucket[] } {
-  sectionCell(worksheet, startRow, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY", 14);
+  sectionCell(worksheet, startRow, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY", 6);
   const headerRow = startRow + 1;
   headerCells(worksheet, headerRow, [
     "Status Code",
@@ -422,6 +454,7 @@ function writeFailureDistribution(
     "% of Total Failures",
     "Affected Endpoints",
   ]);
+  worksheet.getRow(headerRow).height = 24;
 
   const buckets = failureDistribution(endpoints);
   let row = headerRow + 1;
@@ -440,13 +473,13 @@ function writeFailureDistribution(
       const palette = categoryPalette(bucket.category);
       const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
       put(worksheet, row, 1, bucket.status, undefined, { fill: rowFill });
-      put(worksheet, row, 2, bucket.category, undefined, {
+      put(worksheet, row, 2, categoryLabel(bucket.category), undefined, {
         fill: palette.bg,
         color: palette.fg,
         bold: true,
         align: "center",
       });
-      put(worksheet, row, 3, `${bucket.status} (${bucket.category})`, undefined, { fill: rowFill });
+      put(worksheet, row, 3, `${bucket.status} (${categoryLabel(bucket.category)})`, undefined, { fill: rowFill });
       put(worksheet, row, 4, bucket.count, INT, { fill: rowFill, align: "right" });
       put(worksheet, row, 5, totalFailures > 0 ? bucket.count / totalFailures : 0, PCT, {
         fill: rowFill,
@@ -520,7 +553,7 @@ function writeEndpointTable(
       [summary.p95, MS, "right"],
       [summary.p99, MS, "right"],
       [share, PCT, "right"],
-      [statusJson(summary), undefined, "left"],
+      [statusText(summary), undefined, "left"],
       [failureBreakdown(endpoint.failureBuckets), undefined, "left"],
     ];
     values.forEach(([value, numFmt, align], valueIndex) => {
@@ -548,12 +581,11 @@ function buildDetailedStageSheet(
   const worksheet = workbook.addWorksheet(sheetName);
   const overall = run.summary.overall;
   const endpoints = endpointRows(run);
-  const namedStage = typeof run.run.cell?.stage === "string" && run.run.cell.stage.trim() !== "";
   const vus = targetVus(run, overall);
   const rps = targetRps(run);
-  const heading = namedStage
-    ? `${run.summary.planName} — ${label}`
-    : `${run.summary.planName} — ${vus} VUs${rps !== null ? ` @ ${rps} req/s` : ""} (${formatDuration(overall.durationSeconds)})`;
+  const heading = `API Benchmark Plan Report — ${vus > 0 ? `${vus} VUs` : "Load stage"}${
+    rps !== null ? ` @ ${rps} req/s` : ""
+  } (${formatDuration(overall.durationSeconds)})`;
 
   bannerCell(worksheet, 1, heading, 14);
   const subtitle = [
@@ -576,15 +608,18 @@ function buildDetailedStageSheet(
 
   setWidths(worksheet, [16, 39, 48, 16, 18, 18, 18, 20, 16, 16, 16, 22, 42, 46]);
 
-  if (distribution.buckets.length === 0) return null;
-  const categories = distribution.buckets.map((bucket) => `${bucket.status} (${bucket.category})`);
-  const values = distribution.buckets.map((bucket) => bucket.count);
+  const categories =
+    distribution.buckets.length === 0
+      ? ["No failures (0)"]
+      : distribution.buckets.map((bucket) => `${bucket.status} (${categoryLabel(bucket.category)})`);
+  const values = distribution.buckets.length === 0 ? [0] : distribution.buckets.map((bucket) => bucket.count);
+  const lastRow = distribution.buckets.length === 0 ? distribution.firstDataRow : distribution.lastDataRow;
   const series: ChartSeries = {
     name: "Failure Count",
     headerRow: 10,
     headerColumn: "D",
     firstRow: distribution.firstDataRow,
-    lastRow: distribution.lastDataRow,
+    lastRow,
     valueColumn: "D",
     categoryColumn: "C",
     categories,
@@ -597,8 +632,8 @@ function buildDetailedStageSheet(
     series: [series],
     anchorCol: 7,
     anchorRow: 8,
-    xTitle: "Category",
-    yTitle: "Failures",
+    xTitle: "HTTP Status / Error Category",
+    yTitle: "Failure Count",
     varyColors: true,
   };
 }
@@ -694,6 +729,7 @@ function buildDetailedComparisonSheet(
     "Peak p95 ms",
     "Peak p99 ms",
   ]);
+  worksheet.getRow(stageHeader).height = 26;
 
   let row = stageHeader + 1;
   const firstStageRow = row;
@@ -817,7 +853,7 @@ function buildDetailedComparisonSheet(
       anchorCol: 0,
       anchorRow: 18,
       xTitle: "Stage",
-      yTitle: "Requests",
+      yTitle: "Count",
     },
     {
       sheetIndex: 1,

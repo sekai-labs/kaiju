@@ -20,6 +20,7 @@ import { SuiteRunDetailPage } from "./pages/SuiteRunDetailPage";
 import { ImportPage } from "./pages/ImportPage";
 import { ExportsPage } from "./pages/ExportsPage";
 import { SchedulesPage } from "./pages/SchedulesPage";
+import { McpPage } from "./pages/McpPage";
 
 const PlanEditorPage = lazy(async () => ({ default: (await import("./pages/PlanEditorPage")).PlanEditorPage }));
 
@@ -90,6 +91,7 @@ export default function App() {
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="data" element={<DataPage />} />
         <Route path="agents" element={<AgentsPage />} />
+        <Route path="mcp-console" element={<McpPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="*" element={<NotFound />} />
       </Route>

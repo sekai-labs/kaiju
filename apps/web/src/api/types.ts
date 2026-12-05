@@ -17,6 +17,59 @@ export interface ProjectSummary {
   slug: string;
 }
 
+/* --------------------------------- MCP ----------------------------------- */
+
+export interface ApiTokenDto {
+  id: string;
+  name: string;
+  prefix: string;
+  scopes: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface CreatedApiToken {
+  id: string;
+  name: string;
+  token: string;
+  scopes: string[];
+  createdAt: string;
+  note: string;
+}
+
+export interface McpToolInfo {
+  name: string;
+  title: string;
+  description: string;
+}
+
+export interface McpToolGroup {
+  id: string;
+  label: string;
+  description: string;
+  tools: McpToolInfo[];
+}
+
+export interface McpResourceInfo {
+  uri: string;
+  title: string;
+  description: string;
+}
+
+export interface McpInfo {
+  name: string;
+  version: string;
+  transport: string;
+  stateless: boolean;
+  endpoint: string;
+  projectId: string;
+  instructions: string;
+  toolCount: number;
+  groups: McpToolGroup[];
+  resources: McpResourceInfo[];
+}
+
 export interface LoginResponse {
   user: User;
   token: string;
