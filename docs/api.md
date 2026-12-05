@@ -87,17 +87,17 @@ EnvironmentDto:
   createdAt, updatedAt }
 ```
 
-Auth selection precedence is `step.authProfile` → plan `authProfile` → environment default.
-A run can pass `authProfile` to override the plan-level profile. Suites accept a suite-level
-`authProfile` plus per-item `authProfile`; the item wins, and step-level profiles still win
-inside the plan. Referenced profiles are resolved by name within the same project and an
-unknown name rejects run creation with `400`.
+Auth selection precedence is `step.authProfile` → suite item `authProfile` → suite `authProfile`
+→ plan `authProfile` → environment default. A suite/item override is materialized as the
+plan-level profile in that item's run snapshot; step profiles still win. A run can pass
+`authProfile` to override the plan-level profile. Referenced profiles are resolved by name
+within the same project and an unknown name rejects run creation with `400`.
 
 ## Runs
 
 | Method | Path | Notes |
 | --- | --- | --- |
-| POST | `/api/runs` | `{planVersionId, environmentId?, overrides?, distribution?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. `distribution` defaults to the plan's distribution; `{mode:'single'\|'all'\|'agents', agentIds?, labels?, shards?}`. Applies guardrails, stores encrypted env snapshot, queues the run (or `pending` above the approval threshold). |
+| POST | `/api/runs` | `{planVersionId, environmentId?, authProfile?, overrides?, distribution?, buildSha?, labels?, mode?, cell?, campaignId?, suiteId?}` → RunDto. `authProfile` overrides the plan-level profile (step profiles still win). `distribution` defaults to the plan's distribution; `{mode:'single'\|'all'\|'agents', agentIds?, labels?, shards?}`. Applies guardrails, stores encrypted env snapshot, queues the run (or `pending` above the approval threshold). |
 | GET | `/api/runs` | `?planId&campaignId&status&limit&offset` → `{items,total}`; status includes `pending` |
 | GET | `/api/runs/:id` | `{run, summary, comparison, annotations}` |
 | GET | `/api/runs/:id/summary` | `RunSummary` (shape below) |

@@ -133,10 +133,12 @@ the reported failure count instead of inflating past 100%.
 ## D25 — Named auth profiles resolve per step and suite
 Runs snapshot every project auth profile referenced by the plan, including block, setup and
 teardown steps, plus the environment default. Resolution is
-`step.authProfile` → plan `authProfile` → environment default. A run-level override replaces the
-plan profile; a suite-level profile applies to each item unless the item overrides it. The
-runner keeps independent token/extract state per profile name so one profile cannot overwrite
-another's token. Unknown names fail run creation instead of silently running unauthenticated.
+`step.authProfile` → suite item `authProfile` → suite `authProfile` → plan `authProfile` →
+environment default. A suite/item override is materialized as the plan-level profile in that
+item's run snapshot; step profiles still win. A run-level override replaces the plan profile.
+The runner keeps independent token/extract state per profile name so one profile cannot
+overwrite another's token. Unknown names fail run creation instead of silently running
+unauthenticated.
 
 ## D26 — The 1-minute rollup carries request bytes
 `metric_rollup_1m` is recreated in migration 009 with `sum(request_bytes)`. The base

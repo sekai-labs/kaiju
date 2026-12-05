@@ -40,7 +40,7 @@ begin
   end if;
 exception
   when others then
-    -- Older Timescale versions may not support every policy option; the base
-    -- tables remain fully usable without the rollup.
-    raise notice 'Timescale continuous aggregate skipped: %', sqlerrm;
+    -- Do not mark the migration applied when the rollup could not be rebuilt.
+    raise notice 'Timescale continuous aggregate rebuild failed: %', sqlerrm;
+    raise;
 end $$;

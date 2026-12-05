@@ -189,7 +189,8 @@ target entered as `200` means `200 RPS` (`12,000 RPM`), not `200 RPM`.
 
 Plan steps can select a named auth profile in the visual editor or JSON (`authProfile`). Steps
 inherit the plan profile, which inherits the environment default; `auth: false` still disables
-auth for a step. Suites expose a suite-level profile and a per-item override.
+auth for a step. Suites set a suite-level profile and optionally override it per item; item and
+suite overrides replace the plan-level profile for that run, while step profiles still win.
 
 Importing writes a new plan version. Re-sync shows added/removed endpoints and warnings for
 removed endpoints still referenced by plan steps.
