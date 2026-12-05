@@ -81,7 +81,7 @@ export function RunDetailPage() {
   useEffect(() => {
     if (!runId) return;
     const status = data?.detail.run.status;
-    if (status !== "queued" && status !== "running") return;
+    if (!status || status === "completed" || status === "failed" || status === "cancelled") return;
     const controller = new AbortController();
     streamAbort.current?.abort();
     streamAbort.current = controller;

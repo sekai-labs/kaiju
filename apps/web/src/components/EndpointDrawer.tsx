@@ -120,12 +120,13 @@ export function EndpointDrawer({
   onClose: () => void;
 }) {
   const histogram = useResource(
-    async (signal) => (step ? api.getHistogram(runId, { stepId: step.stepId }, signal) : null),
-    [runId, step?.stepId, step?.requests],
+    async (signal) => (open && step ? api.getHistogram(runId, { stepId: step.stepId }, signal) : null),
+    [runId, open ? step?.stepId : null, open ? step?.requests : null],
   );
   const errors = useResource(
-    async (signal) => (step ? api.getErrors(runId, { stepId: step.stepId, limit: 50 }, signal) : { items: [] }),
-    [runId, step?.stepId, step?.requests],
+    async (signal) =>
+      open && step ? api.getErrors(runId, { stepId: step.stepId, limit: 50 }, signal) : { items: [] },
+    [runId, open ? step?.stepId : null, open ? step?.requests : null],
   );
   const option = useMemo(
     () => (histogram.data ? buildHistogramOption(histogram.data.histogram) : null),
@@ -205,7 +206,7 @@ export function EndpointDrawer({
 
             <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-4">
               <h4 className="text-sm font-semibold text-slate-100">Latency distribution</h4>
-              {histogram.loading && <div className="mt-3 h-40 animate-pulse rounded-xl bg-white/5" />}
+              {histogram.loading && !histogram.data && <div className="mt-3 h-40 animate-pulse rounded-xl bg-white/5" />}
               {histogram.error !== null && <p className="mt-2 text-xs text-red-300">Histogram unavailable.</p>}
               {histogram.data && option && (
                 <>

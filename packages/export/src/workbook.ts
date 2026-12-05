@@ -151,7 +151,7 @@ function buildStageSheet(
 ): ChartSpec | null {
   const worksheet = workbook.addWorksheet(sheetName);
   const overall = run.summary.overall;
-  const span = 10;
+  const span = 11;
 
   titleRow(worksheet, 1, `${label} — ${run.summary.planName}`, span);
 
@@ -597,7 +597,7 @@ export function buildRawSheet(
   limit: number,
 ): void {
   const worksheet = workbook.addWorksheet("Raw");
-  titleRow(worksheet, 1, "Raw — per-run / group / step summary rows", 23);
+  titleRow(worksheet, 1, "Raw — per-run / group / step summary rows", 24);
   headerRow(worksheet, 2, [
     "Stage",
     "Run ID",
