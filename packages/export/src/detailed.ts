@@ -197,11 +197,17 @@ function statusJson(summary: ScopeSummary): string {
 function statusText(summary: ScopeSummary): string {
   const entries = Object.entries(summary.status)
     .filter(([, value]) => value.count > 0)
-    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
+    .map(([key, value]) => ({
+      key: normalizeStatus(key, value.category),
+      count: value.count,
+      category: value.category,
+    }));
+  if (summary.timeouts > 0 && !entries.some((entry) => entry.key === "timeout")) {
+    entries.push({ key: "timeout", count: summary.timeouts, category: "timeout" });
+  }
+  entries.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
   if (entries.length === 0) return "None";
-  return entries
-    .map(([key, value]) => `${normalizeStatus(key, value.category)}: ${value.count} (${categoryLabel(value.category)})`)
-    .join(", ");
+  return entries.map((entry) => `${entry.key}: ${entry.count} (${categoryLabel(entry.category)})`).join(", ");
 }
 
 function failureBreakdown(buckets: FailureCount[]): string {

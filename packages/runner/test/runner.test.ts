@@ -444,4 +444,22 @@ describe("metric aggregation and summaries", () => {
     expect(sample).toMatchObject({ category: "timeout", status: 0, stepId: "create-order" });
     expect(sample?.snippet).toBe("upstream timeout");
   });
+
+  it("keeps error snippets up to the API cap", () => {
+    const aggregator = new MetricsAggregator("run-5");
+    const start = "2026-12-04T13:05:00.000Z";
+    aggregator.addPoint(
+      point("kaiju_error_sample", 1, {
+        step_id: "create-order",
+        kaiju_group: "checkout",
+        phase: "test",
+        status: "500",
+        error_category: "5xx",
+        endpoint: "POST /orders",
+        snippet: "x".repeat(2500),
+      }, start),
+    );
+    const windows = aggregator.flushAll(Date.parse(start) + 5_000);
+    expect(windows[0]?.errorSamples[0]?.snippet).toHaveLength(2000);
+  });
 });

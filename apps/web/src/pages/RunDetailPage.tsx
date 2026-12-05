@@ -434,7 +434,7 @@ export function RunDetailPage() {
         <div className="run-main">
           <Panel
             title="Timeline"
-            subtitle="RPS and VUs on the left; p95 latency (ms) and error rate (%) on separate right-hand axes. Drag the slider or scroll to select a range."
+            subtitle="RPS and VUs on the left; p95 latency (ms) and error rate (%) on separate right-hand axes. Select a range to count error samples; KPIs and endpoint aggregates stay run-wide."
             actions={
               activeRange ? (
                 <Button size="sm" variant="ghost" icon={<Icon name="x" size={13} />} onClick={clearRange}>
@@ -469,7 +469,7 @@ export function RunDetailPage() {
                   ) : (
                     <span className="text-slate-400">full run — no range selected</span>
                   )}
-                  {activeRange && <span className="text-slate-400">KPI values reflect the selected range; endpoint rows remain run-wide.</span>}
+                  {activeRange && <span className="text-slate-400">Range scopes the error-sample count below; KPIs and endpoint aggregates stay run-wide.</span>}
                 </div>
               </>
             )}

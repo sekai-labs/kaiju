@@ -262,7 +262,7 @@ export class MetricsAggregator {
       errorCode: tag(tags, "error_code") ?? null,
       method: tag(tags, "method") ?? null,
       endpoint: tag(tags, "endpoint") ?? null,
-      snippet: (tag(tags, "snippet") ?? "").slice(0, 240),
+      snippet: (tag(tags, "snippet") ?? "").slice(0, 2000),
     };
     const key = `${phase}:${start}`;
     const list = this.errors.get(key);

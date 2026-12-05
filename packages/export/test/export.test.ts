@@ -654,6 +654,32 @@ describe("detailed benchmark Excel export", () => {
     expect(text).not.toContain("0: 5 (timeout)");
   });
 
+  it("adds timeouts to readable status text when the status map omits them", async () => {
+    const run = makeRun({ index: 0, label: "Timeout fallback", stepIds: ["health"] });
+    const status = {
+      "200": { count: 90, category: "ok" },
+      "500": { count: 5, category: "5xx" },
+    };
+    const step = run.summary.steps.health;
+    step.requests = 100;
+    step.failures = 10;
+    step.timeouts = 5;
+    step.errorRate = 10 / 100;
+    step.status = status;
+    run.summary.overall.requests = 100;
+    run.summary.overall.failures = 10;
+    run.summary.overall.timeouts = 5;
+    run.summary.overall.errorRate = 10 / 100;
+    run.summary.overall.status = status;
+
+    const workbook = await readBack(await buildWorkbook([run], { template: "benchmark" }));
+    const sheet = workbook.getWorksheet("Timeout fallback")!;
+    const row = findRow(sheet, 2, "/api/health");
+    const text = cellText(sheet, row, 13);
+    expect(text).toContain("timeout: 5 (timeout)");
+    expect(text).toContain("500: 5 (server_error)");
+  });
+
   it("writes failure distribution rows with category fills", async () => {
     const workbook = await readBack(buffer);
     const sheet = workbook.getWorksheet("Stage A")!;

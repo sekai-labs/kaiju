@@ -456,7 +456,7 @@ function processStepResponse(request, response) {
       error_code: String(response.error_code || ""),
       method: step.method,
       endpoint: step.method + " " + step.path,
-      snippet: String(response.body || "").replace(/\s+/g, " ").slice(0, 200),
+      snippet: String(response.body || "").replace(/\s+/g, " ").slice(0, 2000),
     });
   }
 
