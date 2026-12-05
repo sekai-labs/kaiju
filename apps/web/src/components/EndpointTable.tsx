@@ -57,7 +57,7 @@ export function EndpointTable({
   const [sortKey, setSortKey] = useState<SortKey>("requests");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [filter, setFilter] = useState("");
-  const [selected, setSelected] = useState<{ step: StepRow; method: string | null; path: string | null; groupName: string | null } | null>(null);
+  const [selected, setSelected] = useState<{ step: StepRow; method: string | null; path: string | null; groupName: string | null; feature: string | null } | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const decorated = useMemo(
@@ -78,6 +78,7 @@ export function EndpointTable({
         context.step?.method ?? "",
         context.step?.path ?? "",
         context.groupName ?? "",
+        context.feature ?? "",
         context.blockName ?? "",
       ]
         .join(" ")
@@ -185,13 +186,19 @@ export function EndpointTable({
                     method={context.step?.method ?? null}
                     path={context.step?.path ?? null}
                     groupName={context.groupName}
+                    feature={context.feature}
                     open={open}
                     onToggle={() => {
+                      if (drawerOpen && selected?.step.stepId === step.stepId) {
+                        setDrawerOpen(false);
+                        return;
+                      }
                       setSelected({
                         step,
                         method: context.step?.method ?? null,
                         path: context.step?.path ?? null,
                         groupName: context.groupName,
+                        feature: context.feature,
                       });
                       setDrawerOpen(true);
                     }}
@@ -205,10 +212,11 @@ export function EndpointTable({
       <EndpointDrawer
         runId={runId}
         open={drawerOpen}
-        step={selected?.step ?? null}
+        step={steps.find((candidate) => candidate.stepId === selected?.step.stepId) ?? selected?.step ?? null}
         method={selected?.method ?? null}
         path={selected?.path ?? null}
         groupName={selected?.groupName ?? null}
+        feature={selected?.feature ?? null}
         onClose={() => setDrawerOpen(false)}
       />
     </div>
@@ -220,6 +228,7 @@ function EndpointRow({
   method,
   path,
   groupName,
+  feature,
   open,
   onToggle,
 }: {
@@ -227,11 +236,22 @@ function EndpointRow({
   method: string | null;
   path: string | null;
   groupName: string | null;
+  feature: string | null;
   open: boolean;
   onToggle: () => void;
 }) {
   return (
-    <tr className={classNames(open && "row-open", "cursor-pointer")} onClick={onToggle}>
+    <tr
+      className={classNames(open && "row-open", "cursor-pointer")}
+      tabIndex={0}
+      onClick={onToggle}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onToggle();
+        }
+      }}
+    >
       <td className="cell-endpoint">
         <div className="endpoint-line">
           {method && <span className={classNames("method-tag", `method-${method.toLowerCase()}`)}>{method}</span>}
@@ -239,7 +259,7 @@ function EndpointRow({
         </div>
         <span className="cell-sub">
           {step.stepId}
-          {groupName ? ` · ${groupName}` : ""}
+          {feature ? ` · ${feature}` : groupName ? ` · ${groupName}` : ""}
         </span>
       </td>
       <td className="num mono">{formatInt(step.requests)}</td>
@@ -255,7 +275,7 @@ function EndpointRow({
           type="button"
           className="icon-btn"
           aria-expanded={open}
-          aria-label={`Open ${step.stepId} details`}
+          aria-label={open ? `Close ${step.stepId} details` : `Open ${step.stepId} details`}
           onClick={(event) => {
             event.stopPropagation();
             onToggle();

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { basicSetup } from "codemirror";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { json, jsonParseLinter } from "@codemirror/lang-json";
@@ -8,6 +8,8 @@ import { autocompletion, type Completion, type CompletionContext } from "@codemi
 import { linter, lintGutter } from "@codemirror/lint";
 
 type JsonSchema = Record<string, unknown>;
+
+const externalChange = Annotation.define<boolean>();
 
 function collectCompletions(schema: JsonSchema | null): Completion[] {
   if (!schema) return [];
@@ -113,7 +115,9 @@ export function JsonEditor({
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ "aria-label": label }),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) onChangeRef.current?.(update.state.doc.toString());
+        if (update.docChanged && !update.transactions.some((tr) => tr.annotation(externalChange))) {
+          onChangeRef.current?.(update.state.doc.toString());
+        }
       }),
       keymap.of([...defaultKeymap, indentWithTab]),
       EditorState.readOnly.of(readOnly),
@@ -144,7 +148,12 @@ export function JsonEditor({
     if (!view) return;
     const current = view.state.doc.toString();
     if (current === value) return;
-    view.dispatch({ changes: { from: 0, to: current.length, insert: value } });
+    const anchor = Math.min(view.state.selection.main.head, value.length);
+    view.dispatch({
+      changes: { from: 0, to: current.length, insert: value },
+      selection: { anchor },
+      annotations: externalChange.of(true),
+    });
   }, [value]);
 
   return (

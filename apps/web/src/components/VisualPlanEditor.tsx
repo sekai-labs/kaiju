@@ -139,6 +139,7 @@ export function VisualPlanEditor({
       ...(group.tags ? { tags: group.tags } : {}),
       ...(group.thinkTime ? { thinkTime: group.thinkTime } : {}),
       ...(group.dataset ? { dataset: group.dataset } : {}),
+      ...(group.feature ? { feature: group.feature } : {}),
       ...(group.matrix ? { matrix: true } : {}),
     };
     for (const field of EXECUTOR_FIELDS[executor] ?? []) {

@@ -57,7 +57,7 @@ function mergeStats(target: ScopeStats, source: ScopeStats): void {
   target.timing.waiting += source.timing.waiting;
   target.timing.receiving += source.timing.receiving;
   target.timingCount += source.timingCount;
-  target.requestBytes += source.requestBytes;
+  target.requestBytes += source.requestBytes ?? 0;
   target.responseBytes += source.responseBytes;
   target.responseCount += source.responseCount;
   const status = new Map(target.status.map((entry) => [entry.key, entry]));
@@ -97,7 +97,7 @@ function statsFromRow(row: MetricRow): ScopeStats {
       receiving: Number(row.timing_receiving),
     },
     timingCount: row.timing_count,
-    requestBytes: Number(row.request_bytes),
+    requestBytes: Number(row.request_bytes ?? 0),
     responseBytes: Number(row.response_bytes),
     responseCount: row.response_count,
     status: Array.isArray(row.status) ? row.status : [],
@@ -193,7 +193,7 @@ export async function ingestBatch(runId: string, agentId: string | null, body: u
             stats.timing.waiting,
             stats.timing.receiving,
             stats.timingCount,
-            Math.round(stats.requestBytes),
+            Math.round(stats.requestBytes ?? 0),
             Math.round(stats.responseBytes),
             stats.responseCount,
             JSON.stringify(stats.status),

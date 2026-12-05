@@ -259,26 +259,34 @@ export interface StepContext {
   step: PlanStep | null;
   groupName: string | null;
   blockName: string | null;
+  feature: string | null;
 }
 
 /** Locate a step definition (inline or inside a reused block) by step id. */
 export function findStepContext(plan: PlanJson | null | undefined, stepId: string): StepContext {
-  if (!plan) return { step: null, groupName: null, blockName: null };
+  if (!plan) return { step: null, groupName: null, blockName: null, feature: null };
   for (const group of plan.groups) {
     for (const ref of group.steps) {
       if (!isBlockRef(ref) && ref.id === stepId) {
-        return { step: ref, groupName: group.name ?? group.id, blockName: null };
+        return { step: ref, groupName: group.name ?? group.id, blockName: null, feature: group.feature ?? null };
       }
       if (isBlockRef(ref)) {
         const block = (plan.blocks ?? []).find((candidate) => candidate.id === ref.block);
         const step = block?.steps.find((candidate) => candidate.id === stepId);
-        if (step) return { step, groupName: group.name ?? group.id, blockName: block?.name ?? block?.id ?? null };
+        if (step) {
+          return {
+            step,
+            groupName: group.name ?? group.id,
+            blockName: block?.name ?? block?.id ?? null,
+            feature: group.feature ?? null,
+          };
+        }
       }
     }
   }
   for (const block of plan.blocks ?? []) {
     const step = block.steps.find((candidate) => candidate.id === stepId);
-    if (step) return { step, groupName: null, blockName: block.name ?? block.id };
+    if (step) return { step, groupName: null, blockName: block.name ?? block.id, feature: null };
   }
-  return { step: null, groupName: null, blockName: null };
+  return { step: null, groupName: null, blockName: null, feature: null };
 }

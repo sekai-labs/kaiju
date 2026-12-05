@@ -61,6 +61,7 @@ export function RunDetailPage() {
   const [approvalError, setApprovalError] = useState<unknown>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [liveAt, setLiveAt] = useState<string | null>(null);
+  const [liveDisconnected, setLiveDisconnected] = useState(false);
   const setBundle = bundle.setData;
   const streamAbort = useRef<AbortController | null>(null);
 
@@ -68,7 +69,8 @@ export function RunDetailPage() {
   const timeline = data?.timeline ?? [];
   const run = data?.detail.run;
   const shards = run?.shards ?? [];
-  const summary = data?.detail.summary ?? null;
+  const summary =
+    data?.detail.summary && data.detail.summary.overall.requests > 0 ? data.detail.summary : null;
   const comparison = data?.detail.comparison ?? null;
   const steps = data?.steps ?? [];
 
@@ -78,46 +80,65 @@ export function RunDetailPage() {
 
   useEffect(() => {
     if (!runId) return;
+    const status = data?.detail.run.status;
+    if (status !== "queued" && status !== "running") return;
     const controller = new AbortController();
     streamAbort.current?.abort();
     streamAbort.current = controller;
-    api
-      .streamRun(
-        runId,
-        (snapshot) => {
-          setLiveAt(snapshot.serverTime);
-          setBundle((previous) => {
-            if (!previous) return previous;
-            const summary = snapshot.summary ?? previous.detail.summary;
-            const steps = summary
-              ? Object.entries(summary.steps)
-                  .map(([stepId, step]) => ({ ...step, stepId }))
-                  .sort((a, b) => b.requests - a.requests)
-              : previous.steps;
-            return {
-              detail: {
-                ...previous.detail,
-                run: {
-                  ...previous.detail.run,
-                  status: snapshot.status,
-                  verdict: snapshot.verdict,
-                  cancelRequested: snapshot.cancelRequested,
-                },
-                summary,
-              },
-              timeline: snapshot.points,
-              steps,
-            };
-          });
-        },
-        controller.signal,
-      )
-      .catch((cause: unknown) => {
-        if (cause instanceof DOMException && cause.name === "AbortError") return;
-        // The initial REST fetch still provides a complete snapshot; the stream retries on navigation.
-      });
-    return () => controller.abort();
-  }, [runId, setBundle]);
+    let cancelled = false;
+    let attempt = 0;
+
+    const connect = async () => {
+      while (!cancelled && !controller.signal.aborted) {
+        try {
+          await api.streamRun(
+            runId,
+            (snapshot) => {
+              setLiveAt(snapshot.serverTime);
+              setLiveDisconnected(false);
+              setBundle((previous) => {
+                if (!previous) return previous;
+                const summary = snapshot.summary ?? previous.detail.summary;
+                const steps = summary
+                  ? Object.entries(summary.steps)
+                      .map(([stepId, step]) => ({ ...step, stepId }))
+                      .sort((a, b) => b.requests - a.requests)
+                  : previous.steps;
+                return {
+                  detail: {
+                    ...previous.detail,
+                    run: {
+                      ...previous.detail.run,
+                      status: snapshot.status,
+                      verdict: snapshot.verdict,
+                      cancelRequested: snapshot.cancelRequested,
+                    },
+                    summary,
+                  },
+                  timeline: snapshot.points,
+                  steps,
+                };
+              });
+            },
+            controller.signal,
+          );
+          return;
+        } catch (cause: unknown) {
+          if (cancelled || controller.signal.aborted) return;
+          if (cause instanceof DOMException && cause.name === "AbortError") return;
+          attempt += 1;
+          setLiveDisconnected(true);
+          if (attempt >= 6) return;
+          await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 500 * 2 ** attempt)));
+        }
+      }
+    };
+    void connect();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [runId, data?.detail.run.status, setBundle]);
 
   const timelineOption = useMemo(() => buildTimelineOption(timeline), [timeline]);
   const activeRange = range && !range.full ? range : null;
@@ -234,9 +255,14 @@ export function RunDetailPage() {
                 {liveAt && <span className="font-mono opacity-70">{formatTime(liveAt)}</span>}
               </span>
             )}
+            {active && liveDisconnected && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                Reconnecting…
+              </span>
+            )}
             <VerdictBadge verdict={summary?.verdict.status ?? run.verdict} />
             <ApprovalBadge required={run.approvalRequired} />
-            <GeneratorBadge limited={!active && (run.generatorLimited || Boolean(summary?.generatorLimited))} />
+            {!active && <GeneratorBadge limited={run.generatorLimited || Boolean(summary?.generatorLimited)} />}
             {run.planId && (
               <Link to={`/plans/${run.planId}`} className="meta-link">
                 {run.planName ?? "plan"} <span className="mono">v{run.planVersion ?? "?"}</span>
@@ -412,7 +438,7 @@ export function RunDetailPage() {
             actions={
               activeRange ? (
                 <Button size="sm" variant="ghost" icon={<Icon name="x" size={13} />} onClick={clearRange}>
-                  Reset range
+                  Reset zoom
                 </Button>
               ) : undefined
             }

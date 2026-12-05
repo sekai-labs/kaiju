@@ -1,27 +1,21 @@
 import { useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/client";
 import type { ErrorSample, StepRow, TimingAverages } from "../api/types";
 import { useResource } from "../hooks/useResource";
 import { EChart } from "./EChart";
 import { Icon } from "./Icon";
 import { buildHistogramOption } from "../lib/charts";
-import { formatInt, formatMs, formatPercent } from "../lib/format";
+import { formatBytes, formatInt, formatMs, formatPercent } from "../lib/format";
 
 const PHASES: Array<{ key: keyof TimingAverages; label: string; color: string; hint: string }> = [
-  { key: "blocked", label: "Queue", color: "bg-slate-500", hint: "time waiting for a free connection slot" },
+  { key: "blocked", label: "Blocked", color: "bg-slate-500", hint: "time waiting for a free connection slot" },
   { key: "connecting", label: "TCP", color: "bg-sky-500", hint: "TCP three-way handshake" },
   { key: "tls", label: "TLS", color: "bg-violet-500", hint: "TLS negotiation" },
   { key: "sending", label: "Send", color: "bg-amber-500", hint: "request upload" },
   { key: "waiting", label: "TTFB", color: "bg-orange-500", hint: "server processing until first byte" },
   { key: "receiving", label: "Receive", color: "bg-emerald-500", hint: "response download" },
 ];
-
-function formatBytes(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  if (value < 1024) return `${Math.round(value)} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 function RequestWaterfall({ step }: { step: StepRow }) {
   const timing = step.timing;
@@ -68,12 +62,12 @@ function RequestWaterfall({ step }: { step: StepRow }) {
 
       <div className="mt-4 grid grid-cols-2 gap-2">
         <div className="rounded-xl border border-white/5 bg-slate-950/40 px-3 py-2">
-          <div className="text-[11px] uppercase tracking-wide text-slate-400">Request payload</div>
+          <div className="text-[11px] uppercase tracking-wide text-slate-400">Request body</div>
           <div className="mt-1 font-mono text-sm text-amber-300">{formatBytes(step.requestSizeAvg)} avg</div>
           <div className="text-[11px] text-slate-500">{formatBytes(step.requestBytes)} total</div>
         </div>
         <div className="rounded-xl border border-white/5 bg-slate-950/40 px-3 py-2">
-          <div className="text-[11px] uppercase tracking-wide text-slate-400">Response payload</div>
+          <div className="text-[11px] uppercase tracking-wide text-slate-400">Response body</div>
           <div className="mt-1 font-mono text-sm text-emerald-300">{formatBytes(step.responseSizeAvg)} avg</div>
           <div className="text-[11px] text-slate-500">{formatBytes(step.responseBytes)} total</div>
         </div>
@@ -90,9 +84,9 @@ function StatusChips({ status }: { status: StepRow["status"] }) {
         <span
           key={key}
           className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[11px] ${
-            entry.category.startsWith("2")
+            key.startsWith("2")
               ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-              : entry.category.startsWith("3")
+              : key.startsWith("3")
                 ? "border-sky-500/30 bg-sky-500/10 text-sky-300"
                 : "border-red-500/30 bg-red-500/10 text-red-300"
           }`}
@@ -113,6 +107,7 @@ export function EndpointDrawer({
   method,
   path,
   groupName,
+  feature,
   onClose,
 }: {
   runId: string;
@@ -121,15 +116,16 @@ export function EndpointDrawer({
   method: string | null;
   path: string | null;
   groupName: string | null;
+  feature: string | null;
   onClose: () => void;
 }) {
   const histogram = useResource(
     async (signal) => (step ? api.getHistogram(runId, { stepId: step.stepId }, signal) : null),
-    [runId, step?.stepId],
+    [runId, step?.stepId, step?.requests],
   );
   const errors = useResource(
     async (signal) => (step ? api.getErrors(runId, { stepId: step.stepId, limit: 50 }, signal) : { items: [] }),
-    [runId, step?.stepId],
+    [runId, step?.stepId, step?.requests],
   );
   const option = useMemo(
     () => (histogram.data ? buildHistogramOption(histogram.data.histogram) : null),
@@ -149,7 +145,7 @@ export function EndpointDrawer({
     };
   }, [open, onClose]);
 
-  return (
+  return createPortal(
     <div className={`fixed inset-0 z-50 ${open ? "pointer-events-auto" : "pointer-events-none"}`} aria-hidden={!open}>
       <div
         className={`absolute inset-0 bg-slate-950/70 backdrop-blur-[2px] transition-opacity duration-300 ${
@@ -177,7 +173,7 @@ export function EndpointDrawer({
             </div>
             <p className="mt-1 truncate text-xs text-slate-400">
               {step?.stepId}
-              {groupName ? ` · ${groupName}` : ""}
+              {feature ? ` · ${feature}` : groupName ? ` · ${groupName}` : ""}
             </p>
           </div>
           <button
@@ -267,6 +263,7 @@ export function EndpointDrawer({
           </div>
         )}
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }

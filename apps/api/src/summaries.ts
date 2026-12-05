@@ -72,6 +72,7 @@ export async function computeAndStoreSummary(runId: string): Promise<RunSummary>
      where id = $1`,
     [runId, summary.verdict.status, summary.overall.rps, summary.generatorLimited],
   );
+  liveSnapshotCache.delete(runId);
   return summary;
 }
 
@@ -82,27 +83,28 @@ export async function getStoredSummary(runId: string): Promise<RunSummary | null
 
 interface LiveSnapshotCacheEntry {
   at: number;
-  summary: RunSummary;
+  summary: RunSummary | null;
   points: TimelinePoint[];
 }
 
 const liveSnapshotCache = new Map<string, LiveSnapshotCacheEntry>();
 
 /** Live summary + timeline for SSE polling, deduplicated across clients for 1.5s. */
-export async function getLiveSnapshot(runId: string): Promise<{ summary: RunSummary; points: TimelinePoint[] }> {
+export async function getLiveSnapshot(runId: string): Promise<{ summary: RunSummary | null; points: TimelinePoint[] }> {
   const cached = liveSnapshotCache.get(runId);
   if (cached && Date.now() - cached.at < 1500) return { summary: cached.summary, points: cached.points };
   const [summary, points] = await Promise.all([
     getStoredSummary(runId).then((stored) => stored ?? computeLiveSummary(runId)),
     getTimeline(runId, { phase: "test" }),
   ]);
-  liveSnapshotCache.set(runId, { at: Date.now(), summary, points });
+  const visible = summary.overall.requests > 0 || points.length > 0 ? summary : null;
+  liveSnapshotCache.set(runId, { at: Date.now(), summary: visible, points });
   if (liveSnapshotCache.size > 100) {
     for (const [key, entry] of liveSnapshotCache) {
       if (Date.now() - entry.at > 60_000) liveSnapshotCache.delete(key);
     }
   }
-  return { summary, points };
+  return { summary: visible, points };
 }
 
 export async function getTimeline(

@@ -660,17 +660,19 @@ export const api = {
       while (boundary !== -1) {
         const event = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 2);
-        const data = event
-          .split("\n")
+        const lines = event.split("\n");
+        const eventName = lines
+          .find((line) => line.startsWith("event:"))
+          ?.slice(6)
+          .trim();
+        const data = lines
           .filter((line) => line.startsWith("data:"))
           .map((line) => line.slice(5).trimStart())
           .join("\n");
-        if (data) {
-          try {
-            onSnapshot(JSON.parse(data) as Parameters<typeof onSnapshot>[0]);
-          } catch {
-            // Ignore malformed frames; the next snapshot replaces the view.
-          }
+        if (data && (!eventName || eventName === "snapshot")) {
+          onSnapshot(JSON.parse(data) as Parameters<typeof onSnapshot>[0]);
+        } else if (data && eventName === "error") {
+          throw new ApiError(502, "stream_error", data);
         }
         boundary = buffer.indexOf("\n\n");
       }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage, isApiError } from "../api/client";
 import type { Issue, PlanJson, PlanSummary, PlanVersion, ValidationResult } from "../api/types";
@@ -60,11 +60,17 @@ export function PlanEditorPage() {
   const [schemaOpen, setSchemaOpen] = useState(false);
   const [schema, setSchema] = useState<Record<string, unknown> | null>(null);
   const [schemaError, setSchemaError] = useState<unknown>(null);
+  const schemaRequest = useRef<Promise<Record<string, unknown>> | null>(null);
   const [runOpen, setRunOpen] = useState(false);
+
+  function loadSchema(): Promise<Record<string, unknown>> {
+    schemaRequest.current ??= api.getPlanSchema();
+    return schemaRequest.current;
+  }
 
   useEffect(() => {
     let cancelled = false;
-    api.getPlanSchema()
+    loadSchema()
       .then((value) => {
         if (!cancelled) setSchema(value);
       })
@@ -177,7 +183,7 @@ export function PlanEditorPage() {
     setSchemaOpen(true);
     if (schema) return;
     try {
-      setSchema(await api.getPlanSchema());
+      setSchema(await loadSchema());
     } catch (cause) {
       setSchemaError(cause);
     }

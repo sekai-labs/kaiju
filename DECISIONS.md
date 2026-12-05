@@ -97,3 +97,20 @@ hash-only.
 `POST /mcp` creates a `StreamableHTTPServerTransport` with no session id per request and
 delegates to the REST API with the caller's bearer token. No in-memory MCP session state, no
 second authorization model, and horizontal scaling works without sticky sessions.
+
+## D20 — Payload bytes are body bytes in UTF-8
+`kaiju_request_size` and the response-size metric measure the encoded body, excluding headers.
+The runner encodes strings with `TextEncoder`, so multibyte characters are counted at their
+wire size instead of JavaScript UTF-16 code units. Stored summaries keep request and response
+totals separately; averages divide by the request count, not by response samples.
+
+## D21 — Live cards require observed samples
+Queued and just-started runs do not synthesize a zero summary. The SSE snapshot returns
+`summary: null` until a window or timeline point exists, and the run page hides KPI cards until
+then. Active runs subscribe only while queued/running, reconnect with bounded backoff, and show
+a stale/reconnecting badge. Terminal runs use the persisted summary.
+
+## D22 — The JSON plan editor is lazy-loaded
+CodeMirror and the schema-aware editor live behind a route-level dynamic import so the initial
+application bundle does not pay for the editor. The editor ignores its own external-value
+writes to avoid feedback loops and preserves the cursor on prop-driven replacements.

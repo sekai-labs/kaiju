@@ -26,6 +26,13 @@ const RUN_ID = __ENV.KAIJU_RUN_ID || "local";
 const PLAN_VERSION_ID = __ENV.KAIJU_PLAN_VERSION_ID || "local";
 const ENV = __ENV.KAIJU_ENV ? JSON.parse(__ENV.KAIJU_ENV) : {};
 const AUTH = __ENV.KAIJU_AUTH ? JSON.parse(__ENV.KAIJU_AUTH) : null;
+const textEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+
+function payloadBytes(body) {
+  if (body === null || body === undefined) return 0;
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  return textEncoder ? textEncoder.encode(text).length : text.length;
+}
 const RAW_PLAN = JSON.parse(open(__ENV.KAIJU_PLAN));
 const BUILT = planLib.buildOptions(RAW_PLAN);
 const PLAN = BUILT.plan;
@@ -384,8 +391,8 @@ function processStepResponse(request, response) {
   // with SLOs would make SLO failures abort the run.
   metrics.abortError.add(failed ? 1 : 0, { phase: phase });
   metrics.abortTimeout.add(timedOut ? 1 : 0, { phase: phase });
-  metrics.responseSize.add(response.body ? String(response.body).length : 0, tags);
-  metrics.requestSize.add(request.body ? String(request.body).length : 0, tags);
+  metrics.responseSize.add(payloadBytes(response.body), tags);
+  metrics.requestSize.add(payloadBytes(request.body), tags);
   check(response, { [step.id + " ok"]: function () { return !failed; } }, tags);
 
   if (failed) {

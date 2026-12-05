@@ -1,12 +1,11 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { useAuth } from "./auth/AuthContext";
 import { AppShell } from "./components/AppShell";
 import { LoginPage } from "./pages/LoginPage";
 import { RunsPage } from "./pages/RunsPage";
 import { RunDetailPage } from "./pages/RunDetailPage";
 import { PlansPage } from "./pages/PlansPage";
-import { PlanEditorPage } from "./pages/PlanEditorPage";
 import { EnvironmentsPage } from "./pages/EnvironmentsPage";
 import { DataPage } from "./pages/DataPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -21,6 +20,8 @@ import { SuiteRunDetailPage } from "./pages/SuiteRunDetailPage";
 import { ImportPage } from "./pages/ImportPage";
 import { ExportsPage } from "./pages/ExportsPage";
 import { SchedulesPage } from "./pages/SchedulesPage";
+
+const PlanEditorPage = lazy(async () => ({ default: (await import("./pages/PlanEditorPage")).PlanEditorPage }));
 
 function Splash() {
   return (
@@ -65,7 +66,8 @@ export default function App() {
   }, []);
 
   return (
-    <Routes>
+    <Suspense fallback={<div className="p-8 text-sm text-slate-400">Loading editor…</div>}>
+      <Routes>
       <Route path="/login" element={<LoginRoute />} />
       <Route element={<RequireAuth />}>
         <Route index element={<Navigate to="/runs" replace />} />
@@ -92,5 +94,6 @@ export default function App() {
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
+    </Suspense>
   );
 }

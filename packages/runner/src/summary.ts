@@ -74,7 +74,7 @@ function mergeInto(target: MergedScope, stats: ScopeStats): void {
   target.timing.waiting += stats.timing.waiting;
   target.timing.receiving += stats.timing.receiving;
   target.timingCount += stats.timingCount;
-  target.requestBytes += stats.requestBytes;
+  target.requestBytes += stats.requestBytes ?? 0;
   target.responseBytes += stats.responseBytes;
   target.responseCount += stats.responseCount;
   for (const status of stats.status) {

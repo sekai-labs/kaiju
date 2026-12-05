@@ -215,8 +215,8 @@ On the run page:
 - **Endpoints** — per-step request counts, failure rate, p50/p95/p99 and sparklines. Click a
   row (or its arrow) to open a right-side drawer with latency histogram, request waterfall,
   status codes and error samples.
-- **Request waterfall** — queue, TCP handshake, TLS, send, TTFB and receive averages, plus
-  request and response payload bytes separately.
+- **Request waterfall** — blocked (connection-slot wait), TCP handshake, TLS, send, TTFB and receive averages, plus
+  request and response body bytes separately (headers excluded).
 - **Errors** — sampled error responses with status and endpoint.
 - **Comparison** — deltas against the pinned baseline.
 - **Annotations** — record deploys/incidents against the run.
