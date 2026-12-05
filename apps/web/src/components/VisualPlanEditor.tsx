@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { DataSheetSummary, Executor, PlanDistribution, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
+import type { AuthProfileDto, DataSheetSummary, Executor, PlanDistribution, PlanGroup, PlanJson, PlanStage, PlanStep, StepBlock, StepSelection } from "../api/types";
 import { Button, Checkbox, Field, Input, Select, Textarea } from "./ui";
+import { AuthProfilePicker } from "./AuthProfilePicker";
 import { Icon } from "./Icon";
 import { KeyValueEditor } from "./KeyValueEditor";
 import {
@@ -37,11 +38,15 @@ export function VisualPlanEditor({
   plan,
   agents = [],
   dataSheets = [],
+  authProfiles = [],
+  authProfilesUnavailable = false,
   onChange,
 }: {
   plan: PlanJson;
   agents?: Array<{ id: string; name: string; status: string; labels: Record<string, unknown> }>;
   dataSheets?: DataSheetSummary[];
+  authProfiles?: AuthProfileDto[];
+  authProfilesUnavailable?: boolean;
   onChange: (next: PlanJson) => void;
 }) {
   function patchGroup(index: number, patch: Partial<PlanGroup>) {
@@ -420,6 +425,8 @@ export function VisualPlanEditor({
                       step={step}
                       groupName={group.name}
                       dataSheets={dataSheets}
+                      authProfiles={authProfiles}
+                      authProfilesUnavailable={authProfilesUnavailable}
                       perEndpointRate={group.executor === "per-endpoint-rate"}
                       onChange={(next) => changeGroupStep(groupIndex, stepIndex, next)}
                       onRemove={() => removeGroupStep(groupIndex, stepIndex)}
@@ -480,6 +487,8 @@ export function VisualPlanEditor({
                   step={step}
                   groupName={kind}
                   dataSheets={dataSheets}
+                  authProfiles={authProfiles}
+                  authProfilesUnavailable={authProfilesUnavailable}
                   onChange={(next) =>
                     patchLifecycle(
                       kind,
@@ -592,6 +601,8 @@ export function VisualPlanEditor({
                   step={step}
                   groupName={block.name ?? block.id}
                   dataSheets={dataSheets}
+                  authProfiles={authProfiles}
+                  authProfilesUnavailable={authProfilesUnavailable}
                   onChange={(next) =>
                     changeBlock(blockIndex, {
                       steps: block.steps.map((candidate, i) => (i === stepIndex ? next : candidate)),
@@ -933,6 +944,8 @@ function StepEditor({
   step,
   groupName,
   dataSheets,
+  authProfiles,
+  authProfilesUnavailable = false,
   perEndpointRate = false,
   onChange,
   onRemove,
@@ -944,6 +957,8 @@ function StepEditor({
   step: PlanStep;
   groupName: string;
   dataSheets: DataSheetSummary[];
+  authProfiles: AuthProfileDto[];
+  authProfilesUnavailable?: boolean;
   perEndpointRate?: boolean;
   onChange: (next: PlanStep) => void;
   onRemove: () => void;
@@ -1053,6 +1068,15 @@ function StepEditor({
           onChange={(event) => patch({ thinkTime: event.target.value || undefined })}
           placeholder="think time (optional)"
           className="mono step-small-input"
+        />
+        <AuthProfilePicker
+          ariaLabel={`Auth profile for ${step.id}`}
+          value={step.authProfile}
+          profiles={authProfiles}
+          unavailable={authProfilesUnavailable}
+          onChange={(authProfile) => patch({ authProfile })}
+          placeholder="auth profile (plan default)"
+          className="step-small-input"
         />
         <Select
           aria-label={`Dataset for ${step.id}`}

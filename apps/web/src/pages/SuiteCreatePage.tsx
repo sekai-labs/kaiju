@@ -4,6 +4,7 @@ import { api, errorMessage } from "../api/client";
 import type { EnvironmentDto, PlanSummary, SuiteItem } from "../api/types";
 import { useResource } from "../hooks/useResource";
 import { Button, Checkbox, EmptyState, Field, FormError, Input, LoadingBlock, Panel, Select } from "../components/ui";
+import { AuthProfilePicker } from "../components/AuthProfilePicker";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
@@ -13,17 +14,20 @@ interface ItemDraft {
   planId: string;
   environmentId: string;
   label: string;
+  authProfile: string;
 }
 
 export function SuiteCreatePage() {
   const navigate = useNavigate();
   const plans = useResource((signal) => api.listPlans(signal), []);
   const environments = useResource((signal) => api.listEnvironments(signal), []);
+  const authProfiles = useResource((signal) => api.listAuthProfiles(signal), []);
 
   const [name, setName] = useState("");
   const [mode, setMode] = useState<"sequential" | "parallel">("sequential");
   const [continueOnFailure, setContinueOnFailure] = useState(true);
-  const [items, setItems] = useState<ItemDraft[]>([{ key: 1, planId: "", environmentId: "", label: "" }]);
+  const [authProfile, setAuthProfile] = useState("");
+  const [items, setItems] = useState<ItemDraft[]>([{ key: 1, planId: "", environmentId: "", label: "", authProfile: "" }]);
   const [nextKey, setNextKey] = useState(2);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -36,7 +40,7 @@ export function SuiteCreatePage() {
   }
 
   function addItem() {
-    setItems((current) => [...current, { key: nextKey, planId: planItems[0]?.id ?? "", environmentId: "", label: "" }]);
+    setItems((current) => [...current, { key: nextKey, planId: planItems[0]?.id ?? "", environmentId: "", label: "", authProfile: "" }]);
     setNextKey((value) => value + 1);
   }
 
@@ -53,6 +57,7 @@ export function SuiteCreatePage() {
         planVersionId: plan.currentVersionId,
         environmentId: item.environmentId || null,
         ...(item.label.trim() ? { label: item.label.trim() } : {}),
+        ...(item.authProfile.trim() ? { authProfile: item.authProfile.trim() } : {}),
       });
     }
     submittingRef.current = true;
@@ -64,6 +69,7 @@ export function SuiteCreatePage() {
         mode,
         items: resolved,
         continueOnFailure,
+        ...(authProfile.trim() ? { authProfile: authProfile.trim() } : {}),
       });
       navigate(`/suites/${suite.id}`);
     } catch (cause) {
@@ -114,7 +120,7 @@ export function SuiteCreatePage() {
         <div className="suite-create-layout">
           <div className="suite-create-main">
             <Panel title="Suite definition">
-              <div className="form-grid form-grid-2">
+              <div className="form-grid form-grid-3">
                 <Field label="Name" htmlFor="suite-name" required>
                   <Input id="suite-name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Release gate" />
                 </Field>
@@ -123,6 +129,17 @@ export function SuiteCreatePage() {
                     <option value="sequential">sequential</option>
                     <option value="parallel">parallel</option>
                   </Select>
+                </Field>
+                <Field label="Auth profile" htmlFor="suite-auth" hint="Applied to every item; an item override still wins. Blank keeps the environment default.">
+                  <AuthProfilePicker
+                    id="suite-auth"
+                    ariaLabel="Suite auth profile"
+                    value={authProfile || undefined}
+                    profiles={authProfiles.data?.items ?? []}
+                    unavailable={authProfiles.error !== null}
+                    onChange={(value) => setAuthProfile(value ?? "")}
+                    placeholder="environment default"
+                  />
                 </Field>
               </div>
               <div className="campaign-options">
@@ -143,7 +160,7 @@ export function SuiteCreatePage() {
                 {items.map((item, index) => (
                   <div className="suite-item" key={item.key}>
                     <span className="group-index mono">{String(index + 1).padStart(2, "0")}</span>
-                    <div className="form-grid form-grid-3">
+                    <div className="form-grid form-grid-4">
                       <Field label="Plan">
                         <Select
                           value={item.planId}
@@ -169,6 +186,16 @@ export function SuiteCreatePage() {
                             <option key={environment.id} value={environment.id}>{environment.name}</option>
                           ))}
                         </Select>
+                      </Field>
+                      <Field label="Auth profile">
+                        <AuthProfilePicker
+                          ariaLabel={`Suite item ${index + 1} auth profile`}
+                          value={item.authProfile || undefined}
+                          profiles={authProfiles.data?.items ?? []}
+                          unavailable={authProfiles.error !== null}
+                          onChange={(value) => updateItem(item.key, { authProfile: value ?? "" })}
+                          placeholder="inherit suite"
+                        />
                       </Field>
                       <Field label="Label">
                         <Input

@@ -90,6 +90,9 @@ export function SuiteDetailPage() {
             <Badge tone={suite.config.mode === "parallel" ? "info" : "neutral"}>{suite.config.mode}</Badge>
             <span className="muted">{suite.config.items.length} items</span>
             <span className="muted">continue on failure {suite.config.continueOnFailure ? "on" : "off"}</span>
+            {suite.config.authProfile && (
+              <span className="muted">auth profile <span className="mono">{suite.config.authProfile}</span></span>
+            )}
             <span className="muted mono">updated {formatDateTime(suite.updatedAt)}</span>
           </>
         }
@@ -111,7 +114,7 @@ export function SuiteDetailPage() {
 
       {error !== null && <FormError><strong>Suite run was not created</strong><p>{errorMessage(error)}</p></FormError>}
 
-      <Panel title="Items" subtitle="Plan versions are immutable; environments supply target and auth configuration.">
+      <Panel title="Items" subtitle="Plan versions are immutable; the suite auth profile applies to every item unless the item overrides it.">
         <div className="table-scroll">
           <table className="data-table compact-table">
             <thead>
@@ -120,6 +123,7 @@ export function SuiteDetailPage() {
                 <th scope="col">Label</th>
                 <th scope="col">Plan version</th>
                 <th scope="col">Environment</th>
+                <th scope="col">Auth profile</th>
                 <th scope="col">Version id</th>
               </tr>
             </thead>
@@ -130,6 +134,15 @@ export function SuiteDetailPage() {
                   <td>{item.label ?? <span className="muted">—</span>}</td>
                   <td>{resolvePlan(item.planVersionId)}</td>
                   <td>{resolveEnvironment(item.environmentId)}</td>
+                  <td>
+                    {item.authProfile ? (
+                      <span className="mono">{item.authProfile}</span>
+                    ) : suite.config.authProfile ? (
+                      <span className="muted">suite · <span className="mono">{suite.config.authProfile}</span></span>
+                    ) : (
+                      <span className="muted">environment default</span>
+                    )}
+                  </td>
                   <td className="mono muted">{shortId(item.planVersionId)}</td>
                 </tr>
               ))}

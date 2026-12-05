@@ -120,6 +120,8 @@ export interface PlanStep {
   expect?: { status?: number[]; maxDuration?: string; bodyContains?: string };
   tags?: Record<string, string>;
   auth?: boolean;
+  /** Named auth profile; overrides the plan-level profile for this step. */
+  authProfile?: string;
   dataset?: string;
   [key: string]: unknown;
 }
@@ -833,6 +835,8 @@ export interface SuiteItem {
   planVersionId: string;
   environmentId?: string | null;
   label?: string;
+  /** Named auth profile; overrides the suite-level profile for this item. */
+  authProfile?: string;
 }
 
 export interface SuiteConfig {
@@ -840,6 +844,8 @@ export interface SuiteConfig {
   mode: "sequential" | "parallel";
   items: SuiteItem[];
   continueOnFailure: boolean;
+  /** Named auth profile applied to every item unless the item overrides it. */
+  authProfile?: string;
 }
 
 export interface SuiteDto {

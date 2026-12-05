@@ -43,6 +43,7 @@ export function PlanEditorPage() {
   const environments = useResource((signal) => api.listEnvironments(signal), []);
   const agents = useResource((signal) => api.listAgents(signal), []);
   const dataSheets = useResource((signal) => api.listDataSheets(signal), []);
+  const authProfiles = useResource((signal) => api.listAuthProfiles(signal), []);
 
   const initial = useMemo(() => newPlanJson(), []);
   const initialText = useMemo(() => JSON.stringify(initial, null, 2), [initial]);
@@ -359,6 +360,8 @@ export function PlanEditorPage() {
                 plan={parsed}
                 agents={agents.data?.items ?? []}
                 dataSheets={dataSheets.data?.items ?? []}
+                authProfiles={authProfiles.data?.items ?? []}
+                authProfilesUnavailable={authProfiles.error !== null}
                 onChange={applyPlan}
               />
             )}
