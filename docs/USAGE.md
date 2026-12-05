@@ -282,7 +282,7 @@ Use **Export** from a run, a campaign, or selected runs on the Runs page.
 - Rate columns are labelled **Target RPS**, **Observed req/s**, and **Measured (s)**. Per-run
   metadata shows measured duration and warm-up seconds. Target RPS is read from the run's
   immutable plan snapshot (campaign overrides already applied); VU/iteration plans show
-  **VU-based** instead of a misleading rate. CSV appends `targetRps`; JSON adds a `rate`
+  **VU-based** instead of a misleading rate. CSV appends `targetRps` and `rpm`; JSON adds a `rate`
   object per run.
 - `classic` template remains available through the API (`template: "classic"`).
 - Formats: `xlsx`, `csv`, `json`; optional raw windows (`includeRaw`).
