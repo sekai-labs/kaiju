@@ -87,6 +87,12 @@ EnvironmentDto:
   createdAt, updatedAt }
 ```
 
+Auth selection precedence is `step.authProfile` → plan `authProfile` → environment default.
+A run can pass `authProfile` to override the plan-level profile. Suites accept a suite-level
+`authProfile` plus per-item `authProfile`; the item wins, and step-level profiles still win
+inside the plan. Referenced profiles are resolved by name within the same project and an
+unknown name rejects run creation with `400`.
+
 ## Runs
 
 | Method | Path | Notes |

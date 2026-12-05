@@ -129,3 +129,16 @@ Exports skip zero-failure endpoints, use sampled error statuses to select failur
 available, and reconcile each endpoint's bucket counts to `summary.failures` (including an
 explicit unattributed bucket when the status mix is incomplete). Failure totals therefore match
 the reported failure count instead of inflating past 100%.
+
+## D25 — Named auth profiles resolve per step and suite
+Runs snapshot every project auth profile referenced by the plan, including block, setup and
+teardown steps, plus the environment default. Resolution is
+`step.authProfile` → plan `authProfile` → environment default. A run-level override replaces the
+plan profile; a suite-level profile applies to each item unless the item overrides it. The
+runner keeps independent token/extract state per profile name so one profile cannot overwrite
+another's token. Unknown names fail run creation instead of silently running unauthenticated.
+
+## D26 — The 1-minute rollup carries request bytes
+`metric_rollup_1m` is recreated in migration 009 with `sum(request_bytes)`. The base
+`metric_points` table is untouched; only the unused continuous aggregate is rebuilt and its
+refresh policy reinstalled.

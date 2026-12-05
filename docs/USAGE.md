@@ -187,6 +187,10 @@ target entered as `200` means `200 RPS` (`12,000 RPM`), not `200 RPM`.
 4. Optionally create an auth profile from the detected flow.
 5. Choose the target plan and click **Add steps to plan**.
 
+Plan steps can select a named auth profile in the visual editor or JSON (`authProfile`). Steps
+inherit the plan profile, which inherits the environment default; `auth: false` still disables
+auth for a step. Suites expose a suite-level profile and a per-item override.
+
 Importing writes a new plan version. Re-sync shows added/removed endpoints and warnings for
 removed endpoints still referenced by plan steps.
 
