@@ -662,13 +662,17 @@ function ExecutorFields({
     </Field>
   );
   const duration = (name: string, label: string) => (
-    <Field label={label} htmlFor={id(name)} hint="e.g. 30s, 5m, 500ms">
+    <Field
+      label={label}
+      htmlFor={id(name)}
+      hint={name === "timeUnit" ? "Rate is per this unit. Defaults to 1s." : "e.g. 30s, 5m, 500ms"}
+    >
       <Input
         id={id(name)}
-        value={String(group[name] ?? "")}
+        value={String(group[name] ?? (name === "timeUnit" ? "1s" : ""))}
         onChange={(event) => patch({ [name]: event.target.value })}
         className="mono"
-        placeholder="30s"
+        placeholder={name === "timeUnit" ? "1s" : "30s"}
       />
     </Field>
   );
