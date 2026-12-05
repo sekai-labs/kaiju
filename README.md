@@ -27,9 +27,9 @@ MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds 
   resync with removed-in-use warnings.
 - **Campaigns and suites.** VU × rate grids, repeats with variance/drift, probes, capacity
   curve, breakpoint gating, sequential/parallel suites.
-- **Exports.** ExcelJS benchmark workbook (Plan comparison, per-stage KPI/failure/endpoint
-  detail, Timeline, Errors, Heatmap, SLO, optional Raw), plus CSV/JSON. A legacy `classic`
-  template remains available.
+- **Exports.** ExcelJS benchmark workbook (Plan comparison, per-stage metadata/KPI/failure/
+  endpoint detail, native stage and failure charts, optional Raw), plus CSV/JSON. A legacy
+  `classic` template remains available.
 - **MCP.** Streamable HTTP server with ~20 tools for plan editing, OpenAPI import, runs,
   results, comparison and exports.
 - **Guardrails.** Kill switch, VU/duration/rate limits, target allowlist, metadata-IP blocking,

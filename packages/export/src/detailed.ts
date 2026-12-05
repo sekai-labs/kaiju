@@ -2,9 +2,9 @@ import ExcelJS from "exceljs";
 import type { Worksheet } from "exceljs";
 import { Buffer } from "node:buffer";
 import type { ScopeSummary } from "@kaiju/runner";
+import { injectCharts, type ChartSeries, type ChartSpec } from "./chart.js";
 import {
   observedRpm,
-  runVerdict,
   safeSheetName,
   sortedStepIds,
   stageLabel,
@@ -14,13 +14,7 @@ import {
 } from "./helpers.js";
 import { formatCell, redactSecrets } from "./sanitize.js";
 import type { ExportOptions, ExportRunData, PlanStepMeta } from "./types.js";
-import {
-  buildErrorsSheet,
-  buildHeatmapSheet,
-  buildRawSheet,
-  buildSloSheet,
-  buildTimelineSheet,
-} from "./workbook.js";
+import { buildRawSheet } from "./workbook.js";
 
 const NAVY = "FF1B365D";
 const SLATE = "FF2C5282";
@@ -77,6 +71,10 @@ function put(
   return cell;
 }
 
+function border(cell: ExcelJS.Cell): void {
+  cell.border = BORDER;
+}
+
 function bannerCell(worksheet: Worksheet, row: number, text: string, span: number, height = 28): void {
   worksheet.mergeCells(row, 1, row, Math.max(1, span));
   const cell = worksheet.getCell(row, 1);
@@ -107,7 +105,7 @@ function sectionCell(worksheet: Worksheet, row: number, text: string, span: numb
   worksheet.getRow(row).height = 22;
 }
 
-function headerCells(worksheet: Worksheet, row: number, headers: string[], span: number): void {
+function headerCells(worksheet: Worksheet, row: number, headers: string[]): void {
   headers.forEach((header, index) => {
     const cell = worksheet.getCell(row, index + 1);
     cell.value = header;
@@ -116,7 +114,7 @@ function headerCells(worksheet: Worksheet, row: number, headers: string[], span:
     cell.border = BORDER;
     cell.alignment = { horizontal: index === 0 ? "left" : "center", vertical: "middle", wrapText: true };
   });
-  worksheet.getRow(row).height = 26;
+  worksheet.getRow(row).height = 28;
 }
 
 function setWidths(worksheet: Worksheet, widths: number[]): void {
@@ -131,8 +129,12 @@ function severity(failures: number, failureRate: number): FillColor {
 
 function categoryPalette(category: string): FillColor {
   const key = category.toLowerCase();
-  if (key === "ok" || key === "success" || key === "none") return { bg: "FFDCFCE7", fg: "FF166534" };
-  if (key === "http_error" || key === "server_error" || key === "error") return { bg: "FFFEE2E2", fg: "FF991B1B" };
+  if (key === "ok" || key === "success" || key === "none" || key === "2xx" || key === "3xx") {
+    return { bg: "FFDCFCE7", fg: "FF166534" };
+  }
+  if (key === "http_error" || key === "server_error" || key === "error" || key === "4xx" || key === "5xx") {
+    return { bg: "FFFEE2E2", fg: "FF991B1B" };
+  }
   if (key === "rate_limit" || key === "client_error") return { bg: "FFFEF3C7", fg: "FF92400E" };
   if (key === "timeout") return { bg: "FFFFEDD5", fg: "FF9A3412" };
   if (key === "transport_error" || key === "network") return { bg: "FFEDE9FE", fg: "FF5B21B6" };
@@ -164,28 +166,27 @@ function thresholdLabel(run: ExportRunData): string {
     .join(", ");
 }
 
-function statusText(summary: ScopeSummary): string {
-  const entries = Object.entries(summary.status).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
-  if (entries.length === 0) return "None";
-  return entries.map(([key, value]) => `${key}: ${value.count} (${value.category})`).join(", ");
+function statusJson(summary: ScopeSummary): string {
+  const counts: Record<string, number> = {};
+  for (const [key, value] of Object.entries(summary.status)) {
+    if (value.count <= 0) continue;
+    const normalized = normalizeStatus(key, value.category);
+    counts[normalized] = (counts[normalized] ?? 0) + value.count;
+  }
+  if (summary.timeouts > 0 && counts.timeout === undefined) counts.timeout = summary.timeouts;
+  return JSON.stringify(counts);
 }
 
-function failureBreakdown(summary: ScopeSummary): string {
-  if (summary.failures <= 0) return "None (0.00%)";
-  const parts: string[] = [];
-  let accounted = 0;
-  for (const [key, value] of Object.entries(summary.status)) {
-    if (value.category === "ok" || value.count <= 0) continue;
-    accounted += value.count;
-    const pct = summary.failures > 0 ? (value.count / summary.failures) * 100 : 0;
-    parts.push(`${key} (${value.category}): ${value.count} (${pct.toFixed(2)}%)`);
-  }
-  const unaccounted = summary.failures - accounted;
-  if (unaccounted > 0) {
-    const pct = summary.failures > 0 ? (unaccounted / summary.failures) * 100 : 0;
-    parts.push(`unknown (uncategorized): ${unaccounted} (${pct.toFixed(2)}%)`);
-  }
-  return parts.length > 0 ? parts.join(", ") : "None (0.00%)";
+function failureBreakdown(buckets: FailureCount[]): string {
+  const total = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
+  if (total <= 0) return "None (0.00%)";
+  return buckets
+    .filter((bucket) => bucket.count > 0)
+    .map((bucket) => {
+      const pct = (bucket.count / total) * 100;
+      return `${bucket.status} (${bucket.category}): ${bucket.count} (${pct.toFixed(2)}%)`;
+    })
+    .join(", ");
 }
 
 interface EndpointRow {
@@ -194,6 +195,8 @@ interface EndpointRow {
   summary: ScopeSummary;
   successes: number;
   failureRate: number;
+  /** Failure buckets reconciled to summary.failures, never to all response statuses. */
+  failureBuckets: FailureCount[];
 }
 
 function endpointRows(run: ExportRunData): EndpointRow[] {
@@ -207,6 +210,7 @@ function endpointRows(run: ExportRunData): EndpointRow[] {
         summary,
         successes: Math.max(0, summary.requests - summary.failures),
         failureRate: summary.errorRate,
+        failureBuckets: endpointFailureBuckets(stepId, summary, run.errors),
       },
     ];
   });
@@ -228,27 +232,91 @@ interface FailureBucket {
   endpoints: Set<string>;
 }
 
+type FailureCount = Pick<FailureBucket, "status" | "category" | "count">;
+
+function normalizeStatus(status: string, category?: string): string {
+  if (status === "0" || category === "timeout") return "timeout";
+  return status;
+}
+
+function isFailureCategory(category: string, status: string): boolean {
+  const numeric = Number(status);
+  if (category === "ok" || category === "2xx" || category === "3xx") return false;
+  if (Number.isFinite(numeric) && numeric >= 200 && numeric < 400) return false;
+  return true;
+}
+
+function allocateFailures(
+  candidates: Array<{ status: string; category: string; count: number }>,
+  target: number,
+): Array<{ status: string; category: string; count: number }> {
+  if (target <= 0) return [];
+  const usable = candidates.filter((candidate) => candidate.count > 0);
+  const total = usable.reduce((sum, candidate) => sum + candidate.count, 0);
+  if (total === 0) return [{ status: "—", category: "unattributed", count: target }];
+  if (total === target) return usable;
+  if (total < target) {
+    return [...usable, { status: "—", category: "unattributed", count: target - total }];
+  }
+
+  const scaled = usable.map((candidate) => {
+    const exact = (candidate.count / total) * target;
+    return { ...candidate, count: Math.floor(exact), fraction: exact - Math.floor(exact) };
+  });
+  let remainder = target - scaled.reduce((sum, candidate) => sum + candidate.count, 0);
+  for (const candidate of [...scaled].sort(
+    (a, b) =>
+      b.fraction - a.fraction ||
+      a.status.localeCompare(b.status, undefined, { numeric: true }) ||
+      a.category.localeCompare(b.category),
+  )) {
+    if (remainder <= 0) break;
+    candidate.count += 1;
+    remainder -= 1;
+  }
+  return scaled
+    .filter((candidate) => candidate.count > 0)
+    .map(({ status, category, count }) => ({ status, category, count }));
+}
+
+function endpointFailureBuckets(
+  stepId: string,
+  summary: ScopeSummary,
+  errors: ExportRunData["errors"],
+): FailureCount[] {
+  if (summary.failures <= 0) return [];
+  const sampledStatuses = new Set(
+    errors
+      .filter((error) => error.stepId === stepId)
+      .map((error) => normalizeStatus(String(error.status), error.category)),
+  );
+  const allCandidates = Object.entries(summary.status)
+    .filter(([status, value]) => isFailureCategory(value.category, status))
+    .map(([status, value]) => ({
+      status: normalizeStatus(status, value.category),
+      category: value.category,
+      count: value.count,
+    }));
+  const sampledCandidates = allCandidates.filter((candidate) => sampledStatuses.has(candidate.status));
+  const candidates = sampledCandidates.length > 0 ? sampledCandidates : allCandidates;
+  return allocateFailures(candidates, summary.failures);
+}
+
 function failureDistribution(endpoints: EndpointRow[]): FailureBucket[] {
   const buckets = new Map<string, FailureBucket>();
   for (const endpoint of endpoints) {
-    for (const [status, value] of Object.entries(endpoint.summary.status)) {
-      const numeric = Number(status);
-      const successCategory =
-        value.category === "ok" ||
-        value.category === "2xx" ||
-        value.category === "3xx" ||
-        (Number.isFinite(numeric) && numeric >= 200 && numeric < 400);
-      if (successCategory || value.count <= 0) continue;
-      const key = `${status}\u0000${value.category}`;
+    for (const bucket of endpoint.failureBuckets) {
+      if (bucket.count <= 0) continue;
+      const key = `${bucket.status}\u0000${bucket.category}`;
       const existing = buckets.get(key);
       if (existing) {
-        existing.count += value.count;
+        existing.count += bucket.count;
         existing.endpoints.add(endpoint.stepId);
       } else {
         buckets.set(key, {
-          status,
-          category: value.category,
-          count: value.count,
+          status: bucket.status,
+          category: bucket.category,
+          count: bucket.count,
           endpoints: new Set([endpoint.stepId]),
         });
       }
@@ -259,16 +327,15 @@ function failureDistribution(endpoints: EndpointRow[]): FailureBucket[] {
   );
 }
 
-function writeMetadataGrid(worksheet: Worksheet, run: ExportRunData, overall: ScopeSummary): void {
-  const cellText = formatCell(run.run.cell);
+function writeStageMetadata(worksheet: Worksheet, run: ExportRunData, overall: ScopeSummary): void {
   const cells: Array<[string, Scalar, string?]> = [
-    ["Execution mode", `${run.run.mode}${cellText ? ` · ${cellText}` : ""}`],
+    ["Execution Mode", run.run.mode],
     ["Plan VUs", targetVus(run, overall), INT],
     ["Duration", formatDuration(overall.durationSeconds)],
     ["Target RPS", targetRpsLabel(run)],
-    ["Measured RPS", overall.rps, DEC],
-    ["Measured RPM", observedRpm(overall.requests, overall.durationSeconds), DEC],
-    ["Warm-up", `${run.run.warmupSeconds}s`],
+    ["Measured (s)", overall.durationSeconds, DEC],
+    ["Warm-up (s)", run.run.warmupSeconds, INT],
+    ["Thresholds", thresholdLabel(run)],
   ];
   cells.forEach(([label, value, numFmt], index) => {
     const labelCol = index * 2 + 1;
@@ -279,32 +346,16 @@ function writeMetadataGrid(worksheet: Worksheet, run: ExportRunData, overall: Sc
       bold: true,
       align: "left",
     });
-    labelCell.border = BORDER;
+    border(labelCell);
     const valueCell = put(worksheet, 3, valueCol, value, numFmt, {
       fill: WHITE,
       color: "FF0F172A",
       align: typeof value === "number" ? "right" : "left",
     });
-    valueCell.border = BORDER;
+    border(valueCell);
   });
   worksheet.getRow(3).height = 22;
-
-  worksheet.mergeCells(4, 2, 4, 14);
-  const thresholdLabelCell = put(worksheet, 4, 1, "Thresholds", undefined, {
-    fill: META_LABEL,
-    color: "FF1E293B",
-    bold: true,
-    align: "left",
-  });
-  thresholdLabelCell.border = BORDER;
-  const thresholdValueCell = put(worksheet, 4, 2, thresholdLabel(run), undefined, {
-    fill: WHITE,
-    color: "FF0F172A",
-    align: "left",
-  });
-  thresholdValueCell.border = BORDER;
-  for (let column = 2; column <= 14; column += 1) worksheet.getCell(4, column).border = BORDER;
-  worksheet.getRow(4).height = 20;
+  worksheet.getRow(4).height = 8;
 }
 
 function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: ScopeSummary): void {
@@ -316,13 +367,13 @@ function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: 
     "p99",
   );
   const tiles: Array<{ label: string; value: Scalar; fmt?: string; bg: string; fg: string }> = [
-    { label: "Endpoints", value: endpoints.length, fmt: INT, bg: "FFF8FAFC", fg: "FF0F172A" },
-    { label: "Requests", value: overall.requests, fmt: INT, bg: "FFF8FAFC", fg: "FF0F172A" },
+    { label: "Endpoints Tested", value: endpoints.length, fmt: INT, bg: "FFF8FAFC", fg: "FF0F172A" },
+    { label: "Total Requests", value: overall.requests, fmt: INT, bg: "FFF8FAFC", fg: "FF0F172A" },
     { label: "Successes", value: successful, fmt: INT, bg: "FFDCFCE7", fg: "FF166534" },
     { label: "Failures", value: overall.failures, fmt: INT, bg: failPalette.bg, fg: failPalette.fg },
-    { label: "Failure %", value: failureRate, fmt: PCT, bg: failPalette.bg, fg: failPalette.fg },
-    { label: "Observed RPS", value: overall.rps, fmt: DEC, bg: "FFF8FAFC", fg: "FF0F172A" },
-    { label: "Peak endpoint p99", value: p99, fmt: MS, bg: "FFF8FAFC", fg: "FF0F172A" },
+    { label: "Overall Failure %", value: failureRate, fmt: PCT, bg: failPalette.bg, fg: failPalette.fg },
+    { label: "Aggregate Observed req/s", value: overall.rps, fmt: DEC, bg: "FFF8FAFC", fg: "FF0F172A" },
+    { label: "Peak Endpoint p99 (ms)", value: p99, fmt: MS, bg: "FFF8FAFC", fg: "FF0F172A" },
   ];
 
   tiles.forEach((tile, index) => {
@@ -334,8 +385,9 @@ function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: 
       color: "FF1E293B",
       bold: true,
       align: "center",
+      wrap: true,
     });
-    labelCell.border = BORDER;
+    border(labelCell);
     worksheet.mergeCells(7, labelCol, 7, valueCol);
     const valueCell = put(worksheet, 7, labelCol, tile.value, tile.fmt, {
       fill: tile.bg,
@@ -344,13 +396,13 @@ function writeKpiTiles(worksheet: Worksheet, endpoints: EndpointRow[], overall: 
       align: "center",
     });
     valueCell.font = { bold: true, size: 13, color: { argb: tile.fg } };
-    valueCell.border = BORDER;
+    border(valueCell);
     for (const column of [labelCol, valueCol]) {
-      worksheet.getCell(6, column).border = BORDER;
-      worksheet.getCell(7, column).border = BORDER;
+      border(worksheet.getCell(6, column));
+      border(worksheet.getCell(7, column));
     }
   });
-  worksheet.getRow(6).height = 20;
+  worksheet.getRow(6).height = 22;
   worksheet.getRow(7).height = 28;
 }
 
@@ -359,28 +411,29 @@ function writeFailureDistribution(
   endpoints: EndpointRow[],
   totalFailures: number,
   startRow: number,
-): number {
+): { endRow: number; firstDataRow: number; lastDataRow: number; buckets: FailureBucket[] } {
   sectionCell(worksheet, startRow, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY", 14);
   const headerRow = startRow + 1;
   headerCells(worksheet, headerRow, [
-    "Status",
-    "Category",
-    "Label",
-    "Count",
-    "% of Failures",
+    "Status Code",
+    "Error Category",
+    "Category Label",
+    "Failure Count",
+    "% of Total Failures",
     "Affected Endpoints",
-  ], 6);
+  ]);
 
   const buckets = failureDistribution(endpoints);
   let row = headerRow + 1;
+  const firstDataRow = row;
   if (buckets.length === 0) {
     put(worksheet, row, 1, "None", undefined, { fill: WHITE });
     put(worksheet, row, 2, "none", undefined, { fill: categoryPalette("none").bg, color: categoryPalette("none").fg, bold: true, align: "center" });
-    put(worksheet, row, 3, "No failures", undefined, { fill: WHITE });
+    put(worksheet, row, 3, "No failures (0)", undefined, { fill: WHITE });
     put(worksheet, row, 4, 0, INT, { fill: WHITE, align: "right" });
     put(worksheet, row, 5, 0, PCT, { fill: WHITE, align: "right" });
     put(worksheet, row, 6, 0, INT, { fill: WHITE, align: "right" });
-    for (let column = 1; column <= 6; column += 1) worksheet.getCell(row, column).border = BORDER;
+    for (let column = 1; column <= 6; column += 1) border(worksheet.getCell(row, column));
     row += 1;
   } else {
     buckets.forEach((bucket, index) => {
@@ -400,20 +453,21 @@ function writeFailureDistribution(
         align: "right",
       });
       put(worksheet, row, 6, bucket.endpoints.size, INT, { fill: rowFill, align: "right" });
-      for (let column = 1; column <= 6; column += 1) worksheet.getCell(row, column).border = BORDER;
+      for (let column = 1; column <= 6; column += 1) border(worksheet.getCell(row, column));
       row += 1;
     });
   }
+  const lastDataRow = row - 1;
 
   const affected = endpoints.filter((endpoint) => endpoint.summary.failures > 0).length;
-  put(worksheet, row, 1, "Total failures", undefined, { fill: KPI_LABEL, bold: true });
+  put(worksheet, row, 1, "Total Failures", undefined, { fill: KPI_LABEL, bold: true });
   put(worksheet, row, 2, null, undefined, { fill: KPI_LABEL });
   put(worksheet, row, 3, null, undefined, { fill: KPI_LABEL });
   put(worksheet, row, 4, totalFailures, INT, { fill: KPI_LABEL, bold: true, align: "right" });
   put(worksheet, row, 5, totalFailures > 0 ? 1 : 0, PCT, { fill: KPI_LABEL, bold: true, align: "right" });
   put(worksheet, row, 6, affected, INT, { fill: KPI_LABEL, bold: true, align: "right" });
-  for (let column = 1; column <= 6; column += 1) worksheet.getCell(row, column).border = BORDER;
-  return row;
+  for (let column = 1; column <= 6; column += 1) border(worksheet.getCell(row, column));
+  return { endRow: row, firstDataRow, lastDataRow, buckets };
 }
 
 function writeEndpointTable(
@@ -422,30 +476,29 @@ function writeEndpointTable(
   totalFailures: number,
   startRow: number,
 ): number {
-  sectionCell(worksheet, startRow, "ENDPOINT PERFORMANCE & FAILURE BREAKDOWN", 15);
+  sectionCell(worksheet, startRow, "ENDPOINT PERFORMANCE & FAILURE BREAKDOWN", 14);
   const headerRow = startRow + 1;
   headerCells(worksheet, headerRow, [
     "Method",
-    "Path",
-    "Name / description",
+    "Endpoint",
+    "Description",
     "Requests",
     "Successes",
     "Failures",
     "Failure %",
-    "Observed RPS",
-    "Observed RPM",
-    "p50",
-    "p95",
-    "p99",
+    "Observed req/s",
+    "p50 ms",
+    "p95 ms",
+    "p99 ms",
     "% of Total Failures",
-    "Status / category counts",
-    "Failure breakdown",
-  ], 15);
+    "Status / Error Category Counts",
+    "Failure Breakdown (% of Total)",
+  ]);
 
   let row = headerRow + 1;
   if (endpoints.length === 0) {
     put(worksheet, row, 1, "No endpoint data recorded");
-    worksheet.mergeCells(row, 1, row, 15);
+    worksheet.mergeCells(row, 1, row, 14);
     return row;
   }
 
@@ -463,27 +516,26 @@ function writeEndpointTable(
       [summary.failures, INT, "right"],
       [endpoint.failureRate, PCT, "right"],
       [summary.rps, DEC, "right"],
-      [observedRpm(summary.requests, summary.durationSeconds), DEC, "right"],
       [summary.p50, MS, "right"],
       [summary.p95, MS, "right"],
       [summary.p99, MS, "right"],
       [share, PCT, "right"],
-      [statusText(summary), undefined, "left"],
-      [failureBreakdown(summary), undefined, "left"],
+      [statusJson(summary), undefined, "left"],
+      [failureBreakdown(endpoint.failureBuckets), undefined, "left"],
     ];
     values.forEach(([value, numFmt, align], valueIndex) => {
-      const cell = put(worksheet, row, valueIndex + 1, value, numFmt, { fill: rowFill, align });
-      cell.border = BORDER;
+      const cell = put(worksheet, row, valueIndex + 1, value, numFmt, { fill: rowFill, align, wrap: valueIndex >= 12 });
+      border(cell);
       if (valueIndex === 5 || valueIndex === 6) {
         cell.fill = fill(palette.bg);
         cell.font = { bold: summary.failures > 0, color: { argb: palette.fg } };
       }
     });
-    worksheet.getRow(row).height = 22;
+    worksheet.getRow(row).height = 34;
     row += 1;
   });
 
-  worksheet.autoFilter = `A${headerRow}:O${row - 1}`;
+  worksheet.autoFilter = `A${headerRow}:N${row - 1}`;
   return row - 1;
 }
 
@@ -492,32 +544,63 @@ function buildDetailedStageSheet(
   run: ExportRunData,
   label: string,
   sheetName: string,
-): void {
+): ChartSpec | null {
   const worksheet = workbook.addWorksheet(sheetName);
   const overall = run.summary.overall;
   const endpoints = endpointRows(run);
+  const namedStage = typeof run.run.cell?.stage === "string" && run.run.cell.stage.trim() !== "";
+  const vus = targetVus(run, overall);
+  const rps = targetRps(run);
+  const heading = namedStage
+    ? `${run.summary.planName} — ${label}`
+    : `${run.summary.planName} — ${vus} VUs${rps !== null ? ` @ ${rps} req/s` : ""} (${formatDuration(overall.durationSeconds)})`;
 
-  bannerCell(worksheet, 1, `${label} — ${run.summary.planName}`, 14);
+  bannerCell(worksheet, 1, heading, 14);
   const subtitle = [
     `Target: ${redactSecrets(run.target) || "unspecified"}`,
     `Environment: ${run.run.environmentName ?? "—"}`,
     `Build: ${run.run.buildSha ?? "unknown"}`,
     `Started: ${run.run.startedAt ?? "n/a"}`,
     `Timeout: ${run.run.timeoutSeconds}s`,
-    `Dropped: ${run.run.droppedIterations}`,
   ];
+  if (run.run.droppedIterations > 0) subtitle.push(`Dropped iterations (VU saturation): ${run.run.droppedIterations}`);
   subtitleCell(worksheet, 2, subtitle.join("  |  "), 14);
-  writeMetadataGrid(worksheet, run, overall);
+  writeStageMetadata(worksheet, run, overall);
 
   sectionCell(worksheet, 5, "KPI SUMMARY", 14);
   writeKpiTiles(worksheet, endpoints, overall);
 
-  const distributionEnd = writeFailureDistribution(worksheet, endpoints, overall.failures, 9);
-  const endpointStart = distributionEnd + 2;
+  const distribution = writeFailureDistribution(worksheet, endpoints, overall.failures, 9);
+  const endpointStart = Math.max(distribution.endRow + 2, 28);
   writeEndpointTable(worksheet, endpoints, overall.failures, endpointStart);
 
-  setWidths(worksheet, [12, 42, 34, 13, 12, 12, 11, 14, 14, 11, 11, 11, 14, 44, 52]);
-  worksheet.views = [{ state: "frozen", ySplit: 3 }];
+  setWidths(worksheet, [16, 39, 48, 16, 18, 18, 18, 20, 16, 16, 16, 22, 42, 46]);
+
+  if (distribution.buckets.length === 0) return null;
+  const categories = distribution.buckets.map((bucket) => `${bucket.status} (${bucket.category})`);
+  const values = distribution.buckets.map((bucket) => bucket.count);
+  const series: ChartSeries = {
+    name: "Failure Count",
+    headerRow: 10,
+    headerColumn: "D",
+    firstRow: distribution.firstDataRow,
+    lastRow: distribution.lastDataRow,
+    valueColumn: "D",
+    categoryColumn: "C",
+    categories,
+    values,
+  };
+  return {
+    sheetIndex: workbook.worksheets.length,
+    sheetName,
+    title: "Failure Distribution by HTTP Status / Error Category",
+    series: [series],
+    anchorCol: 7,
+    anchorRow: 8,
+    xTitle: "Category",
+    yTitle: "Failures",
+    varyColors: true,
+  };
 }
 
 interface PlanTotals {
@@ -531,7 +614,6 @@ interface PlanTotals {
   timeouts: number;
   dropped: number;
   observedRps: number;
-  observedRpm: number | null;
   peakP95: number | null;
   peakP99: number | null;
 }
@@ -552,7 +634,6 @@ function planTotals(run: ExportRunData, label: string): PlanTotals {
     timeouts: overall.timeouts,
     dropped: run.run.droppedIterations || overall.dropped,
     observedRps: overall.rps,
-    observedRpm: observedRpm(requests, overall.durationSeconds),
     peakP95: peak(
       endpoints.map((endpoint) => endpoint.summary),
       "p95",
@@ -564,25 +645,41 @@ function planTotals(run: ExportRunData, label: string): PlanTotals {
   };
 }
 
+function stageSeries(
+  plans: PlanTotals[],
+  headerRow: number,
+  firstRow: number,
+  lastRow: number,
+  column: string,
+  name: string,
+  pick: (plan: PlanTotals) => number | null,
+): ChartSeries {
+  return {
+    name,
+    headerRow,
+    headerColumn: column,
+    firstRow,
+    lastRow,
+    valueColumn: column,
+    categories: plans.map((plan) => plan.label),
+    values: plans.map((plan) => pick(plan) ?? 0),
+  };
+}
+
 function buildDetailedComparisonSheet(
   workbook: ExcelJS.Workbook,
   runs: ExportRunData[],
   labels: string[],
-): Worksheet {
+): { worksheet: Worksheet; charts: ChartSpec[] } {
   const worksheet = workbook.addWorksheet("Plan comparison");
   const plans = runs.map((run, index) => planTotals(run, labels[index]));
   const targets = Array.from(new Set(runs.map((run) => redactSecrets(run.target)).filter(Boolean)));
 
-  bannerCell(worksheet, 1, "kaiju report — API benchmark plan comparison", 18);
-  subtitleCell(
-    worksheet,
-    2,
-    `Target: ${targets.join(", ") || "unspecified"}  |  Plans compared: ${plans.length}`,
-    18,
-  );
+  bannerCell(worksheet, 1, "API Benchmark — Rate Plan Comparison", 18);
+  subtitleCell(worksheet, 2, `Target: ${targets.join(", ") || "unspecified"}  |  Plans compared: ${plans.length}`, 18);
   worksheet.getRow(3).height = 8;
 
-  sectionCell(worksheet, 4, "STAGE SUMMARY", 12);
+  sectionCell(worksheet, 4, "STAGE SUMMARY", 11);
   const stageHeader = 5;
   headerCells(worksheet, stageHeader, [
     "Stage",
@@ -592,20 +689,20 @@ function buildDetailedComparisonSheet(
     "Successes",
     "Failures",
     "Timeouts",
-    "Dropped",
-    "Observed RPS",
-    "Observed RPM",
-    "Peak p95",
-    "Peak p99",
-  ], 12);
+    "Dropped Iterations",
+    "Aggregate Observed req/s",
+    "Peak p95 ms",
+    "Peak p99 ms",
+  ]);
 
   let row = stageHeader + 1;
+  const firstStageRow = row;
   plans.forEach((plan, index) => {
     const failureRate = plan.requests > 0 ? plan.failures / plan.requests : 0;
     const palette = severity(plan.failures, failureRate);
     const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
     const values: Array<[Scalar, string | undefined, "left" | "right" | "center"]> = [
-      [`${plan.label} (${plan.run.run.id})`, undefined, "left"],
+      [plan.label, undefined, "left"],
       [targetVus(plan.run, plan.overall), INT, "right"],
       [targetRpsLabel(plan.run), "#,##0.##", "right"],
       [plan.requests, INT, "right"],
@@ -614,13 +711,12 @@ function buildDetailedComparisonSheet(
       [plan.timeouts, INT, "right"],
       [plan.dropped, INT, "right"],
       [plan.observedRps, DEC, "right"],
-      [plan.observedRpm, DEC, "right"],
       [plan.peakP95, DEC, "right"],
       [plan.peakP99, DEC, "right"],
     ];
     values.forEach(([value, numFmt, align], valueIndex) => {
       const cell = put(worksheet, row, valueIndex + 1, value, numFmt, { fill: rowFill, align });
-      cell.border = BORDER;
+      border(cell);
       if (valueIndex === 4) cell.fill = fill("FFDCFCE7");
       if (valueIndex === 5) {
         cell.fill = fill(palette.bg);
@@ -630,46 +726,43 @@ function buildDetailedComparisonSheet(
     worksheet.getRow(row).height = 20;
     row += 1;
   });
+  const lastStageRow = row - 1;
 
-  row += 1;
-  sectionCell(worksheet, row, "ENDPOINT COMPARISON ACROSS STAGES", 18);
-  row += 1;
-  const endpointHeader = row;
+  const endpointHeader = 40;
+  sectionCell(worksheet, endpointHeader - 1, "ENDPOINT COMPARISON ACROSS STAGES", 18);
   headerCells(worksheet, endpointHeader, [
-    "Plan",
     "VU",
     "Duration",
     "Target RPS",
     "Method",
-    "Path",
-    "Name",
+    "Endpoint",
+    "Description",
     "Requests",
     "Successes",
     "Failures",
     "Failure %",
     "% of Plan Failures",
-    "Observed RPS",
-    "Observed RPM",
-    "p50",
-    "p95",
-    "p99",
-    "Status counts",
-  ], 18);
-  row += 1;
+    "Observed req/s",
+    "p50 ms",
+    "p95 ms",
+    "p99 ms",
+    "HTTP status counts",
+    "Timeouts",
+    "Dropped Iterations",
+  ]);
+  row = endpointHeader + 1;
 
   let endpointRowsWritten = 0;
   plans.forEach((plan) => {
-    const rps = targetRps(plan.run);
     for (const endpoint of plan.endpoints) {
       const summary = endpoint.summary;
       const share = plan.failures > 0 ? summary.failures / plan.failures : 0;
       const palette = severity(summary.failures, endpoint.failureRate);
       const rowFill = endpointRowsWritten % 2 === 1 ? ZEBRA : WHITE;
       const values: Array<[Scalar, string | undefined, "left" | "right" | "center"]> = [
-        [plan.label, undefined, "left"],
         [targetVus(plan.run, plan.overall), INT, "right"],
         [formatDuration(summary.durationSeconds), undefined, "left"],
-        [rps ?? "Unthrottled", "#,##0.##", "right"],
+        [targetRpsLabel(plan.run), "#,##0.##", "right"],
         [endpoint.meta?.method ?? "—", undefined, "left"],
         [redactSecrets(endpoint.meta?.path ?? endpoint.stepId), undefined, "left"],
         [redactSecrets(endpoint.meta?.name ?? ""), undefined, "left"],
@@ -679,22 +772,23 @@ function buildDetailedComparisonSheet(
         [endpoint.failureRate, PCT, "right"],
         [share, PCT, "right"],
         [summary.rps, DEC, "right"],
-        [observedRpm(summary.requests, summary.durationSeconds), DEC, "right"],
         [summary.p50, MS, "right"],
         [summary.p95, MS, "right"],
         [summary.p99, MS, "right"],
-        [statusText(summary), undefined, "left"],
+        [statusJson(summary), undefined, "left"],
+        [summary.timeouts, INT, "right"],
+        [plan.dropped, INT, "right"],
       ];
       values.forEach(([value, numFmt, align], valueIndex) => {
         const cell = put(worksheet, row, valueIndex + 1, value, numFmt, { fill: rowFill, align });
-        cell.border = BORDER;
-        if (valueIndex === 8) cell.fill = fill("FFDCFCE7");
-        if (valueIndex === 9 || valueIndex === 10) {
+        border(cell);
+        if (valueIndex === 7) cell.fill = fill("FFDCFCE7");
+        if (valueIndex === 8 || valueIndex === 9) {
           cell.fill = fill(palette.bg);
           cell.font = { bold: summary.failures > 0, color: { argb: palette.fg } };
         }
       });
-      worksheet.getRow(row).height = 20;
+      worksheet.getRow(row).height = 34;
       row += 1;
       endpointRowsWritten += 1;
     }
@@ -704,19 +798,47 @@ function buildDetailedComparisonSheet(
     put(worksheet, row, 1, "No endpoint data recorded");
     worksheet.mergeCells(row, 1, row, 18);
     row += 1;
-  }
-  if (endpointRowsWritten > 0) {
+  } else {
     worksheet.autoFilter = `A${endpointHeader}:R${row - 1}`;
   }
 
-  setWidths(worksheet, [22, 8, 11, 12, 9, 38, 30, 12, 12, 11, 11, 14, 14, 14, 11, 11, 11, 44]);
-  worksheet.views = [{ state: "frozen", ySplit: 2 }];
-  return worksheet;
+  setWidths(worksheet, [15, 12, 13, 12, 39, 48, 12, 21, 27, 24, 24, 21, 21, 21, 21, 38, 12, 21]);
+
+  const charts: ChartSpec[] = [
+    {
+      sheetIndex: 1,
+      sheetName: "Plan comparison",
+      title: "Stage Outcomes (Successes, Failures, Timeouts)",
+      series: [
+        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "E", "Successes", (plan) => plan.successes),
+        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "F", "Failures", (plan) => plan.failures),
+        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "G", "Timeouts", (plan) => plan.timeouts),
+      ],
+      anchorCol: 0,
+      anchorRow: 18,
+      xTitle: "Stage",
+      yTitle: "Requests",
+    },
+    {
+      sheetIndex: 1,
+      sheetName: "Plan comparison",
+      title: "Latency Scaling by Stage (Peak p95 & p99 ms)",
+      series: [
+        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "J", "Peak p95 ms", (plan) => plan.peakP95),
+        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "K", "Peak p99 ms", (plan) => plan.peakP99),
+      ],
+      anchorCol: 8,
+      anchorRow: 18,
+      xTitle: "Stage",
+      yTitle: "Latency (ms)",
+    },
+  ];
+  return { worksheet, charts };
 }
 
 /**
  * Builds the detailed benchmark workbook: a plan comparison sheet plus one
- * report-style sheet per run, followed by the shared utility sheets.
+ * report-style sheet per run, with native charts. Raw is opt-in only.
  */
 export async function buildDetailedWorkbook(
   runs: ExportRunData[],
@@ -727,21 +849,18 @@ export async function buildDetailedWorkbook(
   workbook.title = "kaiju benchmark export";
   workbook.created = new Date();
 
-  const used = new Set<string>(["plan comparison", "timeline", "errors", "heatmap", "slo verdict"]);
+  const used = new Set<string>(["plan comparison"]);
   if (options.includeRaw) used.add("raw");
 
   const labels = runs.map((run, index) => stageLabel(run, index));
-  buildDetailedComparisonSheet(workbook, runs, labels);
+  const comparison = buildDetailedComparisonSheet(workbook, runs, labels);
+  const charts = [...comparison.charts];
 
   for (let index = 0; index < runs.length; index += 1) {
     const sheetName = safeSheetName(labels[index], used);
-    buildDetailedStageSheet(workbook, runs[index], labels[index], sheetName);
+    const chart = buildDetailedStageSheet(workbook, runs[index], labels[index], sheetName);
+    if (chart) charts.push(chart);
   }
-
-  buildTimelineSheet(workbook, runs, labels);
-  buildErrorsSheet(workbook, runs, labels);
-  buildHeatmapSheet(workbook, runs, labels);
-  buildSloSheet(workbook, runs, labels);
 
   if (options.includeRaw) {
     const limit = Math.max(0, Math.floor(options.rawLimit ?? 5000));
@@ -749,5 +868,6 @@ export async function buildDetailedWorkbook(
   }
 
   const raw = await workbook.xlsx.writeBuffer();
-  return Buffer.from(raw as ArrayBuffer);
+  const buffer = Buffer.from(raw as ArrayBuffer);
+  return injectCharts(buffer, charts);
 }

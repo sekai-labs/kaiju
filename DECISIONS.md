@@ -107,10 +107,25 @@ totals separately; averages divide by the request count, not by response samples
 ## D21 — Live cards require observed samples
 Queued and just-started runs do not synthesize a zero summary. The SSE snapshot returns
 `summary: null` until a window or timeline point exists, and the run page hides KPI cards until
-then. Active runs subscribe only while queued/running, reconnect with bounded backoff, and show
+then. Active runs subscribe while pending/queued/running, reconnect with bounded backoff, and show
 a stale/reconnecting badge. Terminal runs use the persisted summary.
 
 ## D22 — The JSON plan editor is lazy-loaded
 CodeMirror and the schema-aware editor live behind a route-level dynamic import so the initial
 application bundle does not pay for the editor. The editor ignores its own external-value
 writes to avoid feedback loops and preserves the cursor on prop-driven replacements.
+
+## D23 — Excel reports mirror the API benchmark reference
+The default workbook follows the reference report: Plan comparison first (stage summary,
+endpoint comparison, outcome and latency charts), then one sheet per run with a title strip,
+metadata grid, seven KPI tiles, failure distribution, chart and endpoint table. Timeline,
+Errors, Heatmap and SLO sheets are no longer emitted by default; Raw is opt-in. Native
+DrawingML charts are injected after ExcelJS writes the workbook because ExcelJS cannot author
+charts. Rate columns use Target RPS and Observed req/s; RPS/RPM dual columns are gone.
+
+## D24 — Failure buckets reconcile to actual failures
+Response-status counts include expected 4xx responses, so they cannot be treated as failures.
+Exports skip zero-failure endpoints, use sampled error statuses to select failure statuses when
+available, and reconcile each endpoint's bucket counts to `summary.failures` (including an
+explicit unattributed bucket when the status mix is incomplete). Failure totals therefore match
+the reported failure count instead of inflating past 100%.

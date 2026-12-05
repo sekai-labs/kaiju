@@ -29,6 +29,11 @@ export function stageLabel(run: ExportRunData, index: number): string {
   if (vus !== null && rps !== null) return `${vus} VUs / ${rps} RPS`;
   if (vus !== null) return `${vus} VUs`;
   if (rps !== null) return `${rps} RPS`;
+  const planVus = targetVus(run, run.summary.overall);
+  const planRps = targetRps(run);
+  if (planVus > 0 && planRps !== null) return `${planVus}VU_${planRps}RPS`;
+  if (planVus > 0) return `${planVus}VU`;
+  if (planRps !== null) return `${planRps}RPS`;
   return `Stage ${index + 1}`;
 }
 

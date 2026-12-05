@@ -271,11 +271,19 @@ function buildStageSheet(
     sheetIndex: workbook.worksheets.length,
     sheetName,
     title: `${label}: p95 by endpoint (ms)`,
-    headerRow: endpointHeader,
-    firstRow: firstEndpoint,
-    lastRow: lastEndpoint,
-    categories,
-    values,
+    series: [
+      {
+        name: "p95 (ms)",
+        headerRow: endpointHeader,
+        headerColumn: "G",
+        firstRow: firstEndpoint,
+        lastRow: lastEndpoint,
+        valueColumn: "G",
+        categories,
+        values,
+      },
+    ],
+    yTitle: "p95 (ms)",
   };
 }
 

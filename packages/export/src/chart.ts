@@ -1,17 +1,36 @@
 import JSZip from "jszip";
 import type { Buffer } from "node:buffer";
 
+export interface ChartSeries {
+  /** Display name, also used as the header-cell cache. */
+  name: string;
+  /** Row holding the series label. */
+  headerRow: number;
+  /** Column holding the series label, e.g. "E". */
+  headerColumn: string;
+  firstRow: number;
+  lastRow: number;
+  /** Column holding numeric values, e.g. "E". */
+  valueColumn: string;
+  /** Column holding category labels. Defaults to "A". */
+  categoryColumn?: string;
+  categories: string[];
+  values: number[];
+}
+
 export interface ChartSpec {
   /** 1-based worksheet index (sheet1.xml, sheet2.xml, ...). */
   sheetIndex: number;
   sheetName: string;
   title: string;
-  /** Row holding the series label (e.g. the "p95 (ms)" header). */
-  headerRow: number;
-  firstRow: number;
-  lastRow: number;
-  categories: string[];
-  values: number[];
+  series: ChartSeries[];
+  /** Zero-based anchor column; defaults to J (9). */
+  anchorCol?: number;
+  /** Zero-based anchor row; defaults to the first series row minus one. */
+  anchorRow?: number;
+  xTitle?: string;
+  yTitle?: string;
+  varyColors?: boolean;
 }
 
 function xmlEscape(value: string): string {
@@ -27,56 +46,80 @@ function sheetRef(name: string): string {
   return `'${name.replace(/'/g, "''")}'`;
 }
 
-function chartXml(spec: ChartSpec): string {
-  const ref = sheetRef(spec.sheetName);
-  const count = spec.categories.length;
-  const catPoints = spec.categories
-    .map((category, index) => `<c:pt idx="${index}"><c:v>${xmlEscape(category)}</c:v></c:pt>`)
+function textBody(text: string): string {
+  return `<c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>${xmlEscape(text)}</a:t></a:r></a:p></c:rich></c:tx>`;
+}
+
+function seriesXml(series: ChartSeries, index: number, ref: string): string {
+  const count = series.values.length;
+  const categoryColumn = series.categoryColumn ?? "A";
+  const catPoints = series.categories
+    .map((category, point) => `<c:pt idx="${point}"><c:v>${xmlEscape(category)}</c:v></c:pt>`)
     .join("");
-  const valPoints = spec.values
-    .map((value, index) => {
+  const valPoints = series.values
+    .map((value, point) => {
       const safe = Number.isFinite(value) ? value : 0;
-      return `<c:pt idx="${index}"><c:v>${safe}</c:v></c:pt>`;
+      return `<c:pt idx="${point}"><c:v>${safe}</c:v></c:pt>`;
     })
     .join("");
+  return `<c:ser><c:idx val="${index}"/><c:order val="${index}"/>
+<c:tx><c:strRef><c:f>${xmlEscape(ref)}!$${series.headerColumn}$${series.headerRow}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>${xmlEscape(series.name)}</c:v></c:pt></c:strCache></c:strRef></c:tx>
+<c:cat><c:strRef><c:f>${xmlEscape(ref)}!$${categoryColumn}$${series.firstRow}:$${categoryColumn}$${series.lastRow}</c:f><c:strCache><c:ptCount val="${count}"/>${catPoints}</c:strCache></c:strRef></c:cat>
+<c:val><c:numRef><c:f>${xmlEscape(ref)}!$${series.valueColumn}$${series.firstRow}:$${series.valueColumn}$${series.lastRow}</c:f><c:numCache><c:formatCode>0</c:formatCode><c:ptCount val="${count}"/>${valPoints}</c:numCache></c:numRef></c:val>
+</c:ser>`;
+}
+
+function axisTitle(text: string | undefined): string {
+  return text ? `<c:title>${textBody(text)}<c:overlay val="0"/></c:title>` : "";
+}
+
+function chartXml(spec: ChartSpec): string {
+  const ref = sheetRef(spec.sheetName);
+  const series = spec.series.map((item, index) => seriesXml(item, index, ref)).join("");
+  const legend =
+    spec.series.length > 1
+      ? '<c:legend><c:legendPos val="b"/><c:overlay val="0"/></c:legend>'
+      : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <c:roundedCorners val="0"/>
 <c:chart>
-<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>${xmlEscape(spec.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>
+<c:title>${textBody(spec.title)}<c:overlay val="0"/></c:title>
 <c:autoTitleDeleted val="0"/>
 <c:plotArea><c:layout/>
-<c:barChart><c:barDir val="bar"/><c:grouping val="clustered"/><c:varyColors val="0"/>
-<c:ser><c:idx val="0"/><c:order val="0"/>
-<c:tx><c:strRef><c:f>${xmlEscape(ref)}!$G$${spec.headerRow}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>p95 (ms)</c:v></c:pt></c:strCache></c:strRef></c:tx>
-<c:cat><c:strRef><c:f>${xmlEscape(ref)}!$A$${spec.firstRow}:$A$${spec.lastRow}</c:f><c:strCache><c:ptCount val="${count}"/>${catPoints}</c:strCache></c:strRef></c:cat>
-<c:val><c:numRef><c:f>${xmlEscape(ref)}!$G$${spec.firstRow}:$G$${spec.lastRow}</c:f><c:numCache><c:formatCode>0</c:formatCode><c:ptCount val="${count}"/>${valPoints}</c:numCache></c:numRef></c:val>
-</c:ser>
+<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="${spec.varyColors ? 1 : 0}"/>
+${series}
 <c:gapWidth val="60"/><c:axId val="500001"/><c:axId val="500002"/>
 </c:barChart>
-<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="500002"/></c:catAx>
-<c:valAx><c:axId val="500002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="500001"/><c:numFmt formatCode="0" sourceLinked="0"/></c:valAx>
-</c:plotArea><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/>
+<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="500002"/>${axisTitle(spec.xTitle)}</c:catAx>
+<c:valAx><c:axId val="500002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="500001"/><c:numFmt formatCode="0" sourceLinked="0"/>${axisTitle(spec.yTitle)}</c:valAx>
+</c:plotArea>${legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/>
 </c:chart>
 </c:chartSpace>`;
 }
 
-function drawingXml(chartIndex: number, spec: ChartSpec): string {
-  const anchorRow = Math.max(0, spec.firstRow - 1);
-  const fromCol = 9;
-  const toCol = 19;
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-<xdr:twoCellAnchor>
+function anchorXml(spec: ChartSpec, chartPart: number, anchorIndex: number): string {
+  const firstRow = spec.series[0]?.firstRow ?? 1;
+  const anchorRow = Math.max(0, spec.anchorRow ?? firstRow - 1);
+  const fromCol = Math.max(0, spec.anchorCol ?? 9);
+  const toCol = fromCol + 10;
+  return `<xdr:twoCellAnchor>
 <xdr:from><xdr:col>${fromCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${anchorRow}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
 <xdr:to><xdr:col>${toCol}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${anchorRow + 18}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
 <xdr:graphicFrame macro="">
-<xdr:nvGraphicFramePr><xdr:cNvPr id="${chartIndex + 1}" name="Chart ${chartIndex}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
+<xdr:nvGraphicFramePr><xdr:cNvPr id="${anchorIndex + 1}" name="Chart ${chartPart}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
 <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
-<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></a:graphicData></a:graphic>
+<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId${anchorIndex + 1}"/></a:graphicData></a:graphic>
 </xdr:graphicFrame>
 <xdr:clientData/>
-</xdr:twoCellAnchor>
+</xdr:twoCellAnchor>`;
+}
+
+function drawingXml(charts: Array<{ spec: ChartSpec; chartPart: number }>): string {
+  const anchors = charts.map((chart, index) => anchorXml(chart.spec, chart.chartPart, index)).join("\n");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+${anchors}
 </xdr:wsDr>`;
 }
 
@@ -99,8 +142,9 @@ function nextRelationshipId(relsXml: string): string {
 
 /**
  * ExcelJS does not author DrawingML charts, so the workbook is post-processed:
- * a native bar chart part, drawing part and worksheet relationship are added
- * for each stage sheet. Excel/LibreOffice render these as normal charts.
+ * native chart parts and one drawing part per worksheet are added. A worksheet
+ * references exactly one drawing, so charts sharing a sheet share an anchor
+ * document.
  */
 export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<Buffer> {
   if (specs.length === 0) return buffer;
@@ -110,31 +154,48 @@ export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<
   const contentTypesFile = zip.file("[Content_Types].xml");
   if (!contentTypesFile) throw new Error("xlsx is missing [Content_Types].xml");
   let contentTypes = await contentTypesFile.async("string");
+
+  const groups = new Map<number, Array<{ spec: ChartSpec; chartPart: number }>>();
+  specs.forEach((spec, index) => {
+    const chartPart = index + 1;
+    const group = groups.get(spec.sheetIndex) ?? [];
+    group.push({ spec, chartPart });
+    groups.set(spec.sheetIndex, group);
+  });
+
   const additions: string[] = [];
   specs.forEach((_, index) => {
-    const chartPart = index + 1;
     additions.push(
-      `<Override PartName="/xl/charts/chart${chartPart}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`,
+      `<Override PartName="/xl/charts/chart${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>`,
     );
+  });
+  [...groups.keys()].forEach((_, index) => {
     additions.push(
-      `<Override PartName="/xl/drawings/drawing${chartPart}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`,
+      `<Override PartName="/xl/drawings/drawing${index + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`,
     );
   });
   contentTypes = contentTypes.replace("</Types>", `${additions.join("")}</Types>`);
   zip.file("[Content_Types].xml", contentTypes);
 
-  for (let index = 0; index < specs.length; index += 1) {
-    const spec = specs[index];
-    const part = index + 1;
+  specs.forEach((spec, index) => {
+    zip.file(`xl/charts/chart${index + 1}.xml`, chartXml(spec));
+  });
 
-    zip.file(`xl/charts/chart${part}.xml`, chartXml(spec));
-    zip.file(`xl/drawings/drawing${part}.xml`, drawingXml(part, spec));
+  let drawingPart = 0;
+  for (const [sheetIndex, charts] of groups) {
+    drawingPart += 1;
+    zip.file(`xl/drawings/drawing${drawingPart}.xml`, drawingXml(charts));
     zip.file(
-      `xl/drawings/_rels/drawing${part}.xml.rels`,
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${CHART_REL}" Target="../charts/chart${part}.xml"/></Relationships>`,
+      `xl/drawings/_rels/drawing${drawingPart}.xml.rels`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${charts
+        .map(
+          (chart, index) =>
+            `<Relationship Id="rId${index + 1}" Type="${CHART_REL}" Target="../charts/chart${chart.chartPart}.xml"/>`,
+        )
+        .join("")}</Relationships>`,
     );
 
-    const relsPath = `xl/worksheets/_rels/sheet${spec.sheetIndex}.xml.rels`;
+    const relsPath = `xl/worksheets/_rels/sheet${sheetIndex}.xml.rels`;
     const existing = zip.file(relsPath);
     let rels: string;
     if (existing) {
@@ -143,14 +204,14 @@ export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<
       rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`;
     }
     const relId = nextRelationshipId(rels);
-    rels = addRelationship(rels, relId, DRAWING_REL, `../drawings/drawing${part}.xml`);
+    rels = addRelationship(rels, relId, DRAWING_REL, `../drawings/drawing${drawingPart}.xml`);
     zip.file(relsPath, rels);
 
-    const sheetPath = `xl/worksheets/sheet${spec.sheetIndex}.xml`;
+    const sheetPath = `xl/worksheets/sheet${sheetIndex}.xml`;
     const sheetFile = zip.file(sheetPath);
     if (!sheetFile) throw new Error(`xlsx is missing ${sheetPath}`);
     let sheetXml = await sheetFile.async("string");
-    if (!sheetXml.includes('<drawing ')) {
+    if (!sheetXml.includes("<drawing ")) {
       sheetXml = sheetXml.replace("</worksheet>", `<drawing r:id="${relId}"/></worksheet>`);
       zip.file(sheetPath, sheetXml);
     }

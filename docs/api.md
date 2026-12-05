@@ -231,16 +231,17 @@ grid for VU/iteration plans.
 
 Rate limit: 10 export jobs per project per minute. The default `benchmark` template writes
 an Excel report modeled on the Python API benchmark report: Plan comparison first (stage
-summary + endpoint comparison), then one sheet per run with title/subtitle strips, metadata
-grid, KPI tiles, failure distribution and endpoint performance tables. Timeline, Errors,
-Heatmap, SLO and optional Raw follow. `template: "classic"` selects the previous layout.
+summary, endpoint comparison, stage-outcome chart and latency chart), then one sheet per run
+with title/subtitle strips, metadata grid, KPI tiles, failure distribution, endpoint
+performance and a failure-distribution chart. Requesting `includeRaw` appends a Raw sheet.
+`template: "classic"` selects the previous layout.
 
-Rate columns are explicit: the stage summary and endpoint tables show **Target RPS**,
-**Observed RPS** and **Observed RPM**; the per-run metadata grid shows Target RPS, Measured
-RPS and Measured RPM. Target RPS is derived from the run's plan snapshot, so campaign
-overrides are reflected; VU/iteration plans show `VU-based` rather than a target rate. CSV
-appends `targetRps` and `rpm` columns without renaming existing ones, and JSON adds a
-`rate: {targetRps, observedRps, observedRpm}` object per run.
+Rate columns are explicit: the stage summary and endpoint tables show **Target RPS** and
+**Observed req/s**; the per-run metadata grid shows **Measured (s)** and **Warm-up (s)**.
+Target RPS is derived from the run's plan snapshot, so campaign overrides are reflected;
+VU/iteration plans show `VU-based` rather than a target rate. CSV appends a `targetRps`
+column without renaming existing ones, and JSON adds a `rate: {targetRps, observedRps, observedRpm}`
+object per run.
 
 ## Scheduling and CI
 
