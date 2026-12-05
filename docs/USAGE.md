@@ -206,9 +206,17 @@ Run states: `pending → queued → running → completed | failed | cancelled`.
 
 On the run page:
 
+- **Live KPIs** — requests, throughput, error rate, latency, dropped iterations update every
+  2 s over SSE while the run executes; the generator-health card stays blank until completion
+  because partial samples are not evidence.
 - **Summary** — verdict, requests, failures, RPS, latency percentiles, generator-limited state.
-- **Timeline** — 5 s requests/failures/latency. Percentiles come from merged histograms.
-- **Endpoints** — per-step request counts, failure rate, p50/p95/p99 and sparklines.
+- **Timeline** — 5 s requests/failures/latency on a zoomable chart. Drag the slider or scroll
+  to select a range; **Reset zoom** restores the full run without a page reload.
+- **Endpoints** — per-step request counts, failure rate, p50/p95/p99 and sparklines. Click a
+  row (or its arrow) to open a right-side drawer with latency histogram, request waterfall,
+  status codes and error samples.
+- **Request waterfall** — queue, TCP handshake, TLS, send, TTFB and receive averages, plus
+  request and response payload bytes separately.
 - **Errors** — sampled error responses with status and endpoint.
 - **Comparison** — deltas against the pinned baseline.
 - **Annotations** — record deploys/incidents against the run.

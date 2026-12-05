@@ -37,8 +37,8 @@ export async function getRunRow(runId: string, projectId: string): Promise<RunRo
   return row;
 }
 
-/** Merge all stored windows into a final summary and persist it on the run. */
-export async function computeAndStoreSummary(runId: string): Promise<RunSummary> {
+/** Merge every window received so far without persisting a verdict. Safe while a run is active. */
+export async function computeLiveSummary(runId: string): Promise<RunSummary> {
   const run = await one<RunRow>("select * from runs where id = $1", [runId]);
   if (!run) throw notFound("Run not found");
   const windows = await loadWindows(runId);
@@ -50,10 +50,17 @@ export async function computeAndStoreSummary(runId: string): Promise<RunSummary>
     netRxBytes: sample.netRxBytes,
     netTxBytes: sample.netTxBytes,
   }));
-  const summary = summarizeWindows(run.plan_snapshot, runId, windows, {
+  return summarizeWindows(run.plan_snapshot, runId, windows, {
     requestTimeoutMs: run.request_timeout_ms,
     agentSamples,
   });
+}
+
+/** Merge all stored windows into a final summary and persist it on the run. */
+export async function computeAndStoreSummary(runId: string): Promise<RunSummary> {
+  const run = await one<RunRow>("select * from runs where id = $1", [runId]);
+  if (!run) throw notFound("Run not found");
+  const summary = await computeLiveSummary(runId);
   await query(
     `insert into run_summaries (run_id, summary, computed_at) values ($1, $2, now())
      on conflict (run_id) do update set summary = excluded.summary, computed_at = excluded.computed_at`,
@@ -71,6 +78,31 @@ export async function computeAndStoreSummary(runId: string): Promise<RunSummary>
 export async function getStoredSummary(runId: string): Promise<RunSummary | null> {
   const row = await one<{ summary: RunSummary }>("select summary from run_summaries where run_id = $1", [runId]);
   return row?.summary ?? null;
+}
+
+interface LiveSnapshotCacheEntry {
+  at: number;
+  summary: RunSummary;
+  points: TimelinePoint[];
+}
+
+const liveSnapshotCache = new Map<string, LiveSnapshotCacheEntry>();
+
+/** Live summary + timeline for SSE polling, deduplicated across clients for 1.5s. */
+export async function getLiveSnapshot(runId: string): Promise<{ summary: RunSummary; points: TimelinePoint[] }> {
+  const cached = liveSnapshotCache.get(runId);
+  if (cached && Date.now() - cached.at < 1500) return { summary: cached.summary, points: cached.points };
+  const [summary, points] = await Promise.all([
+    getStoredSummary(runId).then((stored) => stored ?? computeLiveSummary(runId)),
+    getTimeline(runId, { phase: "test" }),
+  ]);
+  liveSnapshotCache.set(runId, { at: Date.now(), summary, points });
+  if (liveSnapshotCache.size > 100) {
+    for (const [key, entry] of liveSnapshotCache) {
+      if (Date.now() - entry.at > 60_000) liveSnapshotCache.delete(key);
+    }
+  }
+  return { summary, points };
 }
 
 export async function getTimeline(

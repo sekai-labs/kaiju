@@ -18,6 +18,8 @@ export type IconName =
   | "x"
   | "alert"
   | "arrowLeft"
+  | "arrowUp"
+  | "arrowDown"
   | "search"
   | "play"
   | "code"
@@ -76,6 +78,8 @@ const paths: Record<IconName, JSX.Element> = {
     </>
   ),
   arrowLeft: <path d="M19 12H5m0 0 6-6m-6 6 6 6" />,
+  arrowUp: <path d="M12 19V5m0 0-6 6m6-6 6 6" />,
+  arrowDown: <path d="M12 5v14m0 0 6-6m-6 6-6-6" />,
   search: (
     <>
       <circle cx="10.5" cy="10.5" r="6.5" />

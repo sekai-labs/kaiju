@@ -41,6 +41,7 @@ const metrics = {
   abortError: new Rate("kaiju_abort_error"),
   abortTimeout: new Rate("kaiju_abort_timeout"),
   responseSize: new Trend("kaiju_response_size"),
+  requestSize: new Trend("kaiju_request_size"),
   errorSample: new Counter("kaiju_error_sample"),
   authLogin: new Rate("kaiju_auth_login_failed"),
 };
@@ -384,6 +385,7 @@ function processStepResponse(request, response) {
   metrics.abortError.add(failed ? 1 : 0, { phase: phase });
   metrics.abortTimeout.add(timedOut ? 1 : 0, { phase: phase });
   metrics.responseSize.add(response.body ? String(response.body).length : 0, tags);
+  metrics.requestSize.add(request.body ? String(request.body).length : 0, tags);
   check(response, { [step.id + " ok"]: function () { return !failed; } }, tags);
 
   if (failed) {

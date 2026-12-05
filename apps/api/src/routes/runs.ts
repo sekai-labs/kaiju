@@ -8,9 +8,11 @@ import { ingestAgentSamples, ingestBatch } from "../ingest.js";
 import { enforceRateLimit } from "../services/rate-limit.js";
 import {
   computeAndStoreSummary,
+  computeLiveSummary,
   getComparison,
   getErrors,
   getHistogram,
+  getLiveSnapshot,
   getRunRow,
   getStoredSummary,
   getTimeline,
@@ -123,8 +125,8 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     let summary = await getStoredSummary(id);
     if (!summary && run.summary_computed_at) summary = await computeAndStoreSummary(id);
     if (!summary) {
-      const detail = await getRunDetail(request.auth!.projectId, id);
-      summary = detail.summary;
+      const active = run.status === "queued" || run.status === "running";
+      summary = active ? await computeLiveSummary(id) : await computeAndStoreSummary(id);
     }
     return summary;
   });
@@ -144,8 +146,11 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/runs/:id/steps", { preHandler: authenticate }, async (request) => {
     const { id } = request.params as { id: string };
-    await getRunRow(id, request.auth!.projectId);
-    const summary = (await getStoredSummary(id)) ?? (await computeAndStoreSummary(id));
+    const run = await getRunRow(id, request.auth!.projectId);
+    const active = run.status === "queued" || run.status === "running";
+    const summary =
+      (await getStoredSummary(id)) ??
+      (active ? await computeLiveSummary(id) : await computeAndStoreSummary(id));
     const items = Object.entries(summary.steps).map(([stepId, step]) => ({ ...step, stepId }));
     items.sort((a, b) => b.requests - a.requests);
     return { items, groups: summary.groups };
@@ -427,8 +432,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       if (closed) return;
       try {
         const run = await getRunRow(id, request.auth!.projectId);
-        const summary = await getStoredSummary(id);
-        const points = await getTimeline(id, { phase: "test" });
+        const { summary, points } = await getLiveSnapshot(id);
         response.write(
           `event: snapshot\ndata: ${JSON.stringify({
             serverTime: new Date().toISOString(),

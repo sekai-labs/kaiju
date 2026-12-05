@@ -62,6 +62,20 @@ export function PlanEditorPage() {
   const [schemaError, setSchemaError] = useState<unknown>(null);
   const [runOpen, setRunOpen] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    api.getPlanSchema()
+      .then((value) => {
+        if (!cancelled) setSchema(value);
+      })
+      .catch(() => {
+        // Completion metadata is optional; the editor still lints and edits.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const summary = bundle.data?.summary ?? null;
   const versions = bundle.data?.versions ?? [];
   const currentVersionId = summary?.currentVersionId ?? null;
@@ -323,7 +337,7 @@ export function PlanEditorPage() {
                   </Button>
                 </div>
                 {parseError && <div className="notice notice-bad"><div className="notice-body"><p className="mono">{parseError}</p></div></div>}
-                <JsonEditor value={text} onChange={changeText} error={parseError} height={640} />
+                <JsonEditor value={text} onChange={changeText} error={parseError} height={640} schema={schema} />
                 <p className="editor-footnote">
                   Validation uses <code>POST /api/plans/validate</code>. Saving a changed plan appends an immutable version.
                 </p>

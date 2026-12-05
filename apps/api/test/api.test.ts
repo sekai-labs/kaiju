@@ -38,6 +38,7 @@ function scope(overrides: Partial<ScopeStats> = {}): ScopeStats {
     p99: 40,
     timing: { blocked: 0, connecting: 1, tls: 0, sending: 1, waiting: 18, receiving: 2 },
     timingCount: 100,
+    requestBytes: 100 * 64,
     responseBytes: 100 * 512,
     responseCount: 100,
     status: [

@@ -25,6 +25,7 @@ interface MergedScope {
   durationMax: number;
   timing: TimingSums;
   timingCount: number;
+  requestBytes: number;
   responseBytes: number;
   responseCount: number;
   status: Map<string, { category: string; count: number }>;
@@ -46,6 +47,7 @@ function emptyMerged(): MergedScope {
     durationMax: 0,
     timing: { blocked: 0, connecting: 0, tls: 0, sending: 0, waiting: 0, receiving: 0 },
     timingCount: 0,
+    requestBytes: 0,
     responseBytes: 0,
     responseCount: 0,
     status: new Map(),
@@ -72,6 +74,7 @@ function mergeInto(target: MergedScope, stats: ScopeStats): void {
   target.timing.waiting += stats.timing.waiting;
   target.timing.receiving += stats.timing.receiving;
   target.timingCount += stats.timingCount;
+  target.requestBytes += stats.requestBytes;
   target.responseBytes += stats.responseBytes;
   target.responseCount += stats.responseCount;
   for (const status of stats.status) {
@@ -136,6 +139,8 @@ function toScopeSummary(
       waiting: merged.timing.waiting / timingCount,
       receiving: merged.timing.receiving / timingCount,
     },
+    requestBytes: merged.requestBytes,
+    requestSizeAvg: merged.requests > 0 ? merged.requestBytes / merged.requests : null,
     responseBytes: merged.responseBytes,
     responseSizeAvg: merged.responseCount > 0 ? merged.responseBytes / merged.responseCount : null,
     status,

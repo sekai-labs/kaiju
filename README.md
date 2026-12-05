@@ -73,8 +73,7 @@ ghcr.io/<owner>/kaiju-sample-api
 ```
 
 Tags include the branch/tag, short commit SHA, SemVer (`v0.2.0` → `0.2.0`, `0.2`), and
-`latest` on the default branch. Pull requests build the images but do not push. CI runs
-typecheck, build, migrations and tests against a TimescaleDB service.
+`latest` on the default branch. Pull requests build the images but do not push.
 
 ## Quickstart (local development)
 

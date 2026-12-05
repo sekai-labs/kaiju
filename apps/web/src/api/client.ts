@@ -626,6 +626,58 @@ export const api = {
   },
 
   /**
+   * Subscribes to the run SSE endpoint. Emits the latest summary and timeline
+   * immediately, then every two seconds until the run is terminal.
+   */
+  async streamRun(
+    id: string,
+    onSnapshot: (snapshot: {
+      serverTime: string;
+      status: RunStatus;
+      verdict: string | null;
+      cancelRequested: boolean;
+      summary: RunSummary | null;
+      points: TimelinePoint[];
+    }) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const token = getToken();
+    const response = await fetch(buildPath(`/api/runs/${id}/stream`), {
+      headers: token ? { Authorization: `Bearer ${token}`, Accept: "text/event-stream" } : { Accept: "text/event-stream" },
+      signal,
+    });
+    if (!response.ok || !response.body) {
+      throw new ApiError(response.status, "stream_failed", "Could not open the run stream.");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary !== -1) {
+        const event = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const data = event
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (data) {
+          try {
+            onSnapshot(JSON.parse(data) as Parameters<typeof onSnapshot>[0]);
+          } catch {
+            // Ignore malformed frames; the next snapshot replaces the view.
+          }
+        }
+        boundary = buffer.indexOf("\n\n");
+      }
+    }
+  },
+
+  /**
    * Subscribes to the agent fleet SSE endpoint. EventSource cannot attach bearer
    * headers, so parse the fetch stream directly.
    */

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { Annotation, RunDetail, SloResult, StepRow, TimelinePoint, Verdict } from "../api/types";
@@ -27,7 +27,7 @@ import {
   shortId,
 } from "../lib/format";
 import { plannedTargetRps } from "../lib/plan";
-import { countRangeErrors, filterStepsByRange, selectTimelineRange, type TimelineRange } from "../lib/timeline";
+import { countRangeErrors, selectTimelineRange, type TimelineRange } from "../lib/timeline";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
@@ -60,6 +60,9 @@ export function RunDetailPage() {
   const [approving, setApproving] = useState(false);
   const [approvalError, setApprovalError] = useState<unknown>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [liveAt, setLiveAt] = useState<string | null>(null);
+  const setBundle = bundle.setData;
+  const streamAbort = useRef<AbortController | null>(null);
 
   const data = bundle.data;
   const timeline = data?.timeline ?? [];
@@ -73,12 +76,51 @@ export function RunDetailPage() {
     if (data) setAnnotations(data.detail.annotations);
   }, [data]);
 
+  useEffect(() => {
+    if (!runId) return;
+    const controller = new AbortController();
+    streamAbort.current?.abort();
+    streamAbort.current = controller;
+    api
+      .streamRun(
+        runId,
+        (snapshot) => {
+          setLiveAt(snapshot.serverTime);
+          setBundle((previous) => {
+            if (!previous) return previous;
+            const summary = snapshot.summary ?? previous.detail.summary;
+            const steps = summary
+              ? Object.entries(summary.steps)
+                  .map(([stepId, step]) => ({ ...step, stepId }))
+                  .sort((a, b) => b.requests - a.requests)
+              : previous.steps;
+            return {
+              detail: {
+                ...previous.detail,
+                run: {
+                  ...previous.detail.run,
+                  status: snapshot.status,
+                  verdict: snapshot.verdict,
+                  cancelRequested: snapshot.cancelRequested,
+                },
+                summary,
+              },
+              timeline: snapshot.points,
+              steps,
+            };
+          });
+        },
+        controller.signal,
+      )
+      .catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        // The initial REST fetch still provides a complete snapshot; the stream retries on navigation.
+      });
+    return () => controller.abort();
+  }, [runId, setBundle]);
+
   const timelineOption = useMemo(() => buildTimelineOption(timeline), [timeline]);
   const activeRange = range && !range.full ? range : null;
-  const rangeSteps = useMemo(() => {
-    if (!activeRange) return steps;
-    return filterStepsByRange(steps, errors.data?.items ?? [], activeRange);
-  }, [activeRange, steps, errors.data]);
   const rangeErrorCount = activeRange ? countRangeErrors(errors.data?.items ?? [], activeRange) : 0;
   const rangeLabel = activeRange?.from && activeRange.to
     ? `${formatTime(activeRange.from)} – ${formatTime(activeRange.to)}`
@@ -182,9 +224,19 @@ export function RunDetailPage() {
         meta={
           <>
             <StatusBadge status={run.status} />
+            {active && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                <span className="relative flex h-1.5 w-1.5">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                </span>
+                Live
+                {liveAt && <span className="font-mono opacity-70">{formatTime(liveAt)}</span>}
+              </span>
+            )}
             <VerdictBadge verdict={summary?.verdict.status ?? run.verdict} />
             <ApprovalBadge required={run.approvalRequired} />
-            <GeneratorBadge limited={run.generatorLimited || Boolean(summary?.generatorLimited)} />
+            <GeneratorBadge limited={!active && (run.generatorLimited || Boolean(summary?.generatorLimited))} />
             {run.planId && (
               <Link to={`/plans/${run.planId}`} className="meta-link">
                 {run.planName ?? "plan"} <span className="mono">v{run.planVersion ?? "?"}</span>
@@ -272,7 +324,7 @@ export function RunDetailPage() {
 
       <VerdictBanner verdict={summary?.verdict ?? null} fallback={run.verdict} hasSummary={Boolean(summary)} />
 
-      {(summary?.generatorLimited || run.generatorLimited) && (
+      {!active && (summary?.generatorLimited || run.generatorLimited) && (
         <div className="notice notice-warn">
           <Icon name="alert" size={16} />
           <div className="notice-body">
@@ -292,7 +344,7 @@ export function RunDetailPage() {
           <Icon name="clock" size={16} />
           <div className="notice-body">
             <strong>{active ? "Run in progress" : "Summary not computed"}</strong>
-            <p>{active ? "KPI tiles and endpoint aggregates appear when the run completes and the summary is computed." : "The API has not stored a summary for this run yet. Refresh after the agent reports completion."}</p>
+            <p>{active ? "Waiting for the first metric window. KPIs update every 2 seconds while the run is active." : "The API has not stored a summary for this run yet. Refresh after the agent reports completion."}</p>
           </div>
         </div>
       )}
@@ -340,9 +392,15 @@ export function RunDetailPage() {
         />
         <KpiTile
           label="Generator health"
-          value={summary?.generatorLimited || run.generatorLimited ? "Limited" : summary ? "Healthy" : "—"}
-          tone={summary?.generatorLimited || run.generatorLimited ? "warn" : undefined}
-          sub={summary?.generatorEvidence?.length ? `${summary.generatorEvidence.length} evidence line${summary.generatorEvidence.length === 1 ? "" : "s"}` : "no throttling evidence"}
+          value={active ? "—" : summary?.generatorLimited || run.generatorLimited ? "Limited" : summary ? "Healthy" : "—"}
+          tone={!active && (summary?.generatorLimited || run.generatorLimited) ? "warn" : undefined}
+          sub={
+            active
+              ? "available after the run finishes"
+              : summary?.generatorEvidence?.length
+                ? `${summary.generatorEvidence.length} evidence line${summary.generatorEvidence.length === 1 ? "" : "s"}`
+                : "no throttling evidence"
+          }
         />
       </section>
 
@@ -368,9 +426,9 @@ export function RunDetailPage() {
             ) : (
               <>
                 <EChart
-                  key={chartReset}
                   option={timelineOption}
                   height={320}
+                  resetKey={chartReset}
                   ariaLabel="Run timeline: requests per second, virtual users, p95 latency and error rate"
                   onRangeChange={handleRangeChange}
                 />
@@ -399,7 +457,7 @@ export function RunDetailPage() {
             <EndpointTable
               runId={runId}
               plan={run.plan}
-              steps={rangeSteps}
+              steps={steps}
               rangeActive={Boolean(activeRange)}
               rangeLabel={rangeLabel}
               rangeErrorCount={rangeErrorCount}

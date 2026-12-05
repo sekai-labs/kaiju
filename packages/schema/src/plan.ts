@@ -25,6 +25,8 @@ const StageSchema = z
 const groupBase = {
   id: z.string().min(1),
   name: z.string().min(1),
+  /** Optional product feature/area this endpoint group belongs to. */
+  feature: z.string().max(120).optional(),
   startTime: DurationSchema.optional(),
   gracefulStop: DurationSchema.optional(),
   tags: z.record(z.string()).optional(),

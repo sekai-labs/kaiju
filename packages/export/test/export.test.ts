@@ -74,6 +74,8 @@ function makeScope(
       waiting: latencyBase * 0.5,
       receiving: latencyBase * 0.2,
     },
+    requestBytes: requests * 64,
+    requestSizeAvg: 64,
     responseBytes: requests * 512,
     responseSizeAvg: 512,
     status: {

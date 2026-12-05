@@ -22,6 +22,7 @@ interface EChartProps {
   height: number | string;
   ariaLabel: string;
   className?: string;
+  resetKey?: number;
   onRangeChange?: (range: { start: number; end: number } | null) => void;
 }
 
@@ -33,11 +34,12 @@ interface DataZoomEvent {
   endValue?: number;
 }
 
-export function EChart({ option, height, ariaLabel, className, onRangeChange }: EChartProps) {
+export function EChart({ option, height, ariaLabel, className, resetKey = 0, onRangeChange }: EChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ReturnType<typeof echarts.init> | null>(null);
   const rangeHandler = useRef(onRangeChange);
   rangeHandler.current = onRangeChange;
+  const suppressZoomRef = useRef(false);
 
   useEffect(() => {
     const node = containerRef.current;
@@ -46,6 +48,7 @@ export function EChart({ option, height, ariaLabel, className, onRangeChange }: 
     chartRef.current = chart;
 
     const handleZoom = (event: unknown) => {
+      if (suppressZoomRef.current) return;
       const payload = event as DataZoomEvent;
       const batch = payload.batch?.[0] ?? payload;
       let { start, end } = batch;
@@ -78,10 +81,23 @@ export function EChart({ option, height, ariaLabel, className, onRangeChange }: 
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+    const current = chart.getOption() as { dataZoom?: Array<{ start?: number; end?: number }> } | undefined;
+    const zoom = current?.dataZoom?.[0];
+    const preserve = zoom && typeof zoom.start === "number" && typeof zoom.end === "number" && (zoom.start > 0 || zoom.end < 100);
     chart.setOption(option, { notMerge: true, lazyUpdate: false });
-    const handler = rangeHandler.current;
-    if (handler) handler(null);
+    if (preserve) {
+      suppressZoomRef.current = true;
+      chart.dispatchAction({ type: "dataZoom", start: zoom.start, end: zoom.end });
+      suppressZoomRef.current = false;
+    }
   }, [option]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    chart.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+    rangeHandler.current?.(null);
+  }, [resetKey]);
 
   return (
     <div

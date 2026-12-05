@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 export interface Resource<T> {
   data: T | null;
   error: unknown;
   loading: boolean;
   reload: () => void;
-  setData: (data: T | null) => void;
+  setData: Dispatch<SetStateAction<T | null>>;
 }
 
 /** Small abortable async resource hook with an explicit reload trigger. */

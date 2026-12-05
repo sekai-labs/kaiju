@@ -169,6 +169,23 @@ export function VisualPlanEditor({
     });
   }
 
+  function moveGroup(index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= plan.groups.length) return;
+    const groups = [...plan.groups];
+    [groups[index], groups[target]] = [groups[target], groups[index]];
+    onChange({ ...plan, groups });
+  }
+
+  function moveGroupStep(groupIndex: number, stepIndex: number, delta: -1 | 1) {
+    const group = plan.groups[groupIndex];
+    const target = stepIndex + delta;
+    if (target < 0 || target >= group.steps.length) return;
+    const steps = [...group.steps];
+    [steps[stepIndex], steps[target]] = [steps[target], steps[stepIndex]];
+    patchGroup(groupIndex, { steps });
+  }
+
   return (
     <div className="visual-editor">
       <section className="editor-section">
@@ -257,6 +274,26 @@ export function VisualPlanEditor({
                   />
                 </div>
                 <span className="executor-tag mono">{group.executor}</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+                    aria-label={`Move group ${group.name} up`}
+                    disabled={groupIndex === 0}
+                    onClick={() => moveGroup(groupIndex, -1)}
+                  >
+                    <Icon name="arrowUp" size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+                    aria-label={`Move group ${group.name} down`}
+                    disabled={groupIndex === plan.groups.length - 1}
+                    onClick={() => moveGroup(groupIndex, 1)}
+                  >
+                    <Icon name="arrowDown" size={13} />
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="icon-btn"
@@ -278,6 +315,14 @@ export function VisualPlanEditor({
                       <option key={executor.value} value={executor.value}>{executor.label}</option>
                     ))}
                   </Select>
+                </Field>
+                <Field label="Feature" htmlFor={`feature-${groupIndex}`} hint="Endpoint group / product area.">
+                  <Input
+                    id={`feature-${groupIndex}`}
+                    value={group.feature ?? ""}
+                    onChange={(event) => patchGroup(groupIndex, { feature: event.target.value || undefined })}
+                    placeholder="Checkout"
+                  />
                 </Field>
                 <Field label="Selection">
                   <Select
@@ -377,6 +422,10 @@ export function VisualPlanEditor({
                       perEndpointRate={group.executor === "per-endpoint-rate"}
                       onChange={(next) => changeGroupStep(groupIndex, stepIndex, next)}
                       onRemove={() => removeGroupStep(groupIndex, stepIndex)}
+                      onMoveUp={() => moveGroupStep(groupIndex, stepIndex, -1)}
+                      onMoveDown={() => moveGroupStep(groupIndex, stepIndex, 1)}
+                      canMoveUp={stepIndex > 0}
+                      canMoveDown={stepIndex < group.steps.length - 1}
                     />
                   ),
                 )}
@@ -886,6 +935,10 @@ function StepEditor({
   perEndpointRate = false,
   onChange,
   onRemove,
+  onMoveUp,
+  onMoveDown,
+  canMoveUp = false,
+  canMoveDown = false,
 }: {
   step: PlanStep;
   groupName: string;
@@ -893,6 +946,10 @@ function StepEditor({
   perEndpointRate?: boolean;
   onChange: (next: PlanStep) => void;
   onRemove: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
 }) {
   const weight = step.weight ?? 1;
   function patch(patchValue: Partial<PlanStep>) {
@@ -953,6 +1010,28 @@ function StepEditor({
         </button>
       </div>
       <div className="step-row step-row-secondary">
+        {(onMoveUp || onMoveDown) && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+              aria-label={`Move ${step.id} up`}
+              disabled={!canMoveUp}
+              onClick={onMoveUp}
+            >
+              <Icon name="arrowUp" size={12} />
+            </button>
+            <button
+              type="button"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-slate-400 transition hover:bg-white/10 hover:text-white disabled:opacity-30"
+              aria-label={`Move ${step.id} down`}
+              disabled={!canMoveDown}
+              onClick={onMoveDown}
+            >
+              <Icon name="arrowDown" size={12} />
+            </button>
+          </div>
+        )}
         {perEndpointRate && (
           <label className="inline-label weight-label">
             <span>rate</span>

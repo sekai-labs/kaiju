@@ -57,6 +57,7 @@ export interface ScopeStats {
   p99: number | null;
   timing: TimingSums;
   timingCount: number;
+  requestBytes: number;
   responseBytes: number;
   responseCount: number;
   status: StatusCount[];
@@ -132,6 +133,8 @@ export interface ScopeSummary {
   max: number;
   histogram: number[];
   timing: TimingAverages;
+  requestBytes: number;
+  requestSizeAvg: number | null;
   responseBytes: number;
   responseSizeAvg: number | null;
   status: Record<string, { count: number; category: string }>;

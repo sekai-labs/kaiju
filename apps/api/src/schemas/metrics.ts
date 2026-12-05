@@ -37,6 +37,7 @@ const scopeStatsSchema = z.object({
   p99: z.number().nullable(),
   timing: timingSchema,
   timingCount: z.number().int().min(0),
+  requestBytes: z.number().min(0).default(0),
   responseBytes: z.number(),
   responseCount: z.number().int().min(0),
   status: z.array(statusCountSchema),

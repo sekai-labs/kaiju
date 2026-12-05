@@ -134,6 +134,7 @@ export interface StepBlock {
 export interface PlanGroup {
   id: string;
   name: string;
+  feature?: string;
   executor: Executor | string;
   startTime?: string;
   gracefulStop?: string;
@@ -430,6 +431,8 @@ export interface ScopeSummary {
   max: number;
   histogram: number[];
   timing: TimingAverages;
+  requestBytes: number;
+  requestSizeAvg: number | null;
   responseBytes: number;
   responseSizeAvg: number | null;
   status: Record<string, { count: number; category: string }>;

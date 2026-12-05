@@ -33,6 +33,7 @@ interface MetricRow {
   timing_waiting: number;
   timing_receiving: number;
   timing_count: number;
+  request_bytes: string;
   response_bytes: string;
   response_count: number;
   status: Array<{ key: string; category: string; count: number }>;
@@ -56,6 +57,7 @@ function mergeStats(target: ScopeStats, source: ScopeStats): void {
   target.timing.waiting += source.timing.waiting;
   target.timing.receiving += source.timing.receiving;
   target.timingCount += source.timingCount;
+  target.requestBytes += source.requestBytes;
   target.responseBytes += source.responseBytes;
   target.responseCount += source.responseCount;
   const status = new Map(target.status.map((entry) => [entry.key, entry]));
@@ -95,6 +97,7 @@ function statsFromRow(row: MetricRow): ScopeStats {
       receiving: Number(row.timing_receiving),
     },
     timingCount: row.timing_count,
+    requestBytes: Number(row.request_bytes),
     responseBytes: Number(row.response_bytes),
     responseCount: row.response_count,
     status: Array.isArray(row.status) ? row.status : [],
@@ -122,6 +125,7 @@ function emptyStats(scope: ScopeStats["scope"], phase: "test" | "warmup"): Scope
     p99: null,
     timing: { blocked: 0, connecting: 0, tls: 0, sending: 0, waiting: 0, receiving: 0 },
     timingCount: 0,
+    requestBytes: 0,
     responseBytes: 0,
     responseCount: 0,
     status: [],
@@ -154,10 +158,10 @@ export async function ingestBatch(runId: string, agentId: string | null, body: u
              requests, failures, timeouts, dropped, iterations, vus, histogram,
              duration_sum, duration_min, duration_max, p50, p95, p99,
              timing_blocked, timing_connecting, timing_tls, timing_sending, timing_waiting, timing_receiving,
-             timing_count, response_bytes, response_count, status
+             timing_count, request_bytes, response_bytes, response_count, status
            ) values (
              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,
-             $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32
+             $17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33
            ) on conflict do nothing`,
           [
             runId,
@@ -189,6 +193,7 @@ export async function ingestBatch(runId: string, agentId: string | null, body: u
             stats.timing.waiting,
             stats.timing.receiving,
             stats.timingCount,
+            Math.round(stats.requestBytes),
             Math.round(stats.responseBytes),
             stats.responseCount,
             JSON.stringify(stats.status),
@@ -261,7 +266,7 @@ export async function loadWindows(runId: string): Promise<WindowBatch[]> {
             requests, failures, timeouts, dropped, iterations, vus, histogram,
             duration_sum, duration_min, duration_max, p50, p95, p99,
             timing_blocked, timing_connecting, timing_tls, timing_sending, timing_waiting, timing_receiving,
-            timing_count, response_bytes, response_count, status
+            timing_count, request_bytes, response_bytes, response_count, status
      from metric_points where run_id = $1 order by bucket_start asc`,
     [runId],
   );

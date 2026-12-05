@@ -1,13 +1,9 @@
 import { useMemo, useState } from "react";
-import { api } from "../api/client";
-import type { ErrorSample, PlanJson, StepRow } from "../api/types";
-import { useResource } from "../hooks/useResource";
-import { EChart } from "./EChart";
+import type { PlanJson, StepRow } from "../api/types";
 import { Icon } from "./Icon";
 import { Sparkline } from "./Sparkline";
-import { TimingBars } from "./TimingBars";
-import { Button, EmptyState, ErrorNotice, Input, LoadingBlock } from "./ui";
-import { buildHistogramOption } from "../lib/charts";
+import { EndpointDrawer } from "./EndpointDrawer";
+import { EmptyState, Input } from "./ui";
 import { classNames, formatInt, formatMs, formatPercent } from "../lib/format";
 import { findStepContext } from "../lib/plan";
 
@@ -61,7 +57,8 @@ export function EndpointTable({
   const [sortKey, setSortKey] = useState<SortKey>("requests");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [filter, setFilter] = useState("");
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [selected, setSelected] = useState<{ step: StepRow; method: string | null; path: string | null; groupName: string | null } | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const decorated = useMemo(
     () =>
@@ -149,21 +146,18 @@ export function EndpointTable({
 
       {rangeActive && (
         <p className="table-note">
-          Range selected: the table is filtered to steps with error samples inside the window. Step aggregates remain whole-run.
+          Range selected: endpoint rows remain whole-run aggregates; the range only counts error samples.
         </p>
       )}
 
       {visible.length === 0 ? (
         <EmptyState
-          title={rangeActive ? "No endpoint errors in this range" : filter ? "No endpoints match" : "No endpoint data"}
+          title={filter ? "No endpoints match" : "No endpoint data"}
           description={
-            rangeActive
-              ? "Widen the timeline selection or clear the range filter to see all endpoints."
-              : filter
-                ? "Adjust the filter text or clear it."
-                : "The run has no aggregated step data yet."
+            filter
+              ? "Adjust the filter text or clear it."
+              : "The run has no aggregated step data yet."
           }
-          action={rangeActive ? <Button size="sm" onClick={onClearRange}>Clear range</Button> : undefined}
         />
       ) : (
         <div className="table-scroll">
@@ -183,17 +177,24 @@ export function EndpointTable({
             </thead>
             <tbody>
               {visible.map(({ step, context }) => {
-                const open = expanded === step.stepId;
+                const open = drawerOpen && selected?.step.stepId === step.stepId;
                 return (
                   <EndpointRow
                     key={step.stepId}
-                    runId={runId}
                     step={step}
                     method={context.step?.method ?? null}
                     path={context.step?.path ?? null}
                     groupName={context.groupName}
                     open={open}
-                    onToggle={() => setExpanded(open ? null : step.stepId)}
+                    onToggle={() => {
+                      setSelected({
+                        step,
+                        method: context.step?.method ?? null,
+                        path: context.step?.path ?? null,
+                        groupName: context.groupName,
+                      });
+                      setDrawerOpen(true);
+                    }}
                   />
                 );
               })}
@@ -201,12 +202,20 @@ export function EndpointTable({
           </table>
         </div>
       )}
+      <EndpointDrawer
+        runId={runId}
+        open={drawerOpen}
+        step={selected?.step ?? null}
+        method={selected?.method ?? null}
+        path={selected?.path ?? null}
+        groupName={selected?.groupName ?? null}
+        onClose={() => setDrawerOpen(false)}
+      />
     </div>
   );
 }
 
 function EndpointRow({
-  runId,
   step,
   method,
   path,
@@ -214,7 +223,6 @@ function EndpointRow({
   open,
   onToggle,
 }: {
-  runId: string;
   step: StepRow;
   method: string | null;
   path: string | null;
@@ -223,137 +231,39 @@ function EndpointRow({
   onToggle: () => void;
 }) {
   return (
-    <>
-      <tr className={classNames(open && "row-open")}>
-        <td className="cell-endpoint">
-          <div className="endpoint-line">
-            {method && <span className={classNames("method-tag", `method-${method.toLowerCase()}`)}>{method}</span>}
-            <span className="endpoint-path mono">{path ?? step.stepId}</span>
-          </div>
-          <span className="cell-sub">
-            {step.stepId}
-            {groupName ? ` · ${groupName}` : ""}
-          </span>
-        </td>
-        <td className="num mono">{formatInt(step.requests)}</td>
-        <td className={classNames("num mono", heatLatency(step.p95))}>{formatMs(step.p95)}</td>
-        <td className="num mono">{formatMs(step.p99)}</td>
-        <td className={classNames("num mono", heatError(step.errorRate))}>{formatPercent(step.errorRate)}</td>
-        <td className="num mono">{formatInt(step.timeouts)}</td>
-        <td>
-          <Sparkline histogram={step.histogram} label={`${step.stepId} latency distribution`} />
-        </td>
-        <td className="cell-action">
-          <button
-            type="button"
-            className="icon-btn"
-            aria-expanded={open}
-            aria-label={`${open ? "Collapse" : "Expand"} ${step.stepId} details`}
-            onClick={onToggle}
-          >
-            <Icon name={open ? "chevronDown" : "chevronRight"} size={15} />
-          </button>
-        </td>
-      </tr>
-      {open && (
-        <tr className="detail-row">
-          <td colSpan={8}>
-            <StepDetail runId={runId} step={step} />
-          </td>
-        </tr>
-      )}
-    </>
-  );
-}
-
-function StepDetail({ runId, step }: { runId: string; step: StepRow }) {
-  const histogram = useResource((signal) => api.getHistogram(runId, { stepId: step.stepId }, signal), [runId, step.stepId]);
-  const errors = useResource((signal) => api.getErrors(runId, { stepId: step.stepId, limit: 25 }, signal), [runId, step.stepId]);
-  const option = useMemo(
-    () => (histogram.data ? buildHistogramOption(histogram.data.histogram) : null),
-    [histogram.data],
-  );
-
-  return (
-    <div className="step-detail">
-      <div className="step-detail-grid">
-        <div className="detail-block">
-          <h4>Latency histogram</h4>
-          {histogram.loading && <LoadingBlock rows={3} compact />}
-          {histogram.error !== null && <ErrorNotice error={histogram.error} title="Histogram unavailable" onRetry={histogram.reload} />}
-          {histogram.data && option && (
-            <>
-              <EChart option={option} height={170} ariaLabel={`${step.stepId} latency histogram`} />
-              <div className="hist-meta">
-                <span>n <b className="mono">{formatInt(histogram.data.count)}</b></span>
-                <span>p50 <b className="mono">{formatMs(histogram.data.p50)}</b></span>
-                <span>p90 <b className="mono">{formatMs(histogram.data.p90)}</b></span>
-                <span>p95 <b className="mono">{formatMs(histogram.data.p95)}</b></span>
-                <span>p99 <b className="mono">{formatMs(histogram.data.p99)}</b></span>
-                <span>max <b className="mono">{formatMs(histogram.data.max)}</b></span>
-              </div>
-            </>
-          )}
+    <tr className={classNames(open && "row-open", "cursor-pointer")} onClick={onToggle}>
+      <td className="cell-endpoint">
+        <div className="endpoint-line">
+          {method && <span className={classNames("method-tag", `method-${method.toLowerCase()}`)}>{method}</span>}
+          <span className="endpoint-path mono">{path ?? step.stepId}</span>
         </div>
-
-        <div className="detail-block">
-          <h4>Timing breakdown</h4>
-          {histogram.data ? <TimingBars timing={histogram.data.timing} /> : histogram.loading ? <LoadingBlock rows={3} compact /> : null}
-
-          <h4 className="detail-subhead">Status codes</h4>
-          {histogram.data && (
-            <div className="status-chips">
-              {histogram.data.status.length === 0 && <span className="muted">No status samples.</span>}
-              {histogram.data.status.map((entry) => (
-                <span key={entry.key} className={classNames("status-chip", `status-${entry.category.replace(/\W/g, "")}`)}>
-                  <b className="mono">{entry.key}</b>
-                  <span>{formatInt(entry.count)}</span>
-                  <span className="status-category">{entry.category}</span>
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className="detail-block detail-errors">
-        <div className="detail-errors-head">
-          <h4>Error samples</h4>
-          <span className="muted">{errors.data?.items.length ?? 0} shown</span>
-        </div>
-        {errors.loading && <LoadingBlock rows={3} compact />}
-        {errors.error !== null && <ErrorNotice error={errors.error} title="Error samples unavailable" onRetry={errors.reload} />}
-        {errors.data && errors.data.items.length === 0 && <p className="muted">No error samples for this endpoint.</p>}
-        {errors.data && errors.data.items.length > 0 && (
-          <div className="table-scroll">
-            <table className="data-table compact-table">
-              <thead>
-                <tr>
-                  <th scope="col">Time</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Category</th>
-                  <th scope="col">Code</th>
-                  <th scope="col">Endpoint</th>
-                  <th scope="col">Snippet</th>
-                </tr>
-              </thead>
-              <tbody>
-                {errors.data.items.map((error: ErrorSample, index: number) => (
-                  <tr key={`${error.ts}-${index}`}>
-                    <td className="mono">{new Date(error.ts).toLocaleTimeString()}</td>
-                    <td className="mono">{error.status || "—"}</td>
-                    <td><span className="badge badge-bad">{error.category}</span></td>
-                    <td className="mono">{error.errorCode ?? "—"}</td>
-                    <td className="mono">{error.endpoint ?? error.stepId ?? "—"}</td>
-                    <td><code className="snippet" title={error.snippet}>{error.snippet}</code></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-    </div>
+        <span className="cell-sub">
+          {step.stepId}
+          {groupName ? ` · ${groupName}` : ""}
+        </span>
+      </td>
+      <td className="num mono">{formatInt(step.requests)}</td>
+      <td className={classNames("num mono", heatLatency(step.p95))}>{formatMs(step.p95)}</td>
+      <td className="num mono">{formatMs(step.p99)}</td>
+      <td className={classNames("num mono", heatError(step.errorRate))}>{formatPercent(step.errorRate)}</td>
+      <td className="num mono">{formatInt(step.timeouts)}</td>
+      <td>
+        <Sparkline histogram={step.histogram} label={`${step.stepId} latency distribution`} />
+      </td>
+      <td className="cell-action">
+        <button
+          type="button"
+          className="icon-btn"
+          aria-expanded={open}
+          aria-label={`Open ${step.stepId} details`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          <Icon name="chevronRight" size={15} />
+        </button>
+      </td>
+    </tr>
   );
 }

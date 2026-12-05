@@ -25,6 +25,7 @@ interface ScopeAcc {
   durationMax: number;
   timing: TimingSums;
   timingCount: number;
+  requestBytes: number;
   responseBytes: number;
   responseCount: number;
   status: Map<string, { category: string; count: number }>;
@@ -52,6 +53,7 @@ function emptyAcc(): ScopeAcc {
     durationMax: 0,
     timing: { blocked: 0, connecting: 0, tls: 0, sending: 0, waiting: 0, receiving: 0 },
     timingCount: 0,
+    requestBytes: 0,
     responseBytes: 0,
     responseCount: 0,
     status: new Map(),
@@ -159,6 +161,8 @@ export class MetricsAggregator {
         if (value >= 1) acc.failures += 1;
       } else if (metric === "kaiju_timeout") {
         if (value >= 1) acc.timeouts += 1;
+      } else if (metric === "kaiju_request_size") {
+        acc.requestBytes += value;
       } else if (metric === "kaiju_response_size") {
         acc.responseBytes += value;
         acc.responseCount += 1;
@@ -334,6 +338,7 @@ function toStats(
     p99: Number.isFinite(p99) ? p99 : null,
     timing: acc.timing,
     timingCount: acc.timingCount,
+    requestBytes: acc.requestBytes,
     responseBytes: acc.responseBytes,
     responseCount: acc.responseCount,
     status,
