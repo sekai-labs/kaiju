@@ -266,7 +266,7 @@ function login(name, config, state, vars) {
       endpoint: "AUTH " + config.login.path,
     },
   });
-  let failed = !!(response.error) || response.status === 0;
+  let failed = !!(response.error) || response.status < 200 || response.status >= 300;
   const extracted = {};
   (config.extract || []).forEach(function (extraction) {
     const value = extractValue(response, extraction);
@@ -279,7 +279,7 @@ function login(name, config, state, vars) {
   metrics.authLogin.add(failed ? 1 : 0, { step_id: "__auth", phase: "test", auth_profile: name });
   if (failed) {
     state.token = null;
-    return;
+    return false;
   }
   Object.assign(state.extractVars, extracted);
   const firstVar = (config.extract && config.extract[0] && config.extract[0].var) || "token";
@@ -287,20 +287,24 @@ function login(name, config, state, vars) {
   state.expiresAt = tokenExpiry({ token: state.token });
   state.loginIteration = iteration;
   Object.assign(vars, extracted);
+  return state.token !== null;
 }
 
 function ensureAuth(vars, step) {
-  if (!step.auth) return;
+  if (!step.auth) return true;
   const name = authProfileName(step);
   const config = authConfigFor(name);
-  if (!config) return;
+  if (!config) return true;
   const state = authStateFor(name);
   const refreshEvery = config.refreshEveryIterations || 0;
   const skewMs = (config.refreshSkewSeconds || 0) * 1000;
   const expired = state.expiresAt > 0 && Date.now() + skewMs >= state.expiresAt;
   const iterationRefresh = refreshEvery > 0 && iteration - state.loginIteration >= refreshEvery;
-  if (!state.token || expired || iterationRefresh) login(name, config, state, vars);
+  if (!state.token || expired || iterationRefresh) {
+    if (!login(name, config, state, vars)) return false;
+  }
   Object.assign(vars, state.extractVars);
+  return state.token !== null;
 }
 
 function applyAuth(url, vars, step) {
@@ -363,7 +367,8 @@ function expectedStatus(step, response) {
 }
 
 function buildStepRequest(step, group, phase, vars) {
-  ensureAuth(vars, step);
+  const authOk = ensureAuth(vars, step);
+  const authProfile = step.auth ? authProfileName(step) : null;
   const headers = Object.assign({}, PLAN.defaults.headers || {});
   const stepHeaders = step.headers || {};
   Object.keys(stepHeaders).forEach(function (key) {
@@ -390,6 +395,7 @@ function buildStepRequest(step, group, phase, vars) {
     run_id: RUN_ID,
     plan_version_id: PLAN_VERSION_ID,
   });
+  if (authProfile) tags.auth_profile = authProfile;
 
   const params = {
     headers: headers,
@@ -405,6 +411,7 @@ function buildStepRequest(step, group, phase, vars) {
     url: url,
     body: buildBody(step, vars),
     params: params,
+    authFailed: !authOk,
   };
 }
 
@@ -459,6 +466,16 @@ function processStepResponse(request, response) {
 
 function doStep(step, group, phase, vars) {
   const request = buildStepRequest(step, group, phase, vars);
+  if (request.authFailed) {
+    return processStepResponse(request, {
+      status: 0,
+      headers: {},
+      body: "",
+      timings: { duration: 0 },
+      error: "authentication failed",
+      error_code: 0,
+    });
+  }
   const response = http.request(request.method, request.url, request.body, request.params);
   return processStepResponse(request, response);
 }

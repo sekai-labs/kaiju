@@ -35,11 +35,21 @@ function loginToken(url: string): string {
   return "tok";
 }
 
+let loginStatus = 200;
+
 function responseFor(url: string): Record<string, unknown> {
-  const body = url.indexOf("/login") !== -1
+  const isLogin = url.indexOf("/login") !== -1;
+  const body = isLogin
     ? JSON.stringify({ token: loginToken(url) })
     : JSON.stringify({ token: "abc", seed: "s1" });
-  return { status: 200, headers: {}, body, timings: { duration: 1 }, error: "", error_code: 0 };
+  return {
+    status: isLogin ? loginStatus : 200,
+    headers: {},
+    body,
+    timings: { duration: 1 },
+    error: "",
+    error_code: 0,
+  };
 }
 
 interface K6Globals {
@@ -143,6 +153,7 @@ function makePlan(group: Record<string, unknown>, extra: Record<string, unknown>
 
 const loaded: LoadedRunner[] = [];
 afterEach(() => {
+  loginStatus = 200;
   vi.restoreAllMocks();
   while (loaded.length > 0) loaded.pop()?.cleanup();
 });
@@ -360,6 +371,20 @@ describe("runner named auth profiles", () => {
     const bob = harness.httpCalls.find((call) => call.url === "http://test/bob");
     expect(alice?.params.headers?.Authorization).toBe("Bearer alice-token");
     expect(bob?.params.headers?.Authorization).toBe("Bearer bob-token");
+  });
+
+  it("does not send a protected request after a non-2xx login", () => {
+    loginStatus = 500;
+    const harness = run(
+      makePlan(
+        { steps: [{ id: "alice-step", method: "GET", path: "/alice" }] },
+        { authProfile: "alice" },
+      ),
+      { KAIJU_AUTH_PROFILES: JSON.stringify(profiles) },
+    );
+    harness.runner.exec0();
+    expect(harness.httpCalls.map((call) => call.url)).toEqual(["http://test/login/alice"]);
+    expect(harness.httpCalls[0]?.params.tags).toMatchObject({ auth_profile: "alice" });
   });
 
   it("uses named profiles in setup and teardown", () => {

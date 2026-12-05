@@ -137,8 +137,9 @@ teardown steps, plus the environment default. Resolution is
 environment default. A suite/item override is materialized as the plan-level profile in that
 item's run snapshot; step profiles still win. A run-level override replaces the plan profile.
 The runner keeps independent token/extract state per profile name so one profile cannot
-overwrite another's token. Unknown names fail run creation instead of silently running
-unauthenticated.
+overwrite another's token. A login must return 2xx; failed login aborts the protected request
+and records the step as failed instead of sending it unauthenticated. Unknown names fail run
+creation instead of silently running unauthenticated.
 
 ## D26 — The 1-minute rollup carries request bytes
 `metric_rollup_1m` is recreated in migration 009 with `sum(request_bytes)`. The base
