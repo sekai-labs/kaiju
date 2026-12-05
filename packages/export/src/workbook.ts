@@ -135,6 +135,7 @@ function stageKpis(run: ExportRunData): Array<[string, Scalar, string?]> {
     ["Min latency", overall.min, MS],
     ["Max latency", overall.max, MS],
     ["Duration", overall.durationSeconds, SECONDS],
+    ["Average request size", overall.requestSizeAvg, BYTES],
     ["Average response size", overall.responseSizeAvg, BYTES],
     ["Verdict", runVerdict(run)],
     ["Generator limited", run.run.generatorLimited ? "YES" : "NO"],
@@ -223,6 +224,7 @@ function buildStageSheet(
     "p90 (ms)",
     "p95 (ms)",
     "p99 (ms)",
+    "Avg req size",
     "Avg size",
     "Verdict",
   ]);
@@ -240,8 +242,9 @@ function buildStageSheet(
     put(worksheet, row, 6, step.p90, MS);
     put(worksheet, row, 7, step.p95, MS);
     put(worksheet, row, 8, step.p99, MS);
-    put(worksheet, row, 9, step.responseSizeAvg, BYTES);
-    put(worksheet, row, 10, stepVerdict(run, stepId));
+    put(worksheet, row, 9, step.requestSizeAvg, BYTES);
+    put(worksheet, row, 10, step.responseSizeAvg, BYTES);
+    put(worksheet, row, 11, stepVerdict(run, stepId));
     row += 1;
   }
   const lastEndpoint = row - 1;
@@ -249,10 +252,10 @@ function buildStageSheet(
   if (stepIds.length > 0) {
     colorScale(worksheet, `D${firstEndpoint}:D${lastEndpoint}`);
     colorScale(worksheet, `G${firstEndpoint}:G${lastEndpoint}`);
-    worksheet.autoFilter = `A${endpointHeader}:J${lastEndpoint}`;
+    worksheet.autoFilter = `A${endpointHeader}:K${lastEndpoint}`;
   }
 
-  setWidths(worksheet, [30, 14, 12, 12, 12, 12, 12, 12, 14, 12]);
+  setWidths(worksheet, [30, 14, 12, 12, 12, 12, 12, 12, 14, 14, 12]);
   worksheet.views = [{ state: "frozen", ySplit: 1 }];
 
   if (stepIds.length === 0) return null;
@@ -616,6 +619,8 @@ export function buildRawSheet(
     "Avg (ms)",
     "Min (ms)",
     "Max (ms)",
+    "Request bytes",
+    "Avg request size",
     "Response bytes",
     "Avg size",
   ]);
@@ -644,13 +649,15 @@ export function buildRawSheet(
       put(worksheet, row, 18, summary.avg, MS);
       put(worksheet, row, 19, summary.min, MS);
       put(worksheet, row, 20, summary.max, MS);
-      put(worksheet, row, 21, summary.responseBytes, INT);
-      put(worksheet, row, 22, summary.responseSizeAvg, BYTES);
+      put(worksheet, row, 21, summary.requestBytes, INT);
+      put(worksheet, row, 22, summary.requestSizeAvg, BYTES);
+      put(worksheet, row, 23, summary.responseBytes, INT);
+      put(worksheet, row, 24, summary.responseSizeAvg, BYTES);
       row += 1;
     }
   }
-  if (row > 3) worksheet.autoFilter = `A2:V${row - 1}`;
-  setWidths(worksheet, [18, 24, 10, 16, 18, 12, 10, 10, 10, 12, 8, 12, 10, 10, 10, 10, 10, 10, 10, 10, 14, 12]);
+  if (row > 3) worksheet.autoFilter = `A2:X${row - 1}`;
+  setWidths(worksheet, [18, 24, 10, 16, 18, 12, 10, 10, 10, 12, 8, 12, 10, 10, 10, 10, 10, 10, 10, 10, 14, 14, 14, 12]);
   worksheet.views = [{ state: "frozen", ySplit: 2 }];
 }
 

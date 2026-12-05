@@ -358,7 +358,7 @@ describe("classic Excel export", () => {
     expect(sheet.getCell(header + 1, 4).numFmt).toBe("0.00%");
     const failingRow = findRow(sheet, 1, "list-products");
     expect(failingRow).toBeGreaterThan(0);
-    expect(cellText(sheet, failingRow, 10)).toBe("FAIL");
+    expect(cellText(sheet, failingRow, 11)).toBe("FAIL");
 
     const zip = await JSZip.loadAsync(buffer);
     expect(zip.file("xl/charts/chart1.xml")).toBeTruthy();
