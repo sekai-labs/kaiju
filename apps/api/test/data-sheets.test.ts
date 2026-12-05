@@ -213,6 +213,8 @@ describe("data sheets", () => {
       variables: {},
       secrets: {},
       auth: null,
+      authProfiles: {},
+      defaultAuthProfile: null,
       datasets: [],
     });
     const dataset = snapshot.datasets.find((entry) => entry.name === sheetName);
@@ -250,6 +252,8 @@ describe("data sheets", () => {
       variables: {},
       secrets: {},
       auth: null,
+      authProfiles: {},
+      defaultAuthProfile: null,
       datasets: [],
     });
     const envDataset = envSnapshot.datasets.find((entry) => entry.name === sheetName);

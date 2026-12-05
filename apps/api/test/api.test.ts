@@ -290,6 +290,7 @@ describe("API integration", () => {
     expect(fetched.json().items[0].label).toBe("smoke");
 
     const vusVersionId = await createVusOnlyPlanVersion("VU-only plan");
+
     const rejected = await app.inject({
       method: "POST",
       url: "/api/campaigns",
@@ -303,6 +304,76 @@ describe("API integration", () => {
     });
     expect(rejected.statusCode).toBe(400);
     expect(rejected.json().error.message).toContain("constant-arrival-rate");
+  });
+
+  it("rejects unknown auth profiles and propagates suite overrides", async () => {
+    const authPlan = structuredClone(EXAMPLE_PLAN);
+    authPlan.name = "Auth profile plan";
+    const createdPlan = await app.inject({
+      method: "POST",
+      url: "/api/plans",
+      headers: auth(),
+      payload: { name: "Auth profile plan", plan: authPlan },
+    });
+    expect(createdPlan.statusCode).toBe(201);
+    const authVersionId = createdPlan.json().currentVersionId as string;
+
+    for (const name of ["alpha", "beta"]) {
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/auth-profiles",
+        headers: auth(),
+        payload: {
+          name,
+          config: {
+            login: { method: "POST", path: "/login" },
+            extract: [{ var: "token", from: "body", jsonPath: "$.token" }],
+          },
+        },
+      });
+      expect(created.statusCode).toBe(201);
+    }
+
+    const unknown = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      headers: auth(),
+      payload: { planVersionId: authVersionId, authProfile: "missing" },
+    });
+    expect(unknown.statusCode).toBe(400);
+    expect(unknown.json().error.message).toContain('Unknown auth profile "missing"');
+
+    const suite = await app.inject({
+      method: "POST",
+      url: "/api/suites",
+      headers: auth(),
+      payload: {
+        name: "Auth profile suite",
+        mode: "parallel",
+        authProfile: "alpha",
+        items: [
+          { planVersionId: authVersionId, label: "suite-default" },
+          { planVersionId: authVersionId, label: "item-override", authProfile: "beta" },
+        ],
+        continueOnFailure: true,
+      },
+    });
+    expect(suite.statusCode).toBe(201);
+    const suiteRun = await app.inject({
+      method: "POST",
+      url: `/api/suites/${suite.json().id}/run`,
+      headers: auth(),
+    });
+    expect(suiteRun.statusCode).toBe(201);
+    const items = suiteRun.json().items as Array<{ runId: string }>;
+    expect(items).toHaveLength(2);
+    const [suiteDefault, itemOverride] = await Promise.all(
+      items.map((item) =>
+        app.inject({ method: "GET", url: `/api/runs/${item.runId}`, headers: auth() }),
+      ),
+    );
+    expect(suiteDefault!.json().run.plan.authProfile).toBe("alpha");
+    expect(itemOverride!.json().run.plan.authProfile).toBe("beta");
   });
 
   it("expands an arrival-rate plan into the full VU × RPS grid", async () => {

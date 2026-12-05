@@ -70,6 +70,8 @@ export const SuiteSchema = z
   .object({
     name: z.string().min(1).max(200),
     mode: z.enum(["sequential", "parallel"]).default("sequential"),
+    /** Auth profile applied to every item unless the item overrides it. */
+    authProfile: z.string().min(1).optional(),
     items: z
       .array(
         z
@@ -78,6 +80,8 @@ export const SuiteSchema = z
             environmentId: z.string().uuid().nullable().optional(),
             /** Optional label, e.g. "smoke" or "load". */
             label: z.string().optional(),
+            /** Auth profile for this item; overrides the suite-level profile. */
+            authProfile: z.string().min(1).optional(),
           })
           .strict(),
       )

@@ -39,6 +39,8 @@ export async function writeRunFiles(
     variables: {},
     secrets: {},
     auth: null,
+    authProfiles: {},
+    defaultAuthProfile: null,
     datasets: [],
   };
   await writeFile(
@@ -49,6 +51,8 @@ export async function writeRunFiles(
         variables: env.variables,
         secrets: env.secrets,
         auth: env.auth ?? null,
+        authProfiles: env.authProfiles ?? {},
+        defaultAuthProfile: env.defaultAuthProfile ?? null,
       },
       null,
       2,

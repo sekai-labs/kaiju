@@ -29,9 +29,15 @@ class FakeMetric {
   add(): void {}
 }
 
+function loginToken(url: string): string {
+  if (url.indexOf("/login/alice") !== -1) return "alice-token";
+  if (url.indexOf("/login/bob") !== -1) return "bob-token";
+  return "tok";
+}
+
 function responseFor(url: string): Record<string, unknown> {
   const body = url.indexOf("/login") !== -1
-    ? JSON.stringify({ token: "tok" })
+    ? JSON.stringify({ token: loginToken(url) })
     : JSON.stringify({ token: "abc", seed: "s1" });
   return { status: 200, headers: {}, body, timings: { duration: 1 }, error: "", error_code: 0 };
 }
@@ -300,6 +306,88 @@ describe("runner per-endpoint-rate execution", () => {
     for (const call of harness.batchCalls[0] ?? []) {
       expect(call.params.headers?.Authorization).toBe("Bearer tok");
     }
+  });
+});
+
+describe("runner named auth profiles", () => {
+  const profiles = {
+    alice: {
+      login: { method: "POST", path: "/login/alice", bodyType: "json", body: {} },
+      extract: [{ var: "token", from: "body", jsonPath: "$.token" }],
+      apply: { type: "bearer" },
+    },
+    bob: {
+      login: { method: "POST", path: "/login/bob", bodyType: "json", body: {} },
+      extract: [{ var: "token", from: "body", jsonPath: "$.token" }],
+      apply: { type: "bearer" },
+    },
+  };
+
+  it("logs in each profile independently, including steps reached through a block", () => {
+    const harness = run(
+      makePlan(
+        {
+          steps: [
+            { id: "alice-step", method: "GET", path: "/alice" },
+            { block: "bob-block" },
+          ],
+        },
+        {
+          authProfile: "alice",
+          blocks: [
+            {
+              id: "bob-block",
+              steps: [
+                { id: "bob-step", method: "GET", path: "/bob", authProfile: "bob" },
+              ],
+            },
+          ],
+        },
+      ),
+      {
+        KAIJU_AUTH_PROFILES: JSON.stringify(profiles),
+        KAIJU_AUTH_DEFAULT: "bob",
+      },
+    );
+    harness.runner.exec0();
+    expect(harness.httpCalls.map((call) => call.url)).toEqual([
+      "http://test/login/alice",
+      "http://test/alice",
+      "http://test/login/bob",
+      "http://test/bob",
+    ]);
+    const alice = harness.httpCalls.find((call) => call.url === "http://test/alice");
+    const bob = harness.httpCalls.find((call) => call.url === "http://test/bob");
+    expect(alice?.params.headers?.Authorization).toBe("Bearer alice-token");
+    expect(bob?.params.headers?.Authorization).toBe("Bearer bob-token");
+  });
+
+  it("uses named profiles in setup and teardown", () => {
+    const harness = run(
+      makePlan(
+        { steps: [{ id: "a", method: "GET", path: "/a" }] },
+        {
+          setup: [{ id: "seed", method: "GET", path: "/seed", authProfile: "alice" }],
+          teardown: [{ id: "cleanup", method: "GET", path: "/cleanup", authProfile: "bob" }],
+        },
+      ),
+      { KAIJU_AUTH_PROFILES: JSON.stringify(profiles) },
+    );
+    const data = harness.runner.setup() as { vars: Record<string, string> };
+    expect(data).toBeTruthy();
+    expect(harness.httpCalls.map((call) => call.url)).toEqual([
+      "http://test/login/alice",
+      "http://test/seed",
+    ]);
+    expect(harness.httpCalls[1]?.params.headers?.Authorization).toBe("Bearer alice-token");
+
+    harness.httpCalls.length = 0;
+    harness.runner.teardown(data);
+    expect(harness.httpCalls.map((call) => call.url)).toEqual([
+      "http://test/login/bob",
+      "http://test/cleanup",
+    ]);
+    expect(harness.httpCalls[1]?.params.headers?.Authorization).toBe("Bearer bob-token");
   });
 });
 

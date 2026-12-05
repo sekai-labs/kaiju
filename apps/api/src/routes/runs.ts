@@ -43,6 +43,7 @@ const logBatchSchema = z.object({
 const createRunSchema = z.object({
   planVersionId: z.string().uuid(),
   environmentId: z.string().uuid().nullable().optional(),
+  authProfile: z.string().min(1).nullable().optional(),
   overrides: z.record(z.unknown()).optional(),
   buildSha: z.string().max(200).nullable().optional(),
   labels: z.record(z.unknown()).optional(),
@@ -90,6 +91,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       userId: request.auth!.userId,
       planVersionId: body.planVersionId,
       environmentId: body.environmentId ?? null,
+      authProfile: body.authProfile ?? null,
       overrides: body.overrides,
       buildSha: body.buildSha ?? null,
       labels: body.labels,

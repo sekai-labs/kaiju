@@ -22,6 +22,10 @@ export interface K6RunOptions {
   variables?: Record<string, string>;
   secrets?: Record<string, string>;
   auth?: Record<string, unknown> | null;
+  /** Named auth profiles, keyed by profile name (decrypted configs). */
+  authProfiles?: Record<string, Record<string, unknown>>;
+  /** Environment default auth profile name. */
+  defaultAuthProfile?: string | null;
   datasets?: DatasetFile[];
   runId?: string;
   planVersionId?: string;
@@ -87,6 +91,10 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
     }),
   };
   if (options.auth) env.KAIJU_AUTH = JSON.stringify(options.auth);
+  if (options.authProfiles && Object.keys(options.authProfiles).length > 0) {
+    env.KAIJU_AUTH_PROFILES = JSON.stringify(options.authProfiles);
+  }
+  if (options.defaultAuthProfile) env.KAIJU_AUTH_DEFAULT = options.defaultAuthProfile;
   if (options.datasets && options.datasets.length > 0) {
     const mapping: Record<string, string> = {};
     for (const dataset of options.datasets) mapping[dataset.name] = dataset.path;

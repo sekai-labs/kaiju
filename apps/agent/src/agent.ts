@@ -197,6 +197,8 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
       variables: work.env?.variables ?? {},
       secrets: work.env?.secrets ?? {},
       auth: work.env?.auth ?? null,
+      authProfiles: work.env?.authProfiles ?? {},
+      defaultAuthProfile: work.env?.defaultAuthProfile ?? null,
       datasets: files.datasets,
       runId,
       k6Path: ctx.config.k6Path,

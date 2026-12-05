@@ -1,5 +1,5 @@
 import { decryptJson, decryptText, encryptJson } from "../crypto.js";
-import { one } from "../db.js";
+import { many, one } from "../db.js";
 import { notFound } from "../errors.js";
 import type { AuthProfileConfig } from "@kaiju/schema";
 
@@ -37,7 +37,12 @@ export interface EnvSnapshot {
   baseUrl: string;
   variables: Record<string, string>;
   secrets: Record<string, string>;
+  /** Default auth profile config, kept for backward compatibility. */
   auth: AuthProfileConfig | null;
+  /** Named auth profiles available to a run, keyed by profile name. */
+  authProfiles: Record<string, AuthProfileConfig>;
+  /** Name of the environment's default auth profile, if any. */
+  defaultAuthProfile: string | null;
   datasets: DatasetSnapshot[];
 }
 
@@ -132,25 +137,54 @@ export function authProfileToDto(row: AuthProfileRow): {
   };
 }
 
-/** Build the immutable environment snapshot a run executes against. */
+/**
+ * Build the immutable environment snapshot a run executes against. Loads the
+ * environment's default auth profile plus every project profile named in the
+ * plan (steps, referenced blocks, setup and teardown).
+ */
 export async function loadEnvSnapshot(
   projectId: string,
   environmentId: string | null | undefined,
+  profileNames: string[] = [],
 ): Promise<EnvSnapshot> {
-  if (!environmentId) {
-    return { baseUrl: "", variables: {}, secrets: {}, auth: null, datasets: [] };
-  }
-  const row = await getEnvironmentRow(projectId, environmentId);
+  const authProfiles: Record<string, AuthProfileConfig> = {};
+  let defaultAuthProfile: string | null = null;
   let auth: AuthProfileConfig | null = null;
-  if (row.auth_profile_id) {
-    const profile = await getAuthProfileRow(projectId, row.auth_profile_id);
-    auth = decryptJson<AuthProfileConfig>(profile.config_encrypted, {} as AuthProfileConfig);
+  let row: EnvironmentRow | null = null;
+  if (environmentId) {
+    row = await getEnvironmentRow(projectId, environmentId);
+    if (row.auth_profile_id) {
+      const profile = await getAuthProfileRow(projectId, row.auth_profile_id);
+      auth = decryptJson<AuthProfileConfig>(profile.config_encrypted, {} as AuthProfileConfig);
+      authProfiles[profile.name] = auth;
+      defaultAuthProfile = profile.name;
+    }
+  }
+
+  const requested = Array.from(new Set(profileNames.filter((name) => name && name !== defaultAuthProfile)));
+  if (requested.length > 0) {
+    const profiles = await many<AuthProfileRow>(
+      "select * from auth_profiles where project_id = $1 and name = any($2::text[])",
+      [projectId, requested],
+    );
+    for (const profile of profiles) {
+      authProfiles[profile.name] = decryptJson<AuthProfileConfig>(
+        profile.config_encrypted,
+        {} as AuthProfileConfig,
+      );
+    }
+  }
+
+  if (!row) {
+    return { baseUrl: "", variables: {}, secrets: {}, auth, authProfiles, defaultAuthProfile, datasets: [] };
   }
   return {
     baseUrl: row.base_url,
     variables: row.variables ?? {},
     secrets: decryptSecrets(row),
     auth,
+    authProfiles,
+    defaultAuthProfile,
     datasets: decryptDatasets(row),
   };
 }

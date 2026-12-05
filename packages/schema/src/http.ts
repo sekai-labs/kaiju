@@ -73,6 +73,8 @@ export const StepSchema = z
     tags: z.record(z.string()).optional(),
     /** Apply the environment auth profile to this step. Default true. */
     auth: z.boolean().default(true),
+    /** Named auth profile for this step; overrides the plan and environment default. */
+    authProfile: z.string().min(1).optional(),
     /** Named dataset (defined in the environment) whose row is exposed as {{col}}. */
     dataset: z.string().optional(),
   })

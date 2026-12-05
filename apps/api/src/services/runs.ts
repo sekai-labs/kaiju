@@ -142,6 +142,8 @@ export interface CreateRunInput {
   userId: string | null;
   planVersionId: string;
   environmentId?: string | null;
+  /** Auth profile override applied as the plan-level auth profile. */
+  authProfile?: string | null;
   overrides?: RunOverrides | Record<string, unknown>;
   buildSha?: string | null;
   labels?: Record<string, unknown>;
@@ -180,6 +182,38 @@ function planSnapshot(raw: Plan, overrides: RunOverrides | Record<string, unknow
   return validated.value;
 }
 
+function normalizedProfileName(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Collect every auth profile name an effective plan references: its plan-level
+ * profile plus inline steps, referenced block steps, setup and teardown.
+ */
+function collectAuthProfileNames(plan: Plan): string[] {
+  const names = new Set<string>();
+  const planProfile = normalizedProfileName(plan.authProfile);
+  if (planProfile) names.add(planProfile);
+  const blocks = new Map(plan.blocks.map((block) => [block.id, block]));
+  const addRef = (ref: Plan["setup"][number]): void => {
+    if ("block" in ref) {
+      for (const step of blocks.get(ref.block)?.steps ?? []) {
+        const name = normalizedProfileName(step.authProfile);
+        if (name) names.add(name);
+      }
+      return;
+    }
+    const name = normalizedProfileName(ref.authProfile);
+    if (name) names.add(name);
+  };
+  for (const group of plan.groups) for (const ref of group.steps) addRef(ref);
+  for (const ref of plan.setup) addRef(ref);
+  for (const ref of plan.teardown) addRef(ref);
+  return Array.from(names);
+}
+
 export async function createRun(input: CreateRunInput): Promise<RunDto> {
   const version = await one<PlanVersionRow>(
     `select pv.id, pv.plan_id, pv.project_id, pv.version, pv.plan, p.name as plan_name, p.pinned_baseline_run_id
@@ -190,7 +224,13 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
   if (!version) throw notFound("Plan version not found");
 
   const plan = planSnapshot(version.plan, input.overrides);
-  const environment = await loadEnvSnapshot(input.projectId, input.environmentId);
+  const authProfileOverride = normalizedProfileName(input.authProfile);
+  if (authProfileOverride) plan.authProfile = authProfileOverride;
+  const profileNames = collectAuthProfileNames(plan);
+  const environment = await loadEnvSnapshot(input.projectId, input.environmentId, profileNames);
+  for (const name of profileNames) {
+    if (!environment.authProfiles[name]) throw badRequest(`Unknown auth profile "${name}"`);
+  }
   const sheetDatasets = await loadDataSheetDatasets(input.projectId);
   const datasetNames = new Set(environment.datasets.map((dataset) => dataset.name));
   for (const dataset of sheetDatasets) {
@@ -477,6 +517,8 @@ export async function getRunWork(
     variables: {},
     secrets: {},
     auth: null,
+    authProfiles: {},
+    defaultAuthProfile: null,
     datasets: [],
   });
   return {

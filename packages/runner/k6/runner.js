@@ -25,7 +25,20 @@ const planLib = require("./plan.js");
 const RUN_ID = __ENV.KAIJU_RUN_ID || "local";
 const PLAN_VERSION_ID = __ENV.KAIJU_PLAN_VERSION_ID || "local";
 const ENV = __ENV.KAIJU_ENV ? JSON.parse(__ENV.KAIJU_ENV) : {};
-const AUTH = __ENV.KAIJU_AUTH ? JSON.parse(__ENV.KAIJU_AUTH) : null;
+const AUTH_PROFILES_ENV = __ENV.KAIJU_AUTH_PROFILES ? JSON.parse(__ENV.KAIJU_AUTH_PROFILES) : null;
+const AUTH_DEFAULT = __ENV.KAIJU_AUTH_DEFAULT || null;
+const LEGACY_AUTH = __ENV.KAIJU_AUTH ? JSON.parse(__ENV.KAIJU_AUTH) : null;
+const LEGACY_PROFILE_NAME = "__default";
+const AUTH_PROFILES = {};
+if (AUTH_PROFILES_ENV && typeof AUTH_PROFILES_ENV === "object") {
+  Object.assign(AUTH_PROFILES, AUTH_PROFILES_ENV);
+}
+if (LEGACY_AUTH) AUTH_PROFILES[LEGACY_PROFILE_NAME] = LEGACY_AUTH;
+const DEFAULT_AUTH_PROFILE = AUTH_DEFAULT && AUTH_PROFILES[AUTH_DEFAULT]
+  ? AUTH_DEFAULT
+  : LEGACY_AUTH
+    ? LEGACY_PROFILE_NAME
+    : null;
 const textEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
 function payloadBytes(body) {
@@ -67,13 +80,27 @@ if (__ENV.KAIJU_DATASETS) {
   });
 }
 
-const authState = {
-  token: null,
-  extractVars: {},
-  expiresAt: 0,
-  loginIteration: 0,
-};
+/** Per-profile login state, keyed by profile name, so profiles never share a token. */
+const authStates = {};
 let iteration = 0;
+
+function authStateFor(name) {
+  if (!authStates[name]) {
+    authStates[name] = { token: null, extractVars: {}, expiresAt: 0, loginIteration: 0 };
+  }
+  return authStates[name];
+}
+
+/** Resolve step > plan > environment default profile name. */
+function authProfileName(step) {
+  if (step && step.authProfile) return step.authProfile;
+  if (PLAN.authProfile) return PLAN.authProfile;
+  return DEFAULT_AUTH_PROFILE;
+}
+
+function authConfigFor(name) {
+  return name && Object.prototype.hasOwnProperty.call(AUTH_PROFILES, name) ? AUTH_PROFILES[name] : null;
+}
 
 function parseCsv(text, delimiter) {
   const rows = [];
@@ -198,25 +225,24 @@ function tokenExpiry(vars) {
   }
 }
 
-function login(vars) {
-  if (!AUTH) return;
-  const loginVars = Object.assign({}, vars, AUTH.variables || {});
+function login(name, config, state, vars) {
+  const loginVars = Object.assign({}, vars, config.variables || {});
   const headers = {};
-  const configuredHeaders = AUTH.login.headers || {};
+  const configuredHeaders = config.login.headers || {};
   Object.keys(configuredHeaders).forEach(function (key) {
     headers[key] = planLib.substitute(configuredHeaders[key], loginVars);
   });
   let body = null;
-  if (AUTH.login.body !== undefined && AUTH.login.body !== null) {
-    const resolved = substituteDeep(AUTH.login.body, loginVars);
-    if (AUTH.login.bodyType === "form") {
+  if (config.login.body !== undefined && config.login.body !== null) {
+    const resolved = substituteDeep(config.login.body, loginVars);
+    if (config.login.bodyType === "form") {
       body = Object.keys(resolved)
         .map(function (key) {
           return encodeURIComponent(key) + "=" + encodeURIComponent(resolved[key]);
         })
         .join("&");
       if (!headerValue(headers, "content-type")) headers["Content-Type"] = "application/x-www-form-urlencoded";
-    } else if (AUTH.login.bodyType === "text") {
+    } else if (config.login.bodyType === "text") {
       body = String(resolved);
     } else {
       body = JSON.stringify(resolved);
@@ -224,18 +250,25 @@ function login(vars) {
     }
   }
   const url = planLib.buildUrl(
-    planLib.substitute(AUTH.login.path, loginVars),
+    planLib.substitute(config.login.path, loginVars),
     loginVars,
     null,
   );
-  const response = http.request(AUTH.login.method, url, body, {
+  const response = http.request(config.login.method, url, body, {
     headers: headers,
     timeout: PLAN.requestTimeout,
-    tags: { step_id: "__auth", kaiju_group: "__auth", group: "__auth", phase: "test", endpoint: "AUTH " + AUTH.login.path },
+    tags: {
+      step_id: "__auth",
+      auth_profile: name,
+      kaiju_group: "__auth",
+      group: "__auth",
+      phase: "test",
+      endpoint: "AUTH " + config.login.path,
+    },
   });
   let failed = !!(response.error) || response.status === 0;
   const extracted = {};
-  (AUTH.extract || []).forEach(function (extraction) {
+  (config.extract || []).forEach(function (extraction) {
     const value = extractValue(response, extraction);
     if (value === undefined) {
       failed = true;
@@ -243,44 +276,51 @@ function login(vars) {
     }
     extracted[extraction.var] = value;
   });
-  metrics.authLogin.add(failed ? 1 : 0, { step_id: "__auth", phase: "test" });
+  metrics.authLogin.add(failed ? 1 : 0, { step_id: "__auth", phase: "test", auth_profile: name });
   if (failed) {
-    authState.token = null;
+    state.token = null;
     return;
   }
-  Object.assign(authState.extractVars, extracted);
-  const firstVar = (AUTH.extract && AUTH.extract[0] && AUTH.extract[0].var) || "token";
-  authState.token = extracted[firstVar] !== undefined ? extracted[firstVar] : null;
-  authState.expiresAt = tokenExpiry({ token: authState.token });
-  authState.loginIteration = iteration;
+  Object.assign(state.extractVars, extracted);
+  const firstVar = (config.extract && config.extract[0] && config.extract[0].var) || "token";
+  state.token = extracted[firstVar] !== undefined ? extracted[firstVar] : null;
+  state.expiresAt = tokenExpiry({ token: state.token });
+  state.loginIteration = iteration;
   Object.assign(vars, extracted);
 }
 
 function ensureAuth(vars, step) {
-  if (!AUTH || !step.auth) return;
-  const refreshEvery = AUTH.refreshEveryIterations || 0;
-  const skewMs = (AUTH.refreshSkewSeconds || 0) * 1000;
-  const expired =
-    authState.expiresAt > 0 && Date.now() + skewMs >= authState.expiresAt;
-  const iterationRefresh = refreshEvery > 0 && iteration - authState.loginIteration >= refreshEvery;
-  if (!authState.token || expired || iterationRefresh) login(vars);
-  Object.assign(vars, authState.extractVars);
+  if (!step.auth) return;
+  const name = authProfileName(step);
+  const config = authConfigFor(name);
+  if (!config) return;
+  const state = authStateFor(name);
+  const refreshEvery = config.refreshEveryIterations || 0;
+  const skewMs = (config.refreshSkewSeconds || 0) * 1000;
+  const expired = state.expiresAt > 0 && Date.now() + skewMs >= state.expiresAt;
+  const iterationRefresh = refreshEvery > 0 && iteration - state.loginIteration >= refreshEvery;
+  if (!state.token || expired || iterationRefresh) login(name, config, state, vars);
+  Object.assign(vars, state.extractVars);
 }
 
 function applyAuth(url, vars, step) {
-  if (!AUTH || !step.auth || !authState.token) return { url: url, headers: {} };
-  const apply = AUTH.apply || {};
+  if (!step.auth) return { url: url, headers: {} };
+  const name = authProfileName(step);
+  const config = authConfigFor(name);
+  const state = name ? authStates[name] : null;
+  if (!config || !state || !state.token) return { url: url, headers: {} };
+  const apply = config.apply || {};
   const type = apply.type || "bearer";
   if (type === "query") {
     const param = apply.queryParam || "access_token";
     return {
-      url: url + (url.indexOf("?") === -1 ? "?" : "&") + encodeURIComponent(param) + "=" + encodeURIComponent(authState.token),
+      url: url + (url.indexOf("?") === -1 ? "?" : "&") + encodeURIComponent(param) + "=" + encodeURIComponent(state.token),
       headers: {},
     };
   }
   const header = apply.header || "Authorization";
   const prefix = type === "bearer" ? (apply.prefix === undefined ? "Bearer " : apply.prefix) : "";
-  return { url: url, headers: { [header]: prefix + authState.token } };
+  return { url: url, headers: { [header]: prefix + state.token } };
 }
 
 function buildBody(step, vars) {

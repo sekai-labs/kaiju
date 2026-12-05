@@ -75,6 +75,8 @@ export interface EnvSnapshot {
   variables: Record<string, string>;
   secrets: Record<string, string>;
   auth?: Record<string, unknown> | null;
+  authProfiles?: Record<string, Record<string, unknown>>;
+  defaultAuthProfile?: string | null;
   datasets?: DatasetSnapshot[];
 }
 

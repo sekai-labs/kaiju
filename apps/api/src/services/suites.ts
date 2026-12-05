@@ -132,6 +132,7 @@ export async function runSuite(
         userId,
         planVersionId: item.planVersionId,
         environmentId: item.environmentId ?? null,
+        authProfile: item.authProfile ?? suite.config.authProfile ?? null,
         mode: "suite",
         suiteId,
         suiteRunId: suiteRun.id,
