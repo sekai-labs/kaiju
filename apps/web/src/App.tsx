@@ -93,7 +93,7 @@ export default function App() {
         <Route path="agents" element={<AgentsPage />} />
         <Route path="settings" element={<SettingsPage />}>
           {/* Settings renders the section subnav and Outlet; MCP lives at /settings/mcp. */}
-          <Route path="mcp" element={<McpPage />} />
+          <Route path="mcp" element={<McpPage embedded />} />
         </Route>
         <Route path="*" element={<NotFound />} />
       </Route>

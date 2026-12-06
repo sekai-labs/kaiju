@@ -460,24 +460,22 @@ export function SettingsPage() {
 
   return (
     <div className="page">
-      {!isChildRoute && (
-        <PageHeader
-          title="Settings"
-          eyebrow="Workspace"
-          description={activeSection.description}
-          actions={
-            section === "guardrails" || section === "sso" ? (
-              <Button
-                variant="ghost"
-                icon={<Icon name="refresh" size={14} />}
-                onClick={() => (section === "sso" ? providers.reload() : settings.reload())}
-              >
-                Refresh
-              </Button>
-            ) : undefined
-          }
-        />
-      )}
+      <PageHeader
+        title="Settings"
+        eyebrow="Workspace"
+        description={activeSection.description}
+        actions={
+          section === "guardrails" || section === "sso" ? (
+            <Button
+              variant="ghost"
+              icon={<Icon name="refresh" size={14} />}
+              onClick={() => (section === "sso" ? providers.reload() : settings.reload())}
+            >
+              Refresh
+            </Button>
+          ) : undefined
+        }
+      />
 
       <div className="grid items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
         <nav

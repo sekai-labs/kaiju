@@ -28,6 +28,22 @@ interface ProviderSpec {
 
 const prettyJson = (value: unknown) => JSON.stringify(value, null, 2);
 
+export function buildOpenCodeConfig(endpoint: string): string {
+  return prettyJson({
+    $schema: "https://opencode.ai/config.json",
+    mcp: {
+      servers: {
+        kaiju: {
+          type: "remote",
+          url: endpoint,
+          oauth: false,
+          headers: { Authorization: `Bearer {env:${TOKEN_ENV}}` },
+        },
+      },
+    },
+  });
+}
+
 const PROVIDERS: ProviderSpec[] = [
   {
     id: "omp",
@@ -70,21 +86,8 @@ const PROVIDERS: ProviderSpec[] = [
     id: "opencode",
     label: "OpenCode",
     file: "opencode.jsonc",
-    hint: "OpenCode V2 config. Servers live under mcp.servers, not directly under mcp.",
-    build: (endpoint) =>
-      prettyJson({
-        $schema: "https://opencode.ai/config.json",
-        mcp: {
-          servers: {
-            kaiju: {
-              type: "remote",
-              url: endpoint,
-              oauth: false,
-              headers: { Authorization: `Bearer {env:${TOKEN_ENV}}` },
-            },
-          },
-        },
-      }),
+    hint: "OpenCode V2 remote server under mcp.servers.",
+    build: buildOpenCodeConfig,
     caveat: "V2 uses {env:NAME} substitution. oauth: false selects bearer-header auth instead of OAuth.",
     source: { label: "OpenCode MCP docs", href: "https://opencode.ai/docs/mcp-servers" },
   },
@@ -210,7 +213,7 @@ function ProviderPanel({ spec, endpoint }: { spec: ProviderSpec; endpoint: strin
   );
 }
 
-export function McpPage() {
+export function McpPage({ embedded = false }: { embedded?: boolean }) {
   const { user } = useAuth();
   const canCreate = user?.role === "admin" || user?.role === "member";
   const info = useResource((signal) => api.getMcpInfo(signal), []);
@@ -338,22 +341,14 @@ export function McpPage() {
   }
 
   return (
-    <div className="page">
-      <PageHeader
-        eyebrow="Settings · Agent access"
-        title="MCP"
-        description="Connect OMP, Antigravity, OpenCode, Claude Code, Cursor, VS Code, or any Streamable HTTP MCP client to kaiju. Tokens are project-scoped and can be revoked at any time."
-        actions={
-          <Button
-            variant="primary"
-            icon={<Icon name="code" size={14} />}
-            onClick={() => void testConnection()}
-            loading={testState === "testing"}
-          >
-            Test connection
-          </Button>
-        }
-      />
+    <div className={embedded ? "space-y-4" : "page"}>
+      {!embedded && (
+        <PageHeader
+          eyebrow="Settings · Agent access"
+          title="MCP"
+          description="Connect OMP, Antigravity, OpenCode, Claude Code, Cursor, VS Code, or any Streamable HTTP MCP client to kaiju. Tokens are project-scoped and can be revoked at any time."
+        />
+      )}
 
       {info.error !== null && <ErrorState error={info.error} onRetry={info.reload} />}
       {tokens.error !== null && <ErrorState error={tokens.error} onRetry={tokens.reload} />}
@@ -363,6 +358,17 @@ export function McpPage() {
           <Panel
             title="Connection"
             subtitle="Stateless Streamable HTTP. Every request carries a bearer token; no MCP session is stored."
+            actions={
+              <Button
+                size="sm"
+                variant="primary"
+                icon={<Icon name="code" size={14} />}
+                onClick={() => void testConnection()}
+                loading={testState === "testing"}
+              >
+                Test connection
+              </Button>
+            }
           >
             <div className="space-y-3">
               {info.loading && !info.data ? (
