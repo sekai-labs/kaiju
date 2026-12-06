@@ -122,16 +122,11 @@ interface ProfileUpdateResponse {
   user: User;
 }
 
-interface PasswordChangeResponse {
-  ok: boolean;
-  sessionsRevoked: boolean;
-}
-
 export function SettingsPage() {
   const { user, project, refreshUser } = useAuth();
   const isAdmin = user?.role === "admin";
   const location = useLocation();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const isMcpRoute =
     location.pathname === "/settings/mcp" || location.pathname.startsWith("/settings/mcp/");
   const isChildRoute = location.pathname.startsWith("/settings/");
@@ -148,6 +143,7 @@ export function SettingsPage() {
     (signal) => (isAdmin ? api.listAuthProviders(signal) : Promise.resolve({ items: [] as AuthProviderDto[] })),
     [isAdmin],
   );
+  const authMethods = useResource((signal) => api.getAuthMethods(signal), []);
 
   const [auditQuery, setAuditQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -181,6 +177,31 @@ export function SettingsPage() {
   const [totpError, setTotpError] = useState<unknown>(null);
   const [totpInfo, setTotpInfo] = useState<string | null>(null);
   const [totpCopied, setTotpCopied] = useState(false);
+
+  const [identityBusy, setIdentityBusy] = useState<string | null>(null);
+  const [identityError, setIdentityError] = useState<unknown>(null);
+  const [identityInfo, setIdentityInfo] = useState<string | null>(null);
+
+  useEffect(() => {
+    const linked = searchParams.get("sso_linked");
+    const ssoErr = searchParams.get("sso_error");
+    if (!linked && !ssoErr) return;
+    if (linked === "1") {
+      setIdentityInfo("SSO provider linked to your account.");
+      setIdentityError(null);
+      authMethods.reload();
+    } else if (ssoErr) {
+      setIdentityError(
+        ssoErr === "identity_in_use"
+          ? new Error("That external account is already linked to another user.")
+          : new Error("Could not link the SSO provider. Please try again."),
+      );
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete("sso_linked");
+    next.delete("sso_error");
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, authMethods.reload]);
 
   const [killSwitch, setKillSwitch] = useState(false);
   const [approvalThreshold, setApprovalThreshold] = useState(100);
@@ -362,6 +383,7 @@ export function SettingsPage() {
     event.preventDefault();
     setPasswordError(null);
     setPasswordInfo(null);
+    const hasExisting = user?.hasPassword !== false;
     if (newPassword.length < 8) {
       setPasswordError(new Error("New password must be at least 8 characters."));
       return;
@@ -372,22 +394,55 @@ export function SettingsPage() {
     }
     setSavingPassword(true);
     try {
-      const result = await request<PasswordChangeResponse>("/api/me/password", {
-        method: "POST",
-        body: { currentPassword, newPassword },
+      const result = await api.changePassword({
+        ...(hasExisting ? { currentPassword } : {}),
+        newPassword,
       });
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      await refreshUser();
+      authMethods.reload();
       setPasswordInfo(
-        result.sessionsRevoked
-          ? "Password changed and other sessions were revoked."
-          : "Password changed. Existing sessions and tokens are not revoked by the current auth model.",
+        !hasExisting
+          ? "Local password set. You can now sign in with email and password or any linked SSO provider."
+          : result.sessionsRevoked
+            ? "Password changed and other sessions were revoked."
+            : "Password changed. Existing sessions and tokens are not revoked by the current auth model.",
       );
     } catch (cause) {
       setPasswordError(cause);
     } finally {
       setSavingPassword(false);
+    }
+  }
+
+  async function linkIdentity(providerId: string) {
+    setIdentityBusy(providerId);
+    setIdentityError(null);
+    setIdentityInfo(null);
+    try {
+      const { authorizeUrl } = await api.startLinkIdentity(providerId);
+      window.location.assign(authorizeUrl);
+    } catch (cause) {
+      setIdentityError(cause);
+      setIdentityBusy(null);
+    }
+  }
+
+  async function unlinkIdentity(identityId: string, providerName: string) {
+    if (!window.confirm(`Unlink ${providerName} from your account?`)) return;
+    setIdentityBusy(identityId);
+    setIdentityError(null);
+    setIdentityInfo(null);
+    try {
+      await api.unlinkIdentity(identityId);
+      setIdentityInfo(`Unlinked ${providerName}.`);
+      authMethods.reload();
+    } catch (cause) {
+      setIdentityError(cause);
+    } finally {
+      setIdentityBusy(null);
     }
   }
 
@@ -708,10 +763,18 @@ export function SettingsPage() {
                   <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
                     <div>
                       <dt className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-3)]">
-                        Sign-in method
+                        Sign-in methods
                       </dt>
-                      <dd className="mt-0.5 text-sm text-[var(--text-2)]">
-                        {user?.hasPassword === false ? "Configured SSO provider" : "Password or configured SSO provider"}
+                      <dd className="mt-1 flex flex-wrap gap-1.5">
+                        {user?.hasPassword !== false && <Badge tone="good">Password</Badge>}
+                        {(authMethods.data?.linkedIdentities ?? []).map((identity) => (
+                          <Badge key={identity.id} tone="info">
+                            {identity.providerName}
+                          </Badge>
+                        ))}
+                        {user?.hasPassword === false && (authMethods.data?.linkedIdentities.length ?? 0) === 0 && (
+                          <span className="text-sm text-[var(--text-2)]">Configured SSO provider</span>
+                        )}
                       </dd>
                     </div>
                     <div>
@@ -895,29 +958,125 @@ export function SettingsPage() {
                   </div>
 
                   <div className="mt-4 border-t border-[var(--line)] pt-4">
-                    <h3 className="text-sm font-semibold text-[var(--text)]">Change password</h3>
-                    {user?.hasPassword === false ? (
-                      <div className="mt-2">
-                        <InlineNotice tone="info">
-                          This account authenticates through an external SSO provider and does not have a local password.
-                        </InlineNotice>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[var(--text)]">Linked SSO providers</h3>
+                        <p className="text-xs text-[var(--text-3)]">
+                          Link multiple OAuth / OIDC providers so you can sign in with any of them or your password.
+                        </p>
                       </div>
-                    ) : (
+                    </div>
+
+                    <div className="settings-form mt-3">
+                      {identityError !== null && <FormError>{errorMessage(identityError)}</FormError>}
+                      {identityInfo && <InlineNotice tone="good">{identityInfo}</InlineNotice>}
+                      {authMethods.error !== null && <ErrorState error={authMethods.error} onRetry={authMethods.reload} />}
+
+                      {authMethods.loading && !authMethods.data ? (
+                        <LoadingBlock rows={2} compact />
+                      ) : (
+                        <div className="space-y-2">
+                          {(authMethods.data?.linkedIdentities ?? []).map((identity) => {
+                            const hasPassword = authMethods.data?.hasPassword ?? user?.hasPassword !== false;
+                            const isLastMethod = !hasPassword && (authMethods.data?.linkedIdentities.length ?? 0) <= 1;
+                            return (
+                              <div
+                                key={identity.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2.5"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-sm font-medium text-[var(--text)]">{identity.providerName}</span>
+                                    <Badge tone="good">Linked</Badge>
+                                    <Badge tone="neutral">{identity.providerType}</Badge>
+                                  </div>
+                                  <p className="mt-0.5 truncate text-xs text-[var(--text-3)]">
+                                    {identity.email ? `Linked as ${identity.email}` : "External SSO identity"}
+                                  </p>
+                                </div>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={isLastMethod || identityBusy !== null}
+                                  loading={identityBusy === identity.id}
+                                  title={
+                                    isLastMethod
+                                      ? "Set a local password or link another SSO provider before unlinking your only sign-in method."
+                                      : undefined
+                                  }
+                                  onClick={() => void unlinkIdentity(identity.id, identity.providerName)}
+                                >
+                                  Unlink
+                                </Button>
+                              </div>
+                            );
+                          })}
+
+                          {(authMethods.data?.availableProviders ?? [])
+                            .filter(
+                              (provider) =>
+                                !(authMethods.data?.linkedIdentities ?? []).some((id) => id.providerId === provider.id),
+                            )
+                            .map((provider) => (
+                              <div
+                                key={provider.id}
+                                className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius)] border border-dashed border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2.5"
+                              >
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-sm font-medium text-[var(--text-2)]">{provider.name}</span>
+                                  <Badge tone="neutral">{provider.type}</Badge>
+                                  <span className="text-xs text-[var(--text-3)]">Not linked</span>
+                                </div>
+                                <Button
+                                  size="sm"
+                                  variant="default"
+                                  disabled={identityBusy !== null}
+                                  loading={identityBusy === provider.id}
+                                  icon={<Icon name="plus" size={13} />}
+                                  onClick={() => void linkIdentity(provider.id)}
+                                >
+                                  Link {provider.name}
+                                </Button>
+                              </div>
+                            ))}
+
+                          {(authMethods.data?.linkedIdentities.length ?? 0) === 0 &&
+                            (authMethods.data?.availableProviders.length ?? 0) === 0 && (
+                              <p className="text-xs text-[var(--text-3)]">
+                                No SSO providers are enabled for this project yet.
+                              </p>
+                            )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-4 border-t border-[var(--line)] pt-4">
+                    <h3 className="text-sm font-semibold text-[var(--text)]">
+                      {user?.hasPassword === false ? "Set local password" : "Change password"}
+                    </h3>
+                    {user?.hasPassword === false && (
+                      <p className="mt-1 text-xs text-[var(--text-3)]">
+                        Add a local password so you can sign in with email and password in addition to SSO.
+                      </p>
+                    )}
                     <form className="settings-form mt-2" onSubmit={changePassword}>
                       {passwordError !== null && <FormError>{errorMessage(passwordError)}</FormError>}
                       {passwordInfo && <InlineNotice tone="good">{passwordInfo}</InlineNotice>}
-                      <div className="form-grid form-grid-3">
-                        <Field label="Current password" htmlFor="current-password" required>
-                          <Input
-                            id="current-password"
-                            type="password"
-                            autoComplete="current-password"
-                            value={currentPassword}
-                            onChange={(event) => setCurrentPassword(event.target.value)}
-                            required
-                            disabled={savingPassword}
-                          />
-                        </Field>
+                      <div className={user?.hasPassword === false ? "form-grid form-grid-2" : "form-grid form-grid-3"}>
+                        {user?.hasPassword !== false && (
+                          <Field label="Current password" htmlFor="current-password" required>
+                            <Input
+                              id="current-password"
+                              type="password"
+                              autoComplete="current-password"
+                              value={currentPassword}
+                              onChange={(event) => setCurrentPassword(event.target.value)}
+                              required
+                              disabled={savingPassword}
+                            />
+                          </Field>
+                        )}
                         <Field
                           label="New password"
                           htmlFor="new-password"
@@ -955,18 +1114,20 @@ export function SettingsPage() {
                           type="submit"
                           variant="primary"
                           loading={savingPassword}
-                          disabled={!currentPassword || !newPassword || !confirmPassword}
+                          disabled={
+                            (user?.hasPassword !== false && !currentPassword) || !newPassword || !confirmPassword
+                          }
                           icon={<Icon name="check" size={14} />}
                         >
-                          Change password
+                          {user?.hasPassword === false ? "Set password" : "Change password"}
                         </Button>
                       </div>
                       <InlineNotice tone="info">
-                        Changing your password updates the stored credential. Existing tokens and signed-in
-                        sessions are not revoked by the current auth model; sign out on shared devices.
+                        {user?.hasPassword === false
+                          ? "Setting a password keeps your linked SSO providers active so either method works."
+                          : "Changing your password updates the stored credential. Existing tokens and signed-in sessions are not revoked by the current auth model; sign out on shared devices."}
                       </InlineNotice>
                     </form>
-                    )}
                   </div>
                 </Panel>
               )}

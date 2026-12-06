@@ -31,6 +31,7 @@ interface StateRow {
   provider_id: string;
   code_verifier: string | null;
   return_to: string | null;
+  link_user_id: string | null;
   expires_at: Date;
 }
 
@@ -337,6 +338,27 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
 
   /* -------------------------------- OAuth flow --------------------------- */
 
+  app.post("/api/me/identities/:providerId/link", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw forbidden("User session required");
+    const { providerId } = request.params as { providerId: string };
+    const provider = await one<ProviderRow>(
+      "select * from auth_providers where id = $1 and project_id = $2 and enabled = true",
+      [providerId, request.auth.projectId],
+    );
+    if (!provider) throw notFound("Auth provider not found");
+
+    const state = randomBytes(24).toString("base64url");
+    const { verifier, challenge } = pkcePair();
+    await query(
+      `insert into oauth_states (state, provider_id, code_verifier, return_to, link_user_id, expires_at)
+       values ($1,$2,$3,$4,$5, now() + ($6 || ' minutes')::interval)`,
+      [state, provider.id, verifier, "/settings?section=security", request.auth.userId, String(STATE_TTL_MINUTES)],
+    );
+
+    const authorizeUrl = await buildAuthorizeUrl(provider, state, challenge);
+    return { authorizeUrl };
+  });
+
   app.get("/api/auth/oauth/:id/start", { logLevel: "warn" }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const provider = await one<ProviderRow>(
@@ -390,6 +412,28 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const profile = await fetchProfile(provider, input.data.code, state.code_verifier);
+      if (state.link_user_id) {
+        const targetUser = await one<UserRow>(
+          "select * from users where id = $1 and project_id = $2",
+          [state.link_user_id, provider.project_id],
+        );
+        if (!targetUser) throw forbidden("Target user no longer exists in this project");
+        const existingIdentity = await one<{ user_id: string }>(
+          "select user_id from user_identities where provider_id = $1 and subject = $2",
+          [provider.id, profile.subject],
+        );
+        if (existingIdentity && existingIdentity.user_id !== targetUser.id) {
+          return reply.redirect(`${webBase()}/settings?section=security&sso_error=identity_in_use`);
+        }
+        await query(
+          `insert into user_identities (provider_id, subject, user_id, email)
+           values ($1,$2,$3,$4)
+           on conflict (provider_id, subject) do update set user_id = excluded.user_id, email = excluded.email`,
+          [provider.id, profile.subject, targetUser.id, profile.email],
+        );
+        return reply.redirect(`${webBase()}/settings?section=security&sso_linked=1`);
+      }
+
       const user = await resolveUser(provider, profile);
       if (!user.project_id) throw forbidden("User has no project");
       if (user.totp_enabled) {

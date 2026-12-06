@@ -10,6 +10,7 @@ import type {
   AuthProviderDto,
   AuthProviderInput,
   AuthProviderSummary,
+  AuthMethodsResponse,
   CampaignDetail,
   CampaignInput,
   CampaignSummary,
@@ -344,10 +345,25 @@ export const api = {
   },
 
   changePassword(body: {
-    currentPassword: string;
+    currentPassword?: string;
     newPassword: string;
-  }): Promise<{ ok: boolean; sessionsRevoked: boolean }> {
-    return request<{ ok: boolean; sessionsRevoked: boolean }>("/api/me/password", { method: "POST", body });
+  }): Promise<{ ok: boolean; sessionsRevoked: boolean; hasPassword?: boolean }> {
+    return request<{ ok: boolean; sessionsRevoked: boolean; hasPassword?: boolean }>("/api/me/password", {
+      method: "POST",
+      body,
+    });
+  },
+
+  getAuthMethods(signal?: AbortSignal): Promise<AuthMethodsResponse> {
+    return request<AuthMethodsResponse>("/api/me/auth-methods", { signal });
+  },
+
+  startLinkIdentity(providerId: string): Promise<{ authorizeUrl: string }> {
+    return request<{ authorizeUrl: string }>(`/api/me/identities/${providerId}/link`, { method: "POST" });
+  },
+
+  unlinkIdentity(identityId: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/me/identities/${identityId}`, { method: "DELETE" });
   },
 
   setupTotp(): Promise<TotpSetupResponse> {

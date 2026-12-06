@@ -1066,3 +1066,19 @@ export interface AgentDto {
   completedCount: number;
   failedCount: number;
 }
+
+export interface LinkedIdentityDto {
+  id: string;
+  providerId: string;
+  providerName: string;
+  providerType: AuthProviderType;
+  email: string | null;
+  createdAt: string;
+}
+
+export interface AuthMethodsResponse {
+  hasPassword: boolean;
+  totpEnabled: boolean;
+  linkedIdentities: LinkedIdentityDto[];
+  availableProviders: AuthProviderSummary[];
+}

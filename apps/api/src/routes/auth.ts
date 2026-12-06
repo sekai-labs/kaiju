@@ -45,7 +45,7 @@ const profileUpdateSchema = z.object({
 });
 
 const passwordChangeSchema = z.object({
-  currentPassword: z.string().min(1).max(200),
+  currentPassword: z.string().min(1).max(200).optional(),
   newPassword: z.string().min(8).max(200),
 });
 
@@ -236,24 +236,102 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     const body = parseBody(passwordChangeSchema, request.body);
     const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
     if (!user) throw notFound("User not found");
-    if (!verifyPassword(body.currentPassword, user.password_hash)) {
-      throw unauthorized("Current password is incorrect");
-    }
-    if (body.currentPassword === body.newPassword) {
-      throw badRequest("New password must differ from the current password");
+
+    const hasExistingPassword = !user.password_hash.startsWith("sso:");
+    if (hasExistingPassword) {
+      if (!body.currentPassword || !verifyPassword(body.currentPassword, user.password_hash)) {
+        throw unauthorized("Current password is incorrect");
+      }
+      if (body.currentPassword === body.newPassword) {
+        throw badRequest("New password must differ from the current password");
+      }
     }
 
     await one("update users set password_hash = $2 where id = $1", [user.id, hashPassword(body.newPassword)]);
     await audit({
       projectId: request.auth.projectId,
       userId: request.auth.userId,
-      action: "user.password_changed",
+      action: hasExistingPassword ? "user.password_changed" : "user.password_set",
       targetType: "user",
       targetId: user.id,
       detail: { sessionsRevoked: false },
       ip: request.ip,
     });
-    return { ok: true, sessionsRevoked: false };
+    return { ok: true, sessionsRevoked: false, hasPassword: true };
+  });
+
+  app.get("/api/me/auth-methods", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+
+    const linkedIdentities = await many<{
+      id: string;
+      provider_id: string;
+      provider_name: string;
+      provider_type: string;
+      email: string | null;
+      created_at: Date;
+    }>(
+      `select ui.id, ui.provider_id, ap.name as provider_name, ap.type as provider_type, ui.email, ui.created_at
+       from user_identities ui
+       join auth_providers ap on ap.id = ui.provider_id
+       where ui.user_id = $1
+       order by ui.created_at asc`,
+      [user.id],
+    );
+
+    const availableProviders = user.project_id
+      ? await many<{ id: string; name: string; type: string }>(
+          "select id, name, type from auth_providers where project_id = $1 and enabled = true order by created_at asc",
+          [user.project_id],
+        )
+      : [];
+
+    return {
+      hasPassword: !user.password_hash.startsWith("sso:"),
+      totpEnabled: Boolean(user.totp_enabled),
+      linkedIdentities: linkedIdentities.map((row) => ({
+        id: row.id,
+        providerId: row.provider_id,
+        providerName: row.provider_name,
+        providerType: row.provider_type,
+        email: row.email,
+        createdAt: row.created_at.toISOString(),
+      })),
+      availableProviders,
+    };
+  });
+
+  app.delete("/api/me/identities/:id", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const { id } = request.params as { id: string };
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+
+    const identities = await many<{ id: string; provider_id: string }>(
+      "select id, provider_id from user_identities where user_id = $1",
+      [user.id],
+    );
+    const target = identities.find((item) => item.id === id);
+    if (!target) throw notFound("Linked identity not found");
+
+    const hasPassword = !user.password_hash.startsWith("sso:");
+    if (!hasPassword && identities.length <= 1) {
+      throw badRequest("Set a local password or link another SSO provider before unlinking your only sign-in method.");
+    }
+
+    await one("delete from user_identities where id = $1 and user_id = $2 returning id", [id, user.id]);
+    await audit({
+      projectId: request.auth.projectId,
+      userId: request.auth.userId,
+      action: "user.identity_unlinked",
+      targetType: "user",
+      targetId: user.id,
+      detail: { identityId: id, providerId: target.provider_id },
+      ip: request.ip,
+    });
+    return { ok: true };
   });
 
   app.post("/api/me/totp/setup", { preHandler: authenticate }, async (request) => {
