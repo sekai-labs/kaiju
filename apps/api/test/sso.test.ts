@@ -454,6 +454,32 @@ describe("SSO providers", () => {
     });
     expect(publicClient.statusCode).toBe(201);
     expect(publicClient.json().hasClientSecret).toBe(false);
+
+    const publicId = publicClient.json().id as string;
+    const promoteWithoutSecret = await app.inject({
+      method: "PATCH",
+      url: `/api/auth/providers/${publicId}`,
+      headers: auth(),
+      payload: { type: "google" },
+    });
+    expect(promoteWithoutSecret.statusCode).toBe(400);
+
+    const promoteWithSecret = await app.inject({
+      method: "PATCH",
+      url: `/api/auth/providers/${publicId}`,
+      headers: auth(),
+      payload: { type: "google", clientSecret: "now-confidential" },
+    });
+    expect(promoteWithSecret.statusCode).toBe(200);
+    expect(promoteWithSecret.json().hasClientSecret).toBe(true);
+
+    const clearGoogleSecret = await app.inject({
+      method: "PATCH",
+      url: `/api/auth/providers/${publicId}`,
+      headers: auth(),
+      payload: { clientSecret: "" },
+    });
+    expect(clearGoogleSecret.statusCode).toBe(400);
   });
 
   it("rejects missing, expired, and foreign-provider state values", async () => {

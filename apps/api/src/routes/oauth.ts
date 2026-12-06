@@ -268,6 +268,11 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
       );
       if (!existing) throw notFound("Auth provider not found");
       const type = body.type ?? existing.type;
+      const resultingSecret =
+        body.clientSecret === undefined ? existing.client_secret_encrypted !== "" : body.clientSecret !== "";
+      if (type !== "oidc" && !resultingSecret) {
+        throw badRequest("Google and GitHub providers require a client secret");
+      }
       const issuer =
         body.type !== undefined || body.issuer !== undefined
           ? normalizeIssuerForType(type, body.issuer ?? existing.issuer)
