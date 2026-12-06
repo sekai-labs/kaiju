@@ -355,9 +355,11 @@ async function ensureAuthProfile(projectId: string, userId: string): Promise<str
   });
   if (!config.ok) throw new Error(`Seed auth profile invalid: ${JSON.stringify(config.issues)}`);
   const row = await one<{ id: string }>(
-    `insert into auth_profiles (project_id, name, config_encrypted, created_by)
-     values ($1,'Demo login',$2,$3)
-     on conflict (project_id, name) do update set config_encrypted = excluded.config_encrypted, updated_at = now()
+    `insert into auth_profiles (project_id, name, config_encrypted, owner_type, owner_id, is_public, created_by)
+     values ($1,'Demo login',$2,'project',null,false,$3)
+     on conflict (project_id, name) where (owner_type = 'project' or (owner_type = 'environment' and is_public))
+     do update set config_encrypted = excluded.config_encrypted, updated_at = now()
+     where auth_profiles.owner_type = 'project'
      returning id`,
     [projectId, encryptJson(config.value), userId],
   );
