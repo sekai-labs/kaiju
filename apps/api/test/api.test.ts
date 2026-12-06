@@ -870,6 +870,21 @@ describe("API integration", () => {
     expect(pagedUsers.json()).toMatchObject({ total: 1, limit: 1, offset: 0 });
     expect(pagedUsers.json().items[0].email).toBe(email);
 
+    const oversizedLimit = await app.inject({
+      method: "GET",
+      url: "/api/admin/users?limit=101",
+      headers: auth(),
+    });
+    expect(oversizedLimit.statusCode).toBe(400);
+
+    const noMatch = await app.inject({
+      method: "GET",
+      url: "/api/admin/users?limit=25&offset=0&q=no-such-user@kaiju.test",
+      headers: auth(),
+    });
+    expect(noMatch.statusCode).toBe(200);
+    expect(noMatch.json()).toMatchObject({ total: 0, limit: 25, offset: 0, items: [] });
+
     const demoted = await app.inject({
       method: "PATCH",
       url: `/api/admin/users/${secondId}`,

@@ -139,12 +139,16 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       const projectId = request.auth!.projectId;
       const email = body.email.toLowerCase();
       try {
-        const row = await one<AdminUserRow>(
-          `insert into users (project_id, email, password_hash, display_name, role)
-           values ($1,$2,$3,$4,$5)
-           returning id, email, display_name, role, created_at, last_login_at`,
-          [projectId, email, hashPassword(body.password), body.displayName, body.role],
-        );
+        const row = await withTransaction(async (client) => {
+          if (body.role === "admin") await lockAdminUsers(projectId, client);
+          return one<AdminUserRow>(
+            `insert into users (project_id, email, password_hash, display_name, role)
+             values ($1,$2,$3,$4,$5)
+             returning id, email, display_name, role, created_at, last_login_at`,
+            [projectId, email, hashPassword(body.password), body.displayName, body.role],
+            client,
+          );
+        });
         if (!row) throw badRequest("Could not create user");
         await audit({
           projectId,

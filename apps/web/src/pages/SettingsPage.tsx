@@ -874,7 +874,9 @@ export function SettingsPage() {
                             hint={
                               editingProvider
                                 ? "Leave blank to keep the stored secret."
-                                : "Stored encrypted; never returned by the API."
+                                : providerType === "oidc"
+                                  ? "Required for confidential clients; leave blank for a public client."
+                                  : "Required for Google and GitHub."
                             }
                           >
                             <Input
@@ -928,6 +930,7 @@ export function SettingsPage() {
                             type="submit"
                             variant="primary"
                             loading={savingProvider}
+                            disabled={!providerName.trim() || !providerClientId.trim() || (!editingProvider && providerType !== "oidc" && !providerSecret)}
                             icon={<Icon name="check" size={14} />}
                           >
                             {editingProvider ? "Save provider" : "Add provider"}

@@ -383,6 +383,14 @@ describe("SSO providers", () => {
     expect(JSON.stringify(dto)).not.toContain("super-secret-value");
     expect(dto.redirectUrl).toContain(`/api/auth/oauth/${dto.id}/callback`);
 
+    const missingSecret = await app.inject({
+      method: "POST",
+      url: "/api/auth/providers",
+      headers: auth(),
+      payload: { name: "No secret", type: "google", clientId: "google-client-id" },
+    });
+    expect(missingSecret.statusCode).toBe(400);
+
     const stored = await one<{ client_secret_encrypted: string }>(
       "select client_secret_encrypted from auth_providers where id = $1",
       [dto.id],

@@ -226,6 +226,9 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [authenticate, requireRole("admin")] },
     async (request, reply) => {
       const body = parseBody(providerCreateSchema, request.body);
+      if (body.type !== "oidc" && !body.clientSecret) {
+        throw badRequest("Google and GitHub providers require a client secret");
+      }
       const issuer = normalizeIssuerForType(body.type, body.issuer);
       const scopes = body.scopes?.length ? body.scopes : defaultScopes(body.type);
       const created = await one<ProviderRow>(

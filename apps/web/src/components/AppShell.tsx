@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { Icon, type IconName } from "./Icon";
@@ -108,10 +108,14 @@ export function AppShell() {
   const { user, project, logout } = useAuth();
   const location = useLocation();
   const narrow = useNarrowNav();
-  const visibleGroups = NAV_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => !item.adminOnly || user?.role === "admin"),
-  })).filter((group) => group.items.length > 0);
+  const visibleGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((item) => !item.adminOnly || user?.role === "admin"),
+      })).filter((group) => group.items.length > 0),
+    [user?.role],
+  );
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     const active = groupForPath(location.pathname);
@@ -163,7 +167,7 @@ export function AppShell() {
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <aside className="sidebar">
+      <aside className="sidebar overflow-hidden">
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">
             <span />
@@ -178,7 +182,7 @@ export function AppShell() {
           </div>
         </div>
 
-        <nav className="nav min-h-0 overflow-y-auto pr-0.5" aria-label="Primary">
+        <nav className="nav flex-1 min-h-0 overflow-y-auto pr-0.5" aria-label="Primary">
           {visibleGroups.map((group) => {
             const groupActive = activeGroup?.id === group.id;
             const open = narrow ? Boolean(narrowOpen[group.id]) : !collapsed[group.id];

@@ -44,6 +44,12 @@ function RequireAuth() {
   return <AppShell />;
 }
 
+function RequireAdmin() {
+  const { user } = useAuth();
+  if (user?.role !== "admin") return <Navigate to="/runs" replace />;
+  return <AdminPage />;
+}
+
 function LoginRoute() {
   const { status } = useAuth();
   if (status === "loading") return <Splash />;
@@ -92,7 +98,7 @@ export default function App() {
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="data" element={<DataPage />} />
         <Route path="agents" element={<AgentsPage />} />
-        <Route path="admin" element={<AdminPage />} />
+        <Route path="admin" element={<RequireAdmin />} />
         <Route path="settings" element={<SettingsPage />}>
           {/* Settings renders the section subnav and Outlet; MCP lives at /settings/mcp. */}
           <Route path="mcp" element={<McpPage embedded />} />

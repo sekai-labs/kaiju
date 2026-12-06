@@ -19,8 +19,10 @@ MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds 
   cancel/stop, VU limits, live 5s metric windows, SSE dashboard updates. A plan can run on one
   agent or shard one run across all/selected agents with k6 execution segments; metrics merge
   into one summary.
+- **Admin console.** `/admin` (admin-only) manages project users, SSO provider inventory and
+  configuration, and project guardrails.
 - **SSO.** Local email/password plus Google, GitHub and custom OIDC (Pocket ID, Keycloak,
-  Authentik) configured in Settings; state + PKCE, no external auth service required.
+  Authentik) configured in Admin or Settings; state + PKCE, no external auth service required.
 - **Exactly mergeable latency histograms.** Percentiles are computed from 137-bucket log
   histograms merged across agents and windows; they are never averaged.
 - **OpenAPI import.** SSRF-safe fetch, endpoint catalog with tags/search, auth-flow detection,
@@ -44,6 +46,7 @@ docker compose up --build
 ```
 
 - UI: <http://localhost:8080>
+- Admin console: <http://localhost:8080/admin> (admin-only)
 - API: <http://localhost:4000>
 - MCP console: <http://localhost:8080/settings/mcp> (Settings → MCP)
 - MCP endpoint: `http://localhost:8080/mcp`

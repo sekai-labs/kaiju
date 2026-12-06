@@ -146,7 +146,12 @@ export function AdminPage() {
     try {
       await api.deleteAdminUser(target.id);
       setInfo(`${target.email} deleted.`);
-      users.reload();
+      const remainingOnPage = (users.data?.items.length ?? 0) - 1;
+      if (remainingOnPage === 0 && userPager.offset > 0) {
+        userPager.setOffset(Math.max(0, userPager.offset - userPager.limit));
+      } else {
+        users.reload();
+      }
       overview.reload();
     } catch (cause) {
       setActionError(cause);
@@ -351,6 +356,16 @@ export function AdminPage() {
               </div>
               {users.loading && !users.data ? (
                 <LoadingBlock rows={5} compact />
+              ) : users.data && users.data.items.length === 0 ? (
+                <EmptyState
+                  icon={<Icon name="agents" size={24} />}
+                  title={debouncedUserQuery.trim() ? "No users match" : "No users yet"}
+                  description={
+                    debouncedUserQuery.trim()
+                      ? `No users match “${debouncedUserQuery.trim()}”. Try a different email or name.`
+                      : "Add the first project user to get started."
+                  }
+                />
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[720px] text-left text-xs">
@@ -435,7 +450,7 @@ export function AdminPage() {
                 <EmptyState
                   icon={<Icon name="shield" size={24} />}
                   title="No identity providers"
-                  description="Add Google, GitHub or a custom OIDC provider from the SSO settings panel."
+                  description="Add Google, GitHub or a custom OIDC provider here."
                 />
               ) : (
                 <ul className="space-y-2">
@@ -572,7 +587,7 @@ export function AdminPage() {
             <Button
               variant="primary"
               loading={savingProvider}
-              disabled={!providerName.trim() || !providerClientId.trim() || (providerType === "oidc" && !providerIssuer.trim())}
+              disabled={!providerName.trim() || !providerClientId.trim() || (!editingProvider && providerType !== "oidc" && !providerSecret) || (providerType === "oidc" && !providerIssuer.trim())}
               onClick={() => void saveProvider()}
             >
               {editingProvider ? "Save provider" : "Add provider"}
@@ -606,7 +621,13 @@ export function AdminPage() {
             <Field
               label="Client secret"
               htmlFor="admin-provider-secret"
-              hint={editingProvider?.hasClientSecret ? "Stored secret kept if left blank." : "Required by the provider."}
+              hint={
+                editingProvider?.hasClientSecret
+                  ? "Stored secret kept if left blank."
+                  : providerType === "oidc"
+                    ? "Required for confidential clients; leave blank for a public client."
+                    : "Required for Google and GitHub."
+              }
             >
               <Input
                 id="admin-provider-secret"
