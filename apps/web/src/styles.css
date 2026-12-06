@@ -187,6 +187,19 @@ textarea:focus-visible {
   min-height: 100vh;
 }
 
+.app-shell-collapsed { --sidebar-w: 72px; }
+.app-shell-collapsed .sidebar { padding: 0 9px 10px; align-items: stretch; }
+.app-shell-collapsed .brand { justify-content: center; padding: 0; }
+.app-shell-collapsed .brand-text,
+.app-shell-collapsed .nav-label,
+.app-shell-collapsed .nav-section-label,
+.app-shell-collapsed .project-name,
+.app-shell-collapsed .user-meta { display: none; }
+.app-shell-collapsed .nav-item { justify-content: center; padding: 8px 0; }
+.app-shell-collapsed .nav-item-active { box-shadow: inset 0 -2px 0 var(--accent); }
+.app-shell-collapsed .project-chip { justify-content: center; padding: 5px 0; }
+.app-shell-collapsed .user-row { justify-content: center; }
+
 .skip-link {
   position: fixed;
   top: 8px;
@@ -432,6 +445,12 @@ textarea:focus-visible {
   background: rgba(10, 13, 19, 0.88);
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--line);
+}
+
+.topbar-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .topbar-section {
@@ -1446,6 +1465,8 @@ textarea:focus-visible {
 
 .kpi {
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   padding: 10px 12px 11px;
   background:
@@ -1461,6 +1482,7 @@ textarea:focus-visible {
 .kpi-bad { border-top-color: var(--red); }
 
 .kpi-label {
+  display: block;
   font-family: var(--mono);
   font-size: 9.5px;
   letter-spacing: 0.1em;
@@ -1472,9 +1494,11 @@ textarea:focus-visible {
 }
 
 .kpi-value {
-  margin-top: 3px;
+  display: block;
+  margin-top: 4px;
   font-size: 22px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   letter-spacing: -0.03em;
   line-height: 1.15;
   color: var(--text);
@@ -1489,6 +1513,7 @@ textarea:focus-visible {
 }
 
 .kpi-sub {
+  display: block;
   margin-top: 4px;
   color: var(--text-3);
   font-size: 10.5px;
@@ -1513,6 +1538,144 @@ textarea:focus-visible {
 .kpi-ratio {
   font-family: var(--mono);
   font-size: 10px;
+}
+
+/* -------------------------- admin overview metrics ---------------------- */
+
+.admin-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.admin-metric-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  text-align: left;
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.022), transparent 58%),
+    var(--surface);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--line-strong);
+  border-radius: var(--radius);
+  transition: border-color 160ms var(--ease), background-color 160ms var(--ease), transform 160ms var(--ease);
+}
+
+.admin-metric-card:hover {
+  border-color: var(--line-bright);
+  background:
+    linear-gradient(180deg, rgba(240, 160, 60, 0.045), transparent 62%),
+    var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.admin-metric-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.admin-metric-good { border-top-color: var(--green); }
+.admin-metric-warn { border-top-color: var(--yellow); }
+.admin-metric-accent { border-top-color: var(--accent); }
+.admin-metric-cyan { border-top-color: var(--cyan); }
+
+.admin-metric-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-metric-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-metric-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-elev);
+  color: var(--text-3);
+}
+
+.admin-metric-good .admin-metric-icon { color: var(--green); border-color: rgba(74, 222, 128, 0.28); }
+.admin-metric-warn .admin-metric-icon { color: var(--yellow); border-color: rgba(251, 191, 36, 0.28); }
+.admin-metric-accent .admin-metric-icon { color: var(--accent); border-color: rgba(240, 160, 60, 0.28); }
+.admin-metric-cyan .admin-metric-icon { color: var(--cyan); border-color: rgba(76, 201, 240, 0.28); }
+
+.admin-metric-value {
+  display: block;
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.admin-metric-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(32, 43, 60, 0.7);
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.admin-metric-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-metric-arrow {
+  flex-shrink: 0;
+  color: var(--text-3);
+  opacity: 0.65;
+  transition: transform 160ms var(--ease), opacity 160ms var(--ease), color 160ms var(--ease);
+}
+
+.admin-metric-card:hover .admin-metric-arrow {
+  opacity: 1;
+  color: var(--accent);
+  transform: translateX(2px);
+}
+
+@media (max-width: 1280px) {
+  .admin-metrics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 640px) {
+  .admin-metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 420px) {
+  .admin-metrics-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ----------------------------- verdict banner --------------------------- */
@@ -3273,6 +3436,7 @@ textarea:focus-visible {
   .nav-item-active { box-shadow: inset 0 -2px 0 var(--accent); }
   .project-chip { justify-content: center; padding: 5px 0; }
   .user-row { justify-content: center; }
+  .nav-toggle-btn { display: none; }
   .main { padding: 20px 22px 40px; }
   .topbar { padding: 0 22px; }
   .plan-layout { grid-template-columns: minmax(0, 1fr); }

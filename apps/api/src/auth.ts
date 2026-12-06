@@ -63,7 +63,7 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
   }
 
   const payload = verifyJwt(token);
-  if (!payload) throw unauthorized("Invalid or expired token");
+  if (!payload || payload.purpose === "totp") throw unauthorized("Invalid or expired token");
   const user = await one<{ role: string; email: string }>(
     "select role, email from users where id = $1 and project_id = $2",
     [payload.sub, payload.projectId],

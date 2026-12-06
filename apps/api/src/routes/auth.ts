@@ -1,13 +1,17 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import {
+  decryptText,
+  encryptText,
   generateToken,
   hashPassword,
   hashToken,
   signJwt,
   tokenPrefix,
+  verifyJwt,
   verifyPassword,
 } from "../crypto.js";
+import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from "../totp.js";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one } from "../db.js";
@@ -23,6 +27,16 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
+  totpCode: z.string().trim().min(6).max(12).optional(),
+});
+
+const totpVerifySchema = z.object({
+  challengeToken: z.string().min(1),
+  code: z.string().trim().min(6).max(12),
+});
+
+const totpCodeSchema = z.object({
+  code: z.string().trim().min(6).max(12),
 });
 
 const profileUpdateSchema = z.object({
@@ -47,6 +61,9 @@ interface UserRow {
   password_hash: string;
   display_name: string | null;
   role: string;
+  totp_secret_encrypted: string | null;
+  totp_enabled: boolean;
+  totp_verified_at: Date | null;
 }
 
 function userDto(user: UserRow) {
@@ -56,6 +73,8 @@ function userDto(user: UserRow) {
     displayName: user.display_name,
     role: user.role,
     projectId: user.project_id,
+    totpEnabled: Boolean(user.totp_enabled),
+    hasPassword: !user.password_hash.startsWith("sso:"),
   };
 }
 
@@ -93,7 +112,62 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       throw unauthorized("Invalid email or password");
     }
     if (!user.project_id) throw unauthorized("User has no project");
+    if (user.totp_enabled) {
+      const secret = user.totp_secret_encrypted ? decryptText(user.totp_secret_encrypted) : "";
+      if (!body.totpCode) {
+        const challengeToken = signJwt(
+          {
+            sub: user.id,
+            projectId: user.project_id,
+            role: user.role,
+            email: user.email,
+            purpose: "totp",
+          },
+          300,
+        );
+        return { requiresTotp: true, challengeToken };
+      }
+      if (!secret || !verifyTotpCode(secret, body.totpCode)) {
+        throw unauthorized("Invalid two-factor authentication code");
+      }
+    }
     await one("update users set last_login_at = now() where id = $1", [user.id]);
+    const token = signJwt({
+      sub: user.id,
+      projectId: user.project_id,
+      role: user.role,
+      email: user.email,
+    });
+    return { user: userDto(user), token };
+  });
+
+  app.post("/api/auth/totp/verify", async (request) => {
+    const body = parseBody(totpVerifySchema, request.body);
+    const payload = verifyJwt(body.challengeToken);
+    if (!payload || payload.purpose !== "totp") {
+      throw unauthorized("Two-factor challenge expired or invalid. Sign in again.");
+    }
+    const user = await one<UserRow>(
+      "select * from users where id = $1 and project_id = $2",
+      [payload.sub, payload.projectId],
+    );
+    if (!user || !user.project_id) throw unauthorized("User no longer exists in this project");
+    if (!user.totp_enabled || !user.totp_secret_encrypted) {
+      throw badRequest("Two-factor authentication is not enabled for this account");
+    }
+    const secret = decryptText(user.totp_secret_encrypted);
+    if (!verifyTotpCode(secret, body.code)) {
+      throw unauthorized("Invalid two-factor authentication code");
+    }
+    await one("update users set last_login_at = now() where id = $1", [user.id]);
+    await audit({
+      projectId: user.project_id,
+      userId: user.id,
+      action: "user.totp_verified",
+      targetType: "user",
+      targetId: user.id,
+      ip: request.ip,
+    });
     const token = signJwt({
       sub: user.id,
       projectId: user.project_id,
@@ -180,6 +254,78 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       ip: request.ip,
     });
     return { ok: true, sessionsRevoked: false };
+  });
+
+  app.post("/api/me/totp/setup", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+    if (user.totp_enabled) {
+      throw badRequest("Two-factor authentication is already enabled. Disable it first to reconfigure.");
+    }
+    const secret = generateTotpSecret();
+    await one(
+      "update users set totp_secret_encrypted = $2, totp_enabled = false, totp_verified_at = null where id = $1",
+      [user.id, encryptText(secret)],
+    );
+    return {
+      secret,
+      otpauthUri: buildOtpAuthUri({ secret, email: user.email }),
+    };
+  });
+
+  app.post("/api/me/totp/enable", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const body = parseBody(totpCodeSchema, request.body);
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+    if (!user.totp_secret_encrypted) {
+      throw badRequest("Start two-factor setup before enabling");
+    }
+    const secret = decryptText(user.totp_secret_encrypted);
+    if (!verifyTotpCode(secret, body.code)) {
+      throw unauthorized("Invalid verification code. Check your authenticator app and try again.");
+    }
+    await one(
+      "update users set totp_enabled = true, totp_verified_at = now() where id = $1",
+      [user.id],
+    );
+    await audit({
+      projectId: request.auth.projectId,
+      userId: request.auth.userId,
+      action: "user.totp_enabled",
+      targetType: "user",
+      targetId: user.id,
+      ip: request.ip,
+    });
+    return { totpEnabled: true };
+  });
+
+  app.post("/api/me/totp/disable", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const body = parseBody(totpCodeSchema, request.body);
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+    if (!user.totp_enabled || !user.totp_secret_encrypted) {
+      throw badRequest("Two-factor authentication is not enabled");
+    }
+    const secret = decryptText(user.totp_secret_encrypted);
+    if (!verifyTotpCode(secret, body.code)) {
+      throw unauthorized("Invalid verification code");
+    }
+    await one(
+      "update users set totp_enabled = false, totp_secret_encrypted = null, totp_verified_at = null where id = $1",
+      [user.id],
+    );
+    await audit({
+      projectId: request.auth.projectId,
+      userId: request.auth.userId,
+      action: "user.totp_disabled",
+      targetType: "user",
+      targetId: user.id,
+      ip: request.ip,
+    });
+    return { totpEnabled: false };
   });
 
   app.get("/api/tokens", { preHandler: authenticate }, async (request) => {

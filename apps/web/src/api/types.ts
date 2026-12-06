@@ -24,6 +24,8 @@ export interface User {
   displayName: string | null;
   role: "admin" | "member" | string;
   projectId: string | null;
+  totpEnabled?: boolean;
+  hasPassword?: boolean;
 }
 
 export interface ProjectSummary {
@@ -85,9 +87,20 @@ export interface McpInfo {
   resources: McpResourceInfo[];
 }
 
-export interface LoginResponse {
-  user: User;
-  token: string;
+export type LoginResponse =
+  | {
+      user: User;
+      token: string;
+      requiresTotp?: false;
+    }
+  | {
+      requiresTotp: true;
+      challengeToken: string;
+    };
+
+export interface TotpSetupResponse {
+  secret: string;
+  otpauthUri: string;
 }
 
 export interface MeResponse {
@@ -991,11 +1004,20 @@ export interface ProjectLimits {
   maxRatePerSecond?: number;
 }
 
+export interface AdminUserProviderSummary {
+  id: string;
+  name: string;
+  type: AuthProviderType | string;
+}
+
 export interface AdminUserDto {
   id: string;
   email: string;
   displayName: string | null;
   role: "admin" | "member" | "viewer";
+  authType?: "password" | "sso";
+  totpEnabled?: boolean;
+  providers?: AdminUserProviderSummary[];
   createdAt: string;
   lastLoginAt: string | null;
 }

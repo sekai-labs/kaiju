@@ -56,6 +56,7 @@ import type {
   SuiteDto,
   SuiteRunDetail,
   TimelinePoint,
+  TotpSetupResponse,
   User,
   ValidationResult,
 } from "./types";
@@ -318,10 +319,18 @@ export interface PlanAuthProfileInput {
 }
 
 export const api = {
-  login(email: string, password: string): Promise<LoginResponse> {
+  login(email: string, password: string, totpCode?: string): Promise<LoginResponse> {
     return request<LoginResponse>("/api/auth/login", {
       method: "POST",
-      body: { email, password },
+      body: totpCode ? { email, password, totpCode } : { email, password },
+      auth: false,
+    });
+  },
+
+  verifyTotpLogin(challengeToken: string, code: string): Promise<{ user: User; token: string }> {
+    return request<{ user: User; token: string }>("/api/auth/totp/verify", {
+      method: "POST",
+      body: { challengeToken, code },
       auth: false,
     });
   },
@@ -339,6 +348,18 @@ export const api = {
     newPassword: string;
   }): Promise<{ ok: boolean; sessionsRevoked: boolean }> {
     return request<{ ok: boolean; sessionsRevoked: boolean }>("/api/me/password", { method: "POST", body });
+  },
+
+  setupTotp(): Promise<TotpSetupResponse> {
+    return request<TotpSetupResponse>("/api/me/totp/setup", { method: "POST" });
+  },
+
+  enableTotp(code: string): Promise<{ totpEnabled: boolean }> {
+    return request<{ totpEnabled: boolean }>("/api/me/totp/enable", { method: "POST", body: { code } });
+  },
+
+  disableTotp(code: string): Promise<{ totpEnabled: boolean }> {
+    return request<{ totpEnabled: boolean }>("/api/me/totp/disable", { method: "POST", body: { code } });
   },
 
   listPublicProviders(signal?: AbortSignal): Promise<{ items: AuthProviderSummary[] }> {
@@ -803,7 +824,15 @@ export const api = {
     return requestPage<AdminUserDto>("/api/admin/users", params, signal);
   },
 
-  createAdminUser(body: { email: string; displayName: string; password: string; role: "admin" | "member" | "viewer" }): Promise<AdminUserDto> {
+  createAdminUser(body: {
+    email: string;
+    displayName: string;
+    authType?: "password" | "sso";
+    password?: string;
+    providerId?: string;
+    subject?: string;
+    role: "admin" | "member" | "viewer";
+  }): Promise<AdminUserDto> {
     return request<AdminUserDto>("/api/admin/users", { method: "POST", body });
   },
 

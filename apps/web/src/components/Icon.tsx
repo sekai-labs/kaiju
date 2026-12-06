@@ -30,7 +30,8 @@ export type IconName =
   | "upload"
   | "grid"
   | "layers"
-  | "download";
+  | "download"
+  | "sidebar";
 
 const paths: Record<IconName, JSX.Element> = {
   runs: <path d="M2 12h3l2.5-7 3.5 14 3-10 2 3H22" />,
@@ -118,6 +119,12 @@ const paths: Record<IconName, JSX.Element> = {
     </>
   ),
   download: <path d="M12 4v12m0 0 4-4m-4 4-4-4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" />,
+  sidebar: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </>
+  ),
 };
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, "name"> {

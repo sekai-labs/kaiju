@@ -80,6 +80,7 @@ export interface JwtPayload {
   projectId: string;
   role: string;
   email?: string;
+  purpose?: "session" | "totp";
   exp: number;
   iat: number;
 }

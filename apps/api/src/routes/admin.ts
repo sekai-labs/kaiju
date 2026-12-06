@@ -1,9 +1,10 @@
+import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { hashPassword } from "../crypto.js";
-import { many, one, withTransaction, type Sql } from "../db.js";
+import { many, one, query, withTransaction, type Sql } from "../db.js";
 import { badRequest, notFound, parseBody } from "../errors.js";
 
 const roleSchema = z.enum(["admin", "member", "viewer"]);
@@ -11,7 +12,10 @@ const roleSchema = z.enum(["admin", "member", "viewer"]);
 const createUserSchema = z.object({
   email: z.string().trim().email().max(320),
   displayName: z.string().trim().min(1).max(200),
-  password: z.string().min(8).max(200),
+  authType: z.enum(["password", "sso"]).default("password"),
+  password: z.string().min(8).max(200).optional(),
+  providerId: z.string().uuid().optional(),
+  subject: z.string().trim().min(1).max(500).optional(),
   role: roleSchema.default("member"),
 });
 
@@ -26,6 +30,12 @@ const userListQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).optional(),
 });
 
+interface LinkedProviderSummary {
+  id: string;
+  name: string;
+  type: string;
+}
+
 interface AdminUserRow {
   id: string;
   email: string;
@@ -33,6 +43,9 @@ interface AdminUserRow {
   role: string;
   created_at: Date;
   last_login_at: Date | null;
+  totp_enabled?: boolean;
+  sso_only?: boolean;
+  providers?: LinkedProviderSummary[];
 }
 
 function userDto(row: AdminUserRow) {
@@ -41,6 +54,9 @@ function userDto(row: AdminUserRow) {
     email: row.email,
     displayName: row.display_name,
     role: row.role,
+    authType: row.sso_only ? "sso" : "password",
+    totpEnabled: Boolean(row.totp_enabled),
+    providers: Array.isArray(row.providers) ? row.providers : [],
     createdAt: row.created_at.toISOString(),
     lastLoginAt: row.last_login_at?.toISOString() ?? null,
   };
@@ -106,9 +122,19 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       }
       if (!paged) {
         const rows = await many<AdminUserRow>(
-          `select id, email, display_name, role, created_at, last_login_at
-           from users where project_id = $1 ${filters}
-           order by created_at asc, email asc`,
+          `select u.id, u.email, u.display_name, u.role, u.created_at, u.last_login_at,
+                  u.totp_enabled, (u.password_hash like 'sso:%') as sso_only,
+                  coalesce(
+                    json_agg(json_build_object('id', ap.id, 'name', ap.name, 'type', ap.type) order by ap.name)
+                    filter (where ap.id is not null),
+                    '[]'::json
+                  ) as providers
+           from users u
+           left join user_identities ui on ui.user_id = u.id
+           left join auth_providers ap on ap.id = ui.provider_id
+           where u.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}
+           group by u.id
+           order by u.created_at asc, u.email asc`,
           params,
         );
         return { items: rows.map(userDto) };
@@ -121,9 +147,19 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       const offset = parsed.data.offset ?? 0;
       params.push(limit, offset);
       const rows = await many<AdminUserRow>(
-        `select id, email, display_name, role, created_at, last_login_at
-         from users where project_id = $1 ${filters}
-         order by created_at asc, email asc
+        `select u.id, u.email, u.display_name, u.role, u.created_at, u.last_login_at,
+                u.totp_enabled, (u.password_hash like 'sso:%') as sso_only,
+                coalesce(
+                  json_agg(json_build_object('id', ap.id, 'name', ap.name, 'type', ap.type) order by ap.name)
+                  filter (where ap.id is not null),
+                  '[]'::json
+                ) as providers
+         from users u
+         left join user_identities ui on ui.user_id = u.id
+         left join auth_providers ap on ap.id = ui.provider_id
+         where u.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}
+         group by u.id
+         order by u.created_at asc, u.email asc
          limit $${params.length - 1} offset $${params.length}`,
         params,
       );
@@ -138,28 +174,71 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       const body = parseBody(createUserSchema, request.body);
       const projectId = request.auth!.projectId;
       const email = body.email.toLowerCase();
+
+      if (body.authType === "password" && (!body.password || body.password.length < 8)) {
+        throw badRequest("Password must be at least 8 characters");
+      }
+      if (body.authType === "sso" && !body.providerId) {
+        throw badRequest("Select an authentication provider for SSO users");
+      }
+
       try {
-        const row = await withTransaction(async (client) => {
+        const result = await withTransaction(async (client) => {
           if (body.role === "admin") await lockAdminUsers(projectId, client);
-          return one<AdminUserRow>(
+
+          let provider: LinkedProviderSummary | null = null;
+          if (body.authType === "sso" && body.providerId) {
+            provider = await one<LinkedProviderSummary>(
+              "select id, name, type from auth_providers where id = $1 and project_id = $2",
+              [body.providerId, projectId],
+              client,
+            );
+            if (!provider) {
+              throw badRequest("Selected authentication provider was not found in this project");
+            }
+          }
+
+          const passwordHash =
+            body.authType === "sso"
+              ? `sso:${randomBytes(32).toString("base64url")}`
+              : hashPassword(body.password!);
+
+          const row = await one<AdminUserRow>(
             `insert into users (project_id, email, password_hash, display_name, role)
              values ($1,$2,$3,$4,$5)
-             returning id, email, display_name, role, created_at, last_login_at`,
-            [projectId, email, hashPassword(body.password), body.displayName, body.role],
+             returning id, email, display_name, role, created_at, last_login_at,
+                       totp_enabled, (password_hash like 'sso:%') as sso_only`,
+            [projectId, email, passwordHash, body.displayName, body.role],
             client,
           );
+          if (!row) throw badRequest("Could not create user");
+
+          if (provider && body.subject) {
+            await query(
+              `insert into user_identities (provider_id, subject, user_id, email)
+               values ($1,$2,$3,$4)
+               on conflict (provider_id, subject) do update set user_id = excluded.user_id, email = excluded.email`,
+              [provider.id, body.subject, row.id, email],
+              client,
+            );
+            row.providers = [provider];
+          } else {
+            row.providers = [];
+          }
+
+          return row;
         });
-        if (!row) throw badRequest("Could not create user");
+
         await audit({
           projectId,
           userId: request.auth!.userId,
           action: "user.created",
           targetType: "user",
-          targetId: row.id,
-          detail: { email, role: body.role },
+          targetId: result.id,
+          detail: { email, role: body.role, authType: body.authType, providerId: body.providerId ?? null },
         });
         reply.code(201);
-        return userDto(row);
+        return userDto(result);
       } catch (error) {
         if ((error as { code?: string }).code === "23505") throw badRequest("A user with this email already exists");
         throw error;

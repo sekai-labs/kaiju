@@ -16,7 +16,6 @@ interface NavItem {
 interface NavGroup {
   id: string;
   label: string;
-  icon: IconName;
   items: NavItem[];
 }
 
@@ -24,7 +23,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     id: "operate",
     label: "Operate",
-    icon: "play",
     items: [
       { to: "/runs", label: "Runs", icon: "runs" },
       { to: "/plans", label: "Plans", icon: "plans" },
@@ -35,7 +33,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     id: "build",
     label: "Build",
-    icon: "flask",
     items: [
       { to: "/import", label: "Import", icon: "upload" },
       { to: "/data", label: "Data", icon: "grid" },
@@ -45,7 +42,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     id: "infrastructure",
     label: "Infrastructure",
-    icon: "agents",
     items: [
       { to: "/agents", label: "Agents", icon: "agents" },
       { to: "/schedules", label: "Schedules", icon: "clock" },
@@ -55,7 +51,6 @@ const NAV_GROUPS: NavGroup[] = [
   {
     id: "account",
     label: "Account",
-    icon: "settings",
     items: [
       { to: "/settings", label: "Settings", icon: "settings" },
       { to: "/admin", label: "Admin", icon: "shield", adminOnly: true },
@@ -63,7 +58,7 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const COLLAPSE_STORAGE_KEY = "kaiju.nav.collapsed";
+const NAV_OPEN_STORAGE_KEY = "kaiju.nav.open";
 
 function itemMatches(pathname: string, item: NavItem): boolean {
   return [item.to, ...(item.match ?? [])].some(
@@ -75,39 +70,19 @@ function groupForPath(pathname: string): NavGroup | undefined {
   return NAV_GROUPS.find((group) => group.items.some((item) => itemMatches(pathname, item)));
 }
 
-function readCollapsedState(): Record<string, boolean> | null {
+function readSidebarOpen(): boolean {
   try {
-    const raw = window.localStorage.getItem(COLLAPSE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return null;
-    return Object.fromEntries(
-      Object.entries(parsed as Record<string, unknown>).filter(([, value]) => typeof value === "boolean"),
-    ) as Record<string, boolean>;
+    const raw = window.localStorage.getItem(NAV_OPEN_STORAGE_KEY);
+    if (raw === "false") return false;
+    return true;
   } catch {
-    return null;
+    return true;
   }
-}
-
-function useNarrowNav(): boolean {
-  const query = "(max-width: 1180px)";
-  const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);
-
-  useEffect(() => {
-    const media = window.matchMedia(query);
-    const onChange = () => setNarrow(media.matches);
-    onChange();
-    media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
-  }, []);
-
-  return narrow;
 }
 
 export function AppShell() {
   const { user, project, logout } = useAuth();
   const location = useLocation();
-  const narrow = useNarrowNav();
   const visibleGroups = useMemo(
     () =>
       NAV_GROUPS.map((group) => ({
@@ -117,53 +92,23 @@ export function AppShell() {
     [user?.role],
   );
 
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
-    const active = groupForPath(location.pathname);
-    const stored = readCollapsedState();
-    // Wide navigation remembers the user's expanded sections; active routes open their section.
-    const initial =
-      stored ??
-      Object.fromEntries(NAV_GROUPS.map((group) => [group.id, group.id !== active?.id]));
-    return active ? { ...initial, [active.id]: false } : initial;
-  });
-  const [narrowOpen, setNarrowOpen] = useState<Record<string, boolean>>(() => {
-    const active = groupForPath(location.pathname);
-    return active ? { [active.id]: true } : {};
-  });
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(readSidebarOpen);
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(collapsed));
+      window.localStorage.setItem(NAV_OPEN_STORAGE_KEY, String(sidebarOpen));
     } catch {
-      // Storage can be unavailable in private/embedded contexts; collapsing is still in-memory.
+      // Storage can be unavailable in private/embedded contexts; toggle state remains in-memory.
     }
-  }, [collapsed]);
-
-  useEffect(() => {
-    const active = groupForPath(location.pathname);
-    if (!active) return;
-    if (narrow) {
-      setNarrowOpen((current) => current[active.id] ? current : { ...current, [active.id]: true });
-    } else {
-      setCollapsed((current) => current[active.id] ? { ...current, [active.id]: false } : current);
-    }
-  }, [location.pathname, narrow]);
+  }, [sidebarOpen]);
 
   const activeGroup = groupForPath(location.pathname);
   const activeItem = activeGroup?.items.find((item) => itemMatches(location.pathname, item));
   // Nested settings routes keep the Settings label; the page itself identifies the section.
   const section = activeItem?.label ?? "kaiju";
 
-  function toggleGroup(id: string) {
-    if (narrow) {
-      setNarrowOpen((current) => ({ ...current, [id]: !current[id] }));
-      return;
-    }
-    setCollapsed((current) => ({ ...current, [id]: !current[id] }));
-  }
-
   return (
-    <div className="app-shell">
+    <div className={classNames("app-shell", !sidebarOpen && "app-shell-collapsed")}>
       <a className="skip-link" href="#main">
         Skip to content
       </a>
@@ -183,78 +128,28 @@ export function AppShell() {
         </div>
 
         <nav className="nav flex-1 min-h-0 overflow-y-auto pr-0.5" aria-label="Primary">
-          {visibleGroups.map((group) => {
-            const groupActive = activeGroup?.id === group.id;
-            const open = narrow ? Boolean(narrowOpen[group.id]) : !collapsed[group.id];
-            return (
-              <div key={group.id} className="flex flex-col gap-0.5">
-                {narrow ? (
-                  <button
-                    type="button"
-                    className={classNames(
-                      "flex w-full cursor-pointer items-center justify-center rounded-sm px-0 py-2 transition-colors hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400",
-                      groupActive ? "text-amber-400" : "text-slate-500 hover:text-slate-200",
-                    )}
-                    aria-expanded={open}
-                    aria-controls={`nav-group-${group.id}`}
-                    aria-label={`${open ? "Collapse" : "Expand"} ${group.label} section`}
-                    title={`${open ? "Collapse" : "Expand"} ${group.label}`}
-                    onClick={() => toggleGroup(group.id)}
-                  >
-                    <span className="relative flex items-center justify-center">
-                      <Icon name={group.icon} size={17} />
-                      <Icon
-                        name={open ? "chevronDown" : "chevronRight"}
-                        size={9}
-                        className="absolute -bottom-1 -right-1 text-slate-500"
-                      />
-                    </span>
-                  </button>
-                ) : groupActive ? (
-                  <div className="flex items-center justify-between px-2.5 pb-1 pt-2 font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-amber-400">
-                    <span>{group.label}</span>
-                    <span className="h-1 w-1 rounded-full bg-amber-400" aria-hidden="true" />
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-sm px-2.5 pb-1 pt-2 text-left font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-slate-500 transition-colors hover:text-slate-300"
-                    aria-expanded={open}
-                    aria-controls={`nav-group-${group.id}`}
-                    title={`${open ? "Collapse" : "Expand"} ${group.label}`}
-                    onClick={() => toggleGroup(group.id)}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <span>{group.label}</span>
-                      {!open && <span className="font-mono text-[9px] font-normal tracking-normal text-slate-600">{group.items.length}</span>}
-                    </span>
-                    <Icon name={open ? "chevronDown" : "chevronRight"} size={12} />
-                  </button>
-                )}
-                {open && (
-                  <div id={`nav-group-${group.id}`} className="flex flex-col gap-0.5">
-                    {group.items.map((item) => (
-                      <NavLink
-                        key={item.to}
-                        to={item.to}
-                        className={({ isActive }) =>
-                          classNames(
-                            "nav-item",
-                            (isActive || itemMatches(location.pathname, item)) && "nav-item-active",
-                          )
-                        }
-                        title={item.label}
-                        aria-label={item.label}
-                      >
-                        <Icon name={item.icon} size={17} />
-                        <span className="nav-label">{item.label}</span>
-                      </NavLink>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          {visibleGroups.map((group) => (
+            <div key={group.id} className="flex flex-col gap-0.5">
+              <div className="nav-section-label">{group.label}</div>
+              {group.items.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  className={({ isActive }) =>
+                    classNames(
+                      "nav-item",
+                      (isActive || itemMatches(location.pathname, item)) && "nav-item-active",
+                    )
+                  }
+                  title={item.label}
+                  aria-label={item.label}
+                >
+                  <Icon name={item.icon} size={17} />
+                  <span className="nav-label">{item.label}</span>
+                </NavLink>
+              ))}
+            </div>
+          ))}
         </nav>
 
         <div className="sidebar-foot">
@@ -280,6 +175,16 @@ export function AppShell() {
       <div className="workarea">
         <header className="topbar">
           <div className="topbar-title">
+            <button
+              type="button"
+              className="icon-btn nav-toggle-btn"
+              onClick={() => setSidebarOpen((open) => !open)}
+              aria-expanded={sidebarOpen}
+              aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
+              title={sidebarOpen ? "Close navigation" : "Open navigation"}
+            >
+              <Icon name="sidebar" size={16} />
+            </button>
             <span className="topbar-section">{section}</span>
           </div>
           <div className="topbar-right">

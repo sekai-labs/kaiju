@@ -8,8 +8,10 @@ interface AuthContextValue {
   status: AuthStatus;
   user: User | null;
   project: ProjectSummary | null;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<{ requiresTotp: true; challengeToken: string } | { requiresTotp: false }>;
+  verifyTotp: (challengeToken: string, code: string) => Promise<void>;
   loginWithToken: (token: string) => Promise<void>;
+  refreshUser: () => Promise<void>;
   logout: () => void;
 }
 
@@ -61,43 +63,63 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, [token, logout]);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const response = await api.login(email, password);
-    setToken(response.token);
-    setTokenState(response.token);
-    setUser(response.user);
-    setStatus("authenticated");
-    try {
-      const me = await api.me();
-      setUser(me.user ?? response.user);
-      setProject(me.project);
-    } catch {
-      // The token is valid; project details will arrive on the next request.
+  const completeSession = useCallback(async (nextToken: string, fallbackUser?: User) => {
+    setToken(nextToken);
+    setTokenState(nextToken);
+    if (fallbackUser) {
+      setUser(fallbackUser);
+      setStatus("authenticated");
     }
-  }, []);
-
-  /** Complete an SSO sign-in with a token issued by the OAuth callback. */
-  const loginWithToken = useCallback(async (token: string) => {
-    setToken(token);
-    setTokenState(token);
     try {
       const me = await api.me();
       if (!me.user) {
         logout();
-        throw new Error("SSO token did not resolve to a user");
+        throw new Error("Token did not resolve to a user");
       }
       setUser(me.user);
       setProject(me.project);
       setStatus("authenticated");
     } catch (error) {
-      logout();
-      throw error;
+      if (!fallbackUser) {
+        logout();
+        throw error;
+      }
     }
   }, [logout]);
 
+  const login = useCallback(async (email: string, password: string) => {
+    const response = await api.login(email, password);
+    if ("requiresTotp" in response && response.requiresTotp) {
+      return { requiresTotp: true as const, challengeToken: response.challengeToken };
+    }
+    if (!("token" in response)) {
+      throw new Error("Unexpected login response");
+    }
+    await completeSession(response.token, response.user);
+    return { requiresTotp: false as const };
+  }, [completeSession]);
+
+  const verifyTotp = useCallback(async (challengeToken: string, code: string) => {
+    const response = await api.verifyTotpLogin(challengeToken, code);
+    await completeSession(response.token, response.user);
+  }, [completeSession]);
+
+  /** Complete an SSO sign-in with a token issued by the OAuth callback. */
+  const loginWithToken = useCallback(async (nextToken: string) => {
+    await completeSession(nextToken);
+  }, [completeSession]);
+
+  const refreshUser = useCallback(async () => {
+    const me = await api.me();
+    if (me.user) {
+      setUser(me.user);
+      setProject(me.project);
+    }
+  }, []);
+
   const value = useMemo(
-    () => ({ status, user, project, login, loginWithToken, logout }),
-    [status, user, project, login, loginWithToken, logout],
+    () => ({ status, user, project, login, verifyTotp, loginWithToken, refreshUser, logout }),
+    [status, user, project, login, verifyTotp, loginWithToken, refreshUser, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

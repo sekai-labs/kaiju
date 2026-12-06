@@ -9,6 +9,7 @@ import type {
   AuthProviderType,
   DefaultRole,
   Paginated,
+  TotpSetupResponse,
   User,
 } from "../api/types";
 import { useResource } from "../hooks/useResource";
@@ -127,7 +128,7 @@ interface PasswordChangeResponse {
 }
 
 export function SettingsPage() {
-  const { user, project } = useAuth();
+  const { user, project, refreshUser } = useAuth();
   const isAdmin = user?.role === "admin";
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -172,6 +173,14 @@ export function SettingsPage() {
   const [savingPassword, setSavingPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<unknown>(null);
   const [passwordInfo, setPasswordInfo] = useState<string | null>(null);
+
+  const [totpSetup, setTotpSetup] = useState<TotpSetupResponse | null>(null);
+  const [totpCode, setTotpCode] = useState("");
+  const [totpDisableOpen, setTotpDisableOpen] = useState(false);
+  const [totpBusy, setTotpBusy] = useState(false);
+  const [totpError, setTotpError] = useState<unknown>(null);
+  const [totpInfo, setTotpInfo] = useState<string | null>(null);
+  const [totpCopied, setTotpCopied] = useState(false);
 
   const [killSwitch, setKillSwitch] = useState(false);
   const [approvalThreshold, setApprovalThreshold] = useState(100);
@@ -379,6 +388,69 @@ export function SettingsPage() {
       setPasswordError(cause);
     } finally {
       setSavingPassword(false);
+    }
+  }
+
+  async function startTotpSetup() {
+    setTotpBusy(true);
+    setTotpError(null);
+    setTotpInfo(null);
+    try {
+      const setup = await api.setupTotp();
+      setTotpSetup(setup);
+      setTotpCode("");
+      setTotpCopied(false);
+    } catch (cause) {
+      setTotpError(cause);
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function confirmEnableTotp(event: FormEvent) {
+    event.preventDefault();
+    setTotpBusy(true);
+    setTotpError(null);
+    setTotpInfo(null);
+    try {
+      await api.enableTotp(totpCode.trim());
+      await refreshUser();
+      setTotpSetup(null);
+      setTotpCode("");
+      setTotpInfo("Two-factor authentication is now enabled for your account.");
+    } catch (cause) {
+      setTotpError(cause);
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function confirmDisableTotp(event: FormEvent) {
+    event.preventDefault();
+    setTotpBusy(true);
+    setTotpError(null);
+    setTotpInfo(null);
+    try {
+      await api.disableTotp(totpCode.trim());
+      await refreshUser();
+      setTotpDisableOpen(false);
+      setTotpCode("");
+      setTotpInfo("Two-factor authentication has been turned off.");
+    } catch (cause) {
+      setTotpError(cause);
+    } finally {
+      setTotpBusy(false);
+    }
+  }
+
+  async function copyTotpSecret() {
+    if (!totpSetup) return;
+    try {
+      await navigator.clipboard.writeText(totpSetup.secret);
+      setTotpCopied(true);
+      setTimeout(() => setTotpCopied(false), 2000);
+    } catch {
+      // Clipboard may be unavailable in non-HTTPS contexts.
     }
   }
 
@@ -639,7 +711,7 @@ export function SettingsPage() {
                         Sign-in method
                       </dt>
                       <dd className="mt-0.5 text-sm text-[var(--text-2)]">
-                        Password or a configured SSO provider
+                        {user?.hasPassword === false ? "Configured SSO provider" : "Password or configured SSO provider"}
                       </dd>
                     </div>
                     <div>
@@ -658,15 +730,179 @@ export function SettingsPage() {
                     </div>
                     <div>
                       <dt className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-3)]">
-                        Session
+                        Two-factor (TOTP)
                       </dt>
-                      <dd className="mt-0.5 text-sm text-[var(--text-2)]">
-                        Bearer token stored in this browser
+                      <dd className="mt-0.5">
+                        <Badge tone={user?.totpEnabled ? "good" : "neutral"}>
+                          {user?.totpEnabled ? "Enabled" : "Disabled"}
+                        </Badge>
                       </dd>
                     </div>
                   </dl>
+
+                  <div className="mt-4 border-t border-[var(--line)] pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-semibold text-[var(--text)]">Two-factor authentication (TOTP)</h3>
+                        <p className="text-xs text-[var(--text-3)]">
+                          Require a 6-digit code from an authenticator app whenever you sign in.
+                        </p>
+                      </div>
+                      {user?.totpEnabled ? (
+                        !totpDisableOpen && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setTotpDisableOpen(true);
+                              setTotpCode("");
+                              setTotpError(null);
+                            }}
+                          >
+                            Turn off TOTP
+                          </Button>
+                        )
+                      ) : (
+                        !totpSetup && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={totpBusy}
+                            icon={<Icon name="shield" size={14} />}
+                            onClick={() => void startTotpSetup()}
+                          >
+                            Enable TOTP
+                          </Button>
+                        )
+                      )}
+                    </div>
+
+                    <div className="settings-form mt-3">
+                      {totpError !== null && <FormError>{errorMessage(totpError)}</FormError>}
+                      {totpInfo && <InlineNotice tone="good">{totpInfo}</InlineNotice>}
+
+                      {!user?.totpEnabled && totpSetup && (
+                        <form
+                          className="space-y-3 rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] p-3"
+                          onSubmit={confirmEnableTotp}
+                        >
+                          <p className="text-xs text-[var(--text-2)]">
+                            Add this account to your authenticator app (Google Authenticator, 1Password, Authy) using the setup key below, then enter the 6-digit code to enable TOTP.
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--line)] bg-[var(--surface)] px-3 py-2">
+                            <code className="mono flex-1 break-all text-xs text-[var(--text)]">
+                              {totpSetup.secret}
+                            </code>
+                            <Button type="button" size="sm" variant="ghost" onClick={() => void copyTotpSecret()}>
+                              {totpCopied ? "Copied" : "Copy key"}
+                            </Button>
+                          </div>
+                          <details className="text-xs text-[var(--text-3)]">
+                            <summary className="cursor-pointer hover:text-[var(--text-2)]">Show otpauth:// URI</summary>
+                            <p className="mono mt-1 break-all text-[11px] text-[var(--text-2)]">
+                              {totpSetup.otpauthUri}
+                            </p>
+                          </details>
+                          <div className="form-grid form-grid-2 items-end">
+                            <Field label="Verification code" htmlFor="totp-enable-code" required>
+                              <Input
+                                id="totp-enable-code"
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                value={totpCode}
+                                onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, ""))}
+                                placeholder="000000"
+                                required
+                                disabled={totpBusy}
+                              />
+                            </Field>
+                            <div className="form-actions">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                onClick={() => {
+                                  setTotpSetup(null);
+                                  setTotpCode("");
+                                  setTotpError(null);
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                type="submit"
+                                variant="primary"
+                                loading={totpBusy}
+                                disabled={totpCode.trim().length !== 6}
+                                icon={<Icon name="check" size={14} />}
+                              >
+                                Verify and enable
+                              </Button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+
+                      {user?.totpEnabled && totpDisableOpen && (
+                        <form
+                          className="space-y-3 rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] p-3"
+                          onSubmit={confirmDisableTotp}
+                        >
+                          <p className="text-xs text-[var(--text-2)]">
+                            Enter a current 6-digit code from your authenticator app to turn off two-factor authentication.
+                          </p>
+                          <div className="form-grid form-grid-2 items-end">
+                            <Field label="Current TOTP code" htmlFor="totp-disable-code" required>
+                              <Input
+                                id="totp-disable-code"
+                                type="text"
+                                inputMode="numeric"
+                                autoComplete="one-time-code"
+                                maxLength={6}
+                                value={totpCode}
+                                onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, ""))}
+                                placeholder="000000"
+                                required
+                                disabled={totpBusy}
+                              />
+                            </Field>
+                            <div className="form-actions">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                onClick={() => {
+                                  setTotpDisableOpen(false);
+                                  setTotpCode("");
+                                  setTotpError(null);
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                type="submit"
+                                variant="danger"
+                                loading={totpBusy}
+                                disabled={totpCode.trim().length !== 6}
+                              >
+                                Turn off TOTP
+                              </Button>
+                            </div>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="mt-4 border-t border-[var(--line)] pt-4">
                     <h3 className="text-sm font-semibold text-[var(--text)]">Change password</h3>
+                    {user?.hasPassword === false ? (
+                      <div className="mt-2">
+                        <InlineNotice tone="info">
+                          This account authenticates through an external SSO provider and does not have a local password.
+                        </InlineNotice>
+                      </div>
+                    ) : (
                     <form className="settings-form mt-2" onSubmit={changePassword}>
                       {passwordError !== null && <FormError>{errorMessage(passwordError)}</FormError>}
                       {passwordInfo && <InlineNotice tone="good">{passwordInfo}</InlineNotice>}
@@ -730,6 +966,7 @@ export function SettingsPage() {
                         sessions are not revoked by the current auth model; sign out on shared devices.
                       </InlineNotice>
                     </form>
+                    )}
                   </div>
                 </Panel>
               )}

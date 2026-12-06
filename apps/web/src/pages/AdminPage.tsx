@@ -28,7 +28,7 @@ import { Icon } from "../components/Icon";
 import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
-import { formatDateTime } from "../lib/format";
+import { classNames, formatDateTime, formatInt } from "../lib/format";
 
 type AdminSection = "overview" | "users" | "sso" | "config";
 
@@ -60,7 +60,10 @@ export function AdminPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [authType, setAuthType] = useState<"password" | "sso">("sso");
   const [password, setPassword] = useState("");
+  const [selectedProviderId, setSelectedProviderId] = useState("");
+  const [externalSubject, setExternalSubject] = useState("");
   const [role, setRole] = useState<"admin" | "member" | "viewer">("member");
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<unknown>(null);
@@ -102,17 +105,47 @@ export function AdminPage() {
     if (project?.name) setProjectName(project.name);
   }, [project?.name]);
 
+  useEffect(() => {
+    const items = providers.data?.items ?? [];
+    if (items.length > 0 && !items.some((p) => p.id === selectedProviderId)) {
+      setSelectedProviderId(items[0].id);
+    } else if (items.length === 0) {
+      setSelectedProviderId("");
+    }
+  }, [providers.data, selectedProviderId]);
+
   if (user?.role !== "admin") return <Navigate to="/runs" replace />;
+
+  function openCreateUserModal() {
+    const hasProviders = (providers.data?.items.length ?? 0) > 0;
+    setAuthType(hasProviders ? "sso" : "password");
+    setEmail("");
+    setDisplayName("");
+    setPassword("");
+    setExternalSubject("");
+    setRole("member");
+    setActionError(null);
+    setCreateOpen(true);
+  }
 
   async function createUser() {
     setBusy(true);
     setActionError(null);
     try {
-      await api.createAdminUser({ email: email.trim(), displayName: displayName.trim(), password, role });
+      await api.createAdminUser({
+        email: email.trim(),
+        displayName: displayName.trim(),
+        authType,
+        password: authType === "password" ? password : undefined,
+        providerId: authType === "sso" ? selectedProviderId : undefined,
+        subject: authType === "sso" && externalSubject.trim() ? externalSubject.trim() : undefined,
+        role,
+      });
       setCreateOpen(false);
       setEmail("");
       setDisplayName("");
       setPassword("");
+      setExternalSubject("");
       setRole("member");
       setInfo("User created.");
       users.reload();
@@ -270,44 +303,60 @@ export function AdminPage() {
     }
   }
 
+  const configuredProviders = providers.data?.items ?? [];
+  const canCreateUser =
+    Boolean(email.trim()) &&
+    Boolean(displayName.trim()) &&
+    (authType === "password" ? password.length >= 8 : Boolean(selectedProviderId));
+
   return (
     <div className="page">
       <PageHeader
         title="Administration"
-        eyebrow="Workspace root"
         description="Manage project users, identity providers, and the global guardrails that apply to every plan and run."
         actions={
-          <Link to="/settings?section=audit" className="btn btn-default btn-md">
+          <Link to="/settings?section=audit" className="btn btn-default btn-md" style={{ textDecoration: "none" }}>
             <Icon name="clock" size={14} />
             <span>Audit log</span>
           </Link>
         }
       />
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[210px_minmax(0,1fr)]">
-        <nav aria-label="Admin sections" className="rounded-xl border border-white/10 bg-slate-950/40 p-2">
-          <ul className="space-y-1">
-            {SECTIONS.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  onClick={() => setSection(item.id)}
-                  aria-current={section === item.id ? "page" : undefined}
-                  className={
-                    section === item.id
-                      ? "flex w-full items-center gap-2 rounded-lg bg-amber-400/10 px-3 py-2 text-left text-xs font-semibold text-amber-300"
-                      : "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs text-slate-400 hover:bg-white/5 hover:text-slate-200"
-                  }
-                >
-                  <Icon name={item.icon} size={15} />
-                  <span>{item.label}</span>
-                </button>
-              </li>
-            ))}
+      <div className="grid items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <nav
+          aria-label="Admin sections"
+          className="rounded-[var(--radius-lg)] border border-[var(--line)] bg-[var(--bg-elev)] p-2 lg:sticky lg:top-[calc(var(--topbar-h)+12px)]"
+        >
+          <div className="px-2 pb-1 pt-1 text-sm font-semibold text-[var(--text)]">Administration</div>
+          <p className="px-2 pb-1 pt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-3)]">
+            Workspace root
+          </p>
+          <ul className="space-y-0.5">
+            {SECTIONS.map((item) => {
+              const active = section === item.id;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSection(item.id)}
+                    aria-current={active ? "page" : undefined}
+                    className={classNames(
+                      "flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius)] border-0 px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                      active
+                        ? "bg-[var(--surface-3)] text-[var(--text)] shadow-[inset_2px_0_0_var(--accent)]"
+                        : "bg-transparent text-[var(--text-2)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]",
+                    )}
+                  >
+                    <Icon name={item.icon} size={15} />
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         </nav>
 
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-3">
           {actionError !== null && (
             <FormError>
               <p>{errorMessage(actionError)}</p>
@@ -316,22 +365,137 @@ export function AdminPage() {
           {info && <InlineNotice tone="good">{info}</InlineNotice>}
 
           {section === "overview" && (
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
-              {[
-                { label: "Users", value: overview.data?.users },
-                { label: "SSO providers", value: overview.data?.providers },
-                { label: "Plans", value: overview.data?.plans },
-                { label: "Runs", value: overview.data?.runs },
-                { label: "Agents online", value: overview.data?.agentsOnline },
-              ].map((card) => (
-                <div key={card.label} className="rounded-xl border border-white/10 bg-slate-950/40 p-4">
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-500">{card.label}</p>
-                  <p className="mt-1 font-mono text-2xl tabular-nums text-slate-100">
-                    {overview.loading && !overview.data ? "—" : card.value ?? 0}
-                  </p>
-                </div>
-              ))}
+            <div className="space-y-4">
               {overview.error !== null && <ErrorState error={overview.error} onRetry={overview.reload} />}
+              <div className="admin-metrics-grid" role="region" aria-label="Workspace overview metrics">
+                {(
+                  [
+                    {
+                      label: "Users",
+                      value: overview.data?.users,
+                      sub: "Project accounts",
+                      icon: "agents" as const,
+                      tone: "accent" as const,
+                      onClick: () => setSection("users"),
+                    },
+                    {
+                      label: "SSO providers",
+                      value: overview.data?.providers,
+                      sub: "Configured OAuth / OIDC",
+                      icon: "shield" as const,
+                      tone: (overview.data?.providers ?? 0) > 0 ? ("cyan" as const) : ("neutral" as const),
+                      onClick: () => setSection("sso"),
+                    },
+                    {
+                      label: "Plans",
+                      value: overview.data?.plans,
+                      sub: "Load test plans",
+                      icon: "plans" as const,
+                      tone: "neutral" as const,
+                      to: "/plans",
+                    },
+                    {
+                      label: "Runs",
+                      value: overview.data?.runs,
+                      sub: "Executed runs",
+                      icon: "runs" as const,
+                      tone: "neutral" as const,
+                      to: "/runs",
+                    },
+                    {
+                      label: "Agents online",
+                      value: overview.data?.agentsOnline,
+                      sub: "Connected workers",
+                      icon: "grid" as const,
+                      tone:
+                        overview.loading && !overview.data
+                          ? ("neutral" as const)
+                          : (overview.data?.agentsOnline ?? 0) > 0
+                            ? ("good" as const)
+                            : ("warn" as const),
+                      to: "/agents",
+                    },
+                  ] as const
+                ).map((card) => {
+                  const toneClass = card.tone !== "neutral" ? `admin-metric-${card.tone}` : "";
+                  const content = (
+                    <>
+                      <div className="admin-metric-head">
+                        <span className="admin-metric-label">{card.label}</span>
+                        <span className="admin-metric-icon" aria-hidden="true">
+                          <Icon name={card.icon} size={13} />
+                        </span>
+                      </div>
+                      <div className="admin-metric-value">
+                        {overview.loading && !overview.data ? "—" : formatInt(card.value ?? 0)}
+                      </div>
+                      <div className="admin-metric-foot">
+                        <span className="admin-metric-sub">{card.sub}</span>
+                        <Icon name="chevronRight" size={12} className="admin-metric-arrow" aria-hidden="true" />
+                      </div>
+                    </>
+                  );
+                  return "to" in card && card.to ? (
+                    <Link key={card.label} to={card.to} className={classNames("admin-metric-card", toneClass)}>
+                      {content}
+                    </Link>
+                  ) : (
+                    <button
+                      key={card.label}
+                      type="button"
+                      onClick={card.onClick}
+                      className={classNames("admin-metric-card", toneClass)}
+                    >
+                      {content}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <Panel
+                title="Guardrails & project caps"
+                subtitle="Active runtime limits enforced across every plan, suite, and campaign."
+                actions={
+                  <Button size="sm" variant="ghost" icon={<Icon name="settings" size={14} />} onClick={() => setSection("config")}>
+                    Configure
+                  </Button>
+                }
+              >
+                {settings.loading && !settings.data ? (
+                  <LoadingBlock rows={2} compact />
+                ) : settings.data ? (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                    <div className="rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2.5">
+                      <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--text-3)]">Kill switch</div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <Badge tone={settings.data.killSwitch ? "bad" : "good"}>
+                          {settings.data.killSwitch ? "Armed (blocking runs)" : "Disarmed"}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2.5">
+                      <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--text-3)]">Target allowlist</div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <Badge tone={settings.data.allowlistEnforced ? "good" : "warn"}>
+                          {settings.data.allowlistEnforced ? "Enforced" : "Open"}
+                        </Badge>
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2.5">
+                      <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--text-3)]">Approval threshold</div>
+                      <div className="mt-1 font-mono text-sm font-semibold tabular-nums text-[var(--text)]">
+                        {formatInt(settings.data.approvalVuThreshold)} VUs
+                      </div>
+                    </div>
+                    <div className="rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] px-3 py-2.5">
+                      <div className="font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--text-3)]">Project caps</div>
+                      <div className="mt-1 font-mono text-xs tabular-nums text-[var(--text-2)]">
+                        {formatInt(settings.data.project.maxVus)} VUs · {formatInt(settings.data.project.maxDurationSeconds)}s · {formatInt(settings.data.project.maxRatePerSecond)}/s
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </Panel>
             </div>
           )}
 
@@ -340,13 +504,13 @@ export function AdminPage() {
               title="Project users"
               subtitle="Roles apply immediately. The API re-reads the user record on every request, so demotions and deletions invalidate existing sessions."
               actions={
-                <Button variant="primary" size="sm" icon={<Icon name="plus" size={14} />} onClick={() => setCreateOpen(true)}>
+                <Button variant="primary" size="sm" icon={<Icon name="plus" size={14} />} onClick={openCreateUserModal}>
                   Add user
                 </Button>
               }
             >
               {users.error !== null && <ErrorState error={users.error} onRetry={users.reload} />}
-              <div className="mb-3">
+              <div className="table-toolbar mb-3">
                 <Input
                   value={userQuery}
                   onChange={(event) => setUserQuery(event.target.value)}
@@ -367,27 +531,43 @@ export function AdminPage() {
                   }
                 />
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[720px] text-left text-xs">
-                    <thead className="text-[10px] uppercase tracking-[0.12em] text-slate-500">
+                <div className="table-scroll">
+                  <table className="data-table">
+                    <thead>
                       <tr>
-                        <th className="px-2 py-2 font-medium">User</th>
-                        <th className="px-2 py-2 font-medium">Role</th>
-                        <th className="px-2 py-2 font-medium">Created</th>
-                        <th className="px-2 py-2 font-medium">Last login</th>
-                        <th className="px-2 py-2 text-right font-medium">Action</th>
+                        <th>User</th>
+                        <th>Auth</th>
+                        <th>2FA</th>
+                        <th>Role</th>
+                        <th>Created</th>
+                        <th>Last login</th>
+                        <th className="num">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-white/5">
+                    <tbody>
                       {users.data?.items.map((item) => {
                         const self = item.id === user.id;
+                        const providerLabel =
+                          item.providers && item.providers.length > 0
+                            ? item.providers.map((p) => p.name).join(", ")
+                            : item.authType === "sso"
+                              ? "SSO"
+                              : "Password";
                         return (
                           <tr key={item.id}>
-                            <td className="px-2 py-2">
-                              <p className="font-medium text-slate-100">{item.displayName ?? item.email}</p>
-                              <p className="text-[10px] text-slate-500">{item.email}</p>
+                            <td>
+                              <p className="cell-strong">{item.displayName ?? item.email}</p>
+                              <p className="text-[11px] text-[var(--text-3)]">{item.email}</p>
                             </td>
-                            <td className="px-2 py-2">
+                            <td>
+                              <Badge tone={item.authType === "sso" ? "info" : "neutral"}>{providerLabel}</Badge>
+                            </td>
+                            <td>
+                              <Badge tone={item.totpEnabled ? "good" : "neutral"}>
+                                {item.totpEnabled ? "TOTP" : "Off"}
+                              </Badge>
+                            </td>
+                            <td>
                               <Select
                                 value={item.role}
                                 disabled={self || busy}
@@ -398,13 +578,13 @@ export function AdminPage() {
                                 <option value="member">member</option>
                                 <option value="viewer">viewer</option>
                               </Select>
-                              {self && <p className="mt-1 text-[10px] text-slate-500">current account</p>}
+                              {self && <p className="mt-1 text-[10px] text-[var(--text-3)]">current account</p>}
                             </td>
-                            <td className="px-2 py-2 text-slate-400">{formatDateTime(item.createdAt)}</td>
-                            <td className="px-2 py-2 text-slate-400">
+                            <td className="mono text-xs">{formatDateTime(item.createdAt)}</td>
+                            <td className="mono text-xs">
                               {item.lastLoginAt ? formatDateTime(item.lastLoginAt) : "Never"}
                             </td>
-                            <td className="px-2 py-2 text-right">
+                            <td className="num">
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -446,7 +626,7 @@ export function AdminPage() {
               {providers.error !== null && <ErrorState error={providers.error} onRetry={providers.reload} />}
               {providers.loading && !providers.data ? (
                 <LoadingBlock rows={3} compact />
-              ) : (providers.data?.items.length ?? 0) === 0 ? (
+              ) : configuredProviders.length === 0 ? (
                 <EmptyState
                   icon={<Icon name="shield" size={24} />}
                   title="No identity providers"
@@ -454,15 +634,20 @@ export function AdminPage() {
                 />
               ) : (
                 <ul className="space-y-2">
-                  {providers.data?.items.map((provider) => (
-                    <li key={provider.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-slate-950/40 p-3">
+                  {configuredProviders.map((provider) => (
+                    <li
+                      key={provider.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--line)] bg-[var(--bg-elev)] p-3"
+                    >
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-sm font-medium text-slate-100">{provider.name}</p>
-                          <Badge tone={provider.enabled ? "good" : "neutral"}>{provider.enabled ? "enabled" : "disabled"}</Badge>
+                          <p className="text-sm font-medium text-[var(--text)]">{provider.name}</p>
+                          <Badge tone={provider.enabled ? "good" : "neutral"}>
+                            {provider.enabled ? "enabled" : "disabled"}
+                          </Badge>
                           <Badge tone="neutral">{provider.type}</Badge>
                         </div>
-                        <p className="mt-1 truncate font-mono text-[10px] text-slate-500">{provider.redirectUrl}</p>
+                        <p className="mt-1 truncate font-mono text-[11px] text-[var(--text-3)]">{provider.redirectUrl}</p>
                       </div>
                       <div className="flex items-center gap-2">
                         <Button size="sm" variant="ghost" onClick={() => startEditProvider(provider)}>Edit</Button>
@@ -483,8 +668,8 @@ export function AdminPage() {
               {settings.loading && !settings.data ? (
                 <LoadingBlock rows={5} />
               ) : (
-                <div className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div className="settings-form">
+                  <div className="form-grid form-grid-3">
                     <Field label="Kill switch" hint="Blocks every new run immediately.">
                       <Checkbox label="Enabled" checked={killSwitch} onChange={setKillSwitch} />
                     </Field>
@@ -501,7 +686,7 @@ export function AdminPage() {
                       <Checkbox label="Enforced" checked={allowlistEnforced} onChange={setAllowlistEnforced} />
                     </Field>
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+                  <div className="form-grid form-grid-4">
                     <Field label="Project name" htmlFor="admin-project-name">
                       <Input id="admin-project-name" value={projectName} onChange={(event) => setProjectName(event.target.value)} />
                     </Field>
@@ -515,7 +700,7 @@ export function AdminPage() {
                       <Input id="admin-max-rate" type="number" min={1} value={maxRate} onChange={(event) => setMaxRate(Number(event.target.value))} />
                     </Field>
                   </div>
-                  <div className="flex justify-end">
+                  <div className="form-actions">
                     <Button variant="primary" loading={busy} onClick={() => void saveConfig()} icon={<Icon name="check" size={14} />}>
                       Save root config
                     </Button>
@@ -537,7 +722,7 @@ export function AdminPage() {
             <Button
               variant="primary"
               loading={busy}
-              disabled={!email.trim() || !displayName.trim() || password.length < 8}
+              disabled={!canCreateUser}
               onClick={() => void createUser()}
             >
               Create user
@@ -545,22 +730,25 @@ export function AdminPage() {
           </>
         }
       >
-        <div className="space-y-3">
-          <Field label="Email" htmlFor="admin-user-email" required>
-            <Input id="admin-user-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
-          </Field>
-          <Field label="Display name" htmlFor="admin-user-name" required>
-            <Input id="admin-user-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
-          </Field>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <Field label="Password" htmlFor="admin-user-password" hint="At least 8 characters." required>
-              <Input
-                id="admin-user-password"
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
+        <div className="settings-form">
+          <div className="form-grid form-grid-2">
+            <Field label="Email" htmlFor="admin-user-email" required>
+              <Input id="admin-user-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} />
+            </Field>
+            <Field label="Display name" htmlFor="admin-user-name" required>
+              <Input id="admin-user-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+            </Field>
+          </div>
+          <div className="form-grid form-grid-2">
+            <Field label="Sign-in method" htmlFor="admin-user-auth-type">
+              <Select
+                id="admin-user-auth-type"
+                value={authType}
+                onChange={(event) => setAuthType(event.target.value as "password" | "sso")}
+              >
+                <option value="sso">SSO / OAuth provider</option>
+                <option value="password">Password</option>
+              </Select>
             </Field>
             <Field label="Role" htmlFor="admin-user-role">
               <Select id="admin-user-role" value={role} onChange={(event) => setRole(event.target.value as "admin" | "member" | "viewer")}>
@@ -570,8 +758,57 @@ export function AdminPage() {
               </Select>
             </Field>
           </div>
-          <p className="text-xs text-slate-500">
-            The password is hashed before storage. No invitation email is sent; share the credential through your normal secure channel.
+
+          {authType === "sso" ? (
+            configuredProviders.length === 0 ? (
+              <InlineNotice tone="warn">
+                No identity providers are configured yet. Add a provider under Single sign-on first, or switch sign-in method to Password.
+              </InlineNotice>
+            ) : (
+              <div className="form-grid form-grid-2">
+                <Field label="Auth provider" htmlFor="admin-user-provider" required>
+                  <Select
+                    id="admin-user-provider"
+                    value={selectedProviderId}
+                    onChange={(event) => setSelectedProviderId(event.target.value)}
+                  >
+                    {configuredProviders.map((provider) => (
+                      <option key={provider.id} value={provider.id}>
+                        {provider.name} ({provider.type})
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field
+                  label="External subject ID"
+                  htmlFor="admin-user-subject"
+                  hint="Optional. Leave blank to link automatically by email on first sign-in."
+                >
+                  <Input
+                    id="admin-user-subject"
+                    value={externalSubject}
+                    onChange={(event) => setExternalSubject(event.target.value)}
+                    placeholder="sub / provider user ID"
+                  />
+                </Field>
+              </div>
+            )
+          ) : (
+            <Field label="Password" htmlFor="admin-user-password" hint="At least 8 characters." required>
+              <Input
+                id="admin-user-password"
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </Field>
+          )}
+
+          <p className="text-xs text-[var(--text-3)]">
+            {authType === "sso"
+              ? "Password sign-in is disabled for SSO users. They authenticate through the selected OAuth/OIDC provider."
+              : "The password is hashed before storage. No invitation email is sent; share the credential through your normal secure channel."}
           </p>
         </div>
       </Modal>

@@ -20,12 +20,15 @@ function ssoErrorMessage(code: string): string {
 }
 
 export function LoginPage() {
-  const { login, loginWithToken } = useAuth();
+  const { login, verifyTotp, loginWithToken } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/runs";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [totpChallenge, setTotpChallenge] = useState<string | null>(null);
+  const [totpReturnTo, setTotpReturnTo] = useState<string | null>(null);
+  const [totpCode, setTotpCode] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [submitting, setSubmitting] = useState(false);
   const [completing, setCompleting] = useState(false);
@@ -34,12 +37,16 @@ export function LoginPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const token = params.get("token");
+    const challenge = params.get("totpChallenge");
     const oauthError = params.get("error");
     const returnTo = params.get("returnTo");
-    if (token || oauthError) {
+    if (token || challenge || oauthError) {
       window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
     }
-    if (token) {
+    if (challenge) {
+      setTotpChallenge(challenge);
+      setTotpReturnTo(returnTo);
+    } else if (token) {
       setCompleting(true);
       loginWithToken(token)
         .then(() => {
@@ -71,7 +78,20 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await login(email.trim(), password);
+      if (totpChallenge) {
+        await verifyTotp(totpChallenge, totpCode.trim());
+        const target =
+          totpReturnTo && totpReturnTo.startsWith("/") && !totpReturnTo.startsWith("//") ? totpReturnTo : from;
+        navigate(target, { replace: true });
+        return;
+      }
+      const result = await login(email.trim(), password);
+      if (result.requiresTotp) {
+        setTotpChallenge(result.challengeToken);
+        setTotpReturnTo(from);
+        setTotpCode("");
+        return;
+      }
       navigate(from, { replace: true });
     } catch (cause) {
       setError(cause);
@@ -114,9 +134,13 @@ export function LoginPage() {
       <section className="login-panel">
         <form className="login-form" onSubmit={onSubmit} noValidate>
           <header className="login-form-head">
-            <p className="eyebrow">Operator access</p>
-            <h2>Sign in</h2>
-            <p className="muted">Authenticate against the kaiju API to open the control plane.</p>
+            <p className="eyebrow">{totpChallenge ? "Two-factor verification" : "Operator access"}</p>
+            <h2>{totpChallenge ? "Enter authenticator code" : "Sign in"}</h2>
+            <p className="muted">
+              {totpChallenge
+                ? "Enter the 6-digit TOTP code from your authenticator app to finish signing in."
+                : "Authenticate against the kaiju API to open the control plane."}
+            </p>
           </header>
 
           {error !== null && (
@@ -128,61 +152,106 @@ export function LoginPage() {
 
           {completing && <p className="muted login-completing" role="status">Completing single sign-on…</p>}
 
-          {providers.length > 0 && (
-            <div className="login-providers">
-              {providers.map((provider) => (
-                <a
-                  key={provider.id}
-                  className="btn btn-default btn-md login-provider"
-                  href={`/api/auth/oauth/${provider.id}/start?return_to=${encodeURIComponent(from)}`}
-                >
-                  <span className={`provider-glyph provider-glyph-${provider.type}`} aria-hidden="true">
-                    {provider.type === "google" ? "G" : provider.type === "github" ? "GH" : "SSO"}
-                  </span>
-                  <span>Continue with {provider.name}</span>
-                </a>
-              ))}
-              <div className="login-divider" aria-hidden="true"><span>or use email</span></div>
-            </div>
+          {totpChallenge ? (
+            <>
+              <Field label="Verification code" htmlFor="totp-code" required>
+                <Input
+                  id="totp-code"
+                  name="totpCode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={totpCode}
+                  onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, ""))}
+                  placeholder="000000"
+                  required
+                  autoFocus
+                />
+              </Field>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={submitting}
+                icon={submitting ? undefined : <Icon name="chevronRight" size={15} />}
+                className="login-submit"
+                disabled={totpCode.trim().length !== 6 || completing}
+              >
+                Verify and sign in
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                className="login-submit"
+                onClick={() => {
+                  setTotpChallenge(null);
+                  setTotpReturnTo(null);
+                  setTotpCode("");
+                  setError(null);
+                }}
+              >
+                Back to sign in
+              </Button>
+            </>
+          ) : (
+            <>
+              {providers.length > 0 && (
+                <div className="login-providers">
+                  {providers.map((provider) => (
+                    <a
+                      key={provider.id}
+                      className="btn btn-default btn-md login-provider"
+                      href={`/api/auth/oauth/${provider.id}/start?return_to=${encodeURIComponent(from)}`}
+                    >
+                      <span className={`provider-glyph provider-glyph-${provider.type}`} aria-hidden="true">
+                        {provider.type === "google" ? "G" : provider.type === "github" ? "GH" : "SSO"}
+                      </span>
+                      <span>Continue with {provider.name}</span>
+                    </a>
+                  ))}
+                  <div className="login-divider" aria-hidden="true"><span>or use email</span></div>
+                </div>
+              )}
+
+              <Field label="Email" htmlFor="email" required>
+                <Input
+                  id="email"
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="operator@example.com"
+                  required
+                  autoFocus={providers.length === 0}
+                />
+              </Field>
+
+              <Field label="Password" htmlFor="password" required>
+                <Input
+                  id="password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="••••••••••••"
+                  required
+                />
+              </Field>
+
+              <Button
+                type="submit"
+                variant="primary"
+                loading={submitting}
+                icon={submitting ? undefined : <Icon name="chevronRight" size={15} />}
+                className="login-submit"
+                disabled={!email || !password || completing}
+              >
+                Open control plane
+              </Button>
+            </>
           )}
-
-          <Field label="Email" htmlFor="email" required>
-            <Input
-              id="email"
-              name="email"
-              type="email"
-              autoComplete="username"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="operator@example.com"
-              required
-              autoFocus={providers.length === 0}
-            />
-          </Field>
-
-          <Field label="Password" htmlFor="password" required>
-            <Input
-              id="password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="••••••••••••"
-              required
-            />
-          </Field>
-
-          <Button
-            type="submit"
-            variant="primary"
-            loading={submitting}
-            icon={submitting ? undefined : <Icon name="chevronRight" size={15} />}
-            className="login-submit"
-            disabled={!email || !password || completing}
-          >
-            Open control plane
-          </Button>
 
           <p className="login-fineprint">
             The JWT is kept in this browser only. All requests are scoped to your project.

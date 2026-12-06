@@ -41,6 +41,7 @@ interface UserRow {
   password_hash: string;
   display_name: string | null;
   role: string;
+  totp_enabled?: boolean;
 }
 
 interface OidcDiscovery {
@@ -147,6 +148,12 @@ function redirectUri(providerId: string): string {
 
 function loginRedirect(token: string, returnTo: string | null): string {
   const hash = new URLSearchParams({ token });
+  if (returnTo) hash.set("returnTo", returnTo);
+  return `${webBase()}/login#${hash.toString()}`;
+}
+
+function totpChallengeRedirect(challengeToken: string, returnTo: string | null): string {
+  const hash = new URLSearchParams({ totpChallenge: challengeToken });
   if (returnTo) hash.set("returnTo", returnTo);
   return `${webBase()}/login#${hash.toString()}`;
 }
@@ -385,6 +392,19 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
       const profile = await fetchProfile(provider, input.data.code, state.code_verifier);
       const user = await resolveUser(provider, profile);
       if (!user.project_id) throw forbidden("User has no project");
+      if (user.totp_enabled) {
+        const challengeToken = signJwt(
+          {
+            sub: user.id,
+            projectId: user.project_id,
+            role: user.role,
+            email: user.email,
+            purpose: "totp",
+          },
+          300,
+        );
+        return reply.redirect(totpChallengeRedirect(challengeToken, state.return_to));
+      }
       const token = signJwt({
         sub: user.id,
         projectId: user.project_id,
