@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type {
   AdminUserDto,
@@ -39,9 +39,21 @@ const SECTIONS: Array<{ id: AdminSection; label: string; icon: "grid" | "agents"
   { id: "config", label: "Root config", icon: "settings" },
 ];
 
+function isAdminSection(value: string | null): value is AdminSection {
+  return value === "overview" || value === "users" || value === "sso" || value === "config";
+}
+
 export function AdminPage() {
   const { user, project } = useAuth();
-  const [section, setSection] = useState<AdminSection>("overview");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requested = searchParams.get("section");
+  const section: AdminSection = isAdminSection(requested) ? requested : "overview";
+  const setSection = (next: AdminSection) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "overview") params.delete("section");
+    else params.set("section", next);
+    setSearchParams(params, { replace: true });
+  };
   const [userQuery, setUserQuery] = useState("");
   const debouncedUserQuery = useDebouncedValue(userQuery);
   const userPager = usePagination(debouncedUserQuery);
