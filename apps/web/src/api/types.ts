@@ -34,6 +34,12 @@ export interface ProjectSummary {
   slug: string;
 }
 
+/** Project settings that shape generated setup configs. */
+export interface ProjectConfig extends ProjectSummary {
+  publicUrl: string | null;
+  agentImage: string | null;
+}
+
 /* --------------------------------- MCP ----------------------------------- */
 
 export interface ApiTokenDto {
@@ -993,6 +999,7 @@ export interface SettingsResponse {
     maxVus: number;
     maxDurationSeconds: number;
     maxRatePerSecond: number;
+    publicUrl: string | null;
   };
 }
 
@@ -1002,6 +1009,7 @@ export interface ProjectLimits {
   maxVus?: number;
   maxDurationSeconds?: number;
   maxRatePerSecond?: number;
+  publicUrl?: string | null;
 }
 
 export interface AdminUserProviderSummary {

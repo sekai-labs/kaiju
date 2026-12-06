@@ -194,6 +194,7 @@ export function SettingsPage() {
   const [maxDuration, setMaxDuration] = useState(1800);
   const [maxRate, setMaxRate] = useState(5000);
   const [allowlist, setAllowlist] = useState("");
+  const [hostUrl, setHostUrl] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingProject, setSavingProject] = useState(false);
   const [settingsError, setSettingsError] = useState<unknown>(null);
@@ -211,6 +212,7 @@ export function SettingsPage() {
     setMaxDuration(settings.data.project.maxDurationSeconds);
     setMaxRate(settings.data.project.maxRatePerSecond);
     setAllowlist(settings.data.project.targetAllowlist.join("\n"));
+    setHostUrl(settings.data.project.publicUrl ?? "");
   }, [settings.data]);
 
   useEffect(() => {
@@ -422,8 +424,9 @@ export function SettingsPage() {
         maxDurationSeconds: maxDuration,
         maxRatePerSecond: maxRate,
         targetAllowlist: allowlist.split(/[\s,\n]+/).map((host) => host.trim()).filter(Boolean),
+        publicUrl: hostUrl.trim(),
       });
-      setProjectInfo("Project limits and allowlist saved.");
+      setProjectInfo("Project limits, host URL and allowlist saved.");
       settings.reload();
       audit.reload();
     } catch (cause) {
@@ -1361,6 +1364,21 @@ export function SettingsPage() {
                               />
                             </Field>
                           </div>
+                          <Field
+                            label="Host URL"
+                            htmlFor="project-host-url"
+                            hint="Public origin used in generated MCP and agent setup, e.g. https://kaiju.example.com. Empty uses the browser origin."
+                          >
+                            <Input
+                              id="project-host-url"
+                              value={hostUrl}
+                              onChange={(event) => setHostUrl(event.target.value)}
+                              placeholder="https://kaiju.example.com"
+                              className="mono"
+                              inputMode="url"
+                              disabled={!isAdmin}
+                            />
+                          </Field>
                           <Field
                             label="Project target allowlist"
                             htmlFor="project-allowlist"

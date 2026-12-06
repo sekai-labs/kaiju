@@ -39,6 +39,7 @@ import type {
   PlanJson,
   PlanSummary,
   PlanVersion,
+  ProjectConfig,
   ProjectLimits,
   RunComparison,
   RunDetail,
@@ -782,6 +783,10 @@ export const api = {
 
   getMcpInfo(signal?: AbortSignal): Promise<McpInfo> {
     return request<McpInfo>("/api/mcp/info", { signal });
+  },
+
+  getProject(signal?: AbortSignal): Promise<ProjectConfig> {
+    return request<ProjectConfig>("/api/project", { signal });
   },
 
   listTokens(signal?: AbortSignal): Promise<{ items: ApiTokenDto[] }> {

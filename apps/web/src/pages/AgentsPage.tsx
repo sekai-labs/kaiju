@@ -16,8 +16,10 @@ import {
   type BadgeTone,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { CopyButton } from "../components/CopyButton";
 import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, formatInt, formatRelative } from "../lib/format";
+import { buildAgentScripts, resolveHostUrl } from "../lib/setup";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
@@ -57,8 +59,22 @@ export function AgentsPage() {
   const [labelsText, setLabelsText] = useState("runtime=docker");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<unknown>(null);
-  const [created, setCreated] = useState<{ name: string; token: string } | null>(null);
+  const [created, setCreated] = useState<{ agent: AgentDto; token: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const project = useResource((signal) => api.getProject(signal), []);
+  const hostUrl = resolveHostUrl(project.data?.publicUrl, window.location.origin);
+  const scripts = useMemo(
+    () =>
+      created
+        ? buildAgentScripts({
+            hostUrl,
+            token: created.token,
+            agent: created.agent,
+            image: project.data?.agentImage,
+          })
+        : null,
+    [created, hostUrl, project.data?.agentImage],
+  );
 
   function openAdd(): void {
     setCreated(null);
@@ -108,7 +124,7 @@ export function AgentsPage() {
         maxVus: parsedMaxVus,
         labels,
       });
-      setCreated({ name: result.agent.name, token: result.token });
+      setCreated({ agent: result.agent, token: result.token });
       agents.reload();
     } catch (cause) {
       setFormError(cause);
@@ -373,7 +389,7 @@ export function AgentsPage() {
         {created ? (
           <div className="agent-created">
             <p>
-              Agent <strong>{created.name}</strong> was registered. Copy its token now — it is shown once and
+              Agent <strong>{created.agent.name}</strong> was registered. Copy its token now — it is shown once and
               cannot be retrieved again.
             </p>
             <pre className="token-box">{created.token}</pre>
@@ -381,11 +397,36 @@ export function AgentsPage() {
               <Button variant="default" onClick={() => void copyToken()} icon={<Icon name="check" size={14} />}>
                 {copied ? "Copied" : "Copy token"}
               </Button>
+              <CopyButton value={hostUrl} label="Copy host URL" />
             </div>
-            <p className="field-hint">
-              Start it with <span className="mono">KAIJU_AGENT_TOKEN=… KAIJU_AGENT_NAME={created.name}</span>. Rotate
-              the token by registering the same name again.
-            </p>
+            {scripts && (
+              <>
+                <div>
+                  <p className="field-label">Run from a checkout</p>
+                  <pre className="agent-script">{scripts.cli}</pre>
+                  <div className="form-actions">
+                    <CopyButton value={scripts.cli} label="Copy script" />
+                  </div>
+                  <p className="field-hint">
+                    Requires Bun and k6 on <span className="mono">PATH</span>. The agent polls{" "}
+                    <span className="mono">{hostUrl}</span>
+                    {project.data?.publicUrl ? " (project Host URL)" : " (this browser's origin)"} and claims queued
+                    runs.
+                  </p>
+                </div>
+                {scripts.docker && (
+                  <div>
+                    <p className="field-label">Run with Docker</p>
+                    <pre className="agent-script">{scripts.docker}</pre>
+                    <div className="form-actions">
+                      <CopyButton value={scripts.docker} label="Copy command" />
+                    </div>
+                    <p className="field-hint">The published image bundles k6; no local toolchain is required.</p>
+                  </div>
+                )}
+              </>
+            )}
+            <p className="field-hint">Rotate the token by registering the same name again.</p>
           </div>
         ) : (
           <div className="agent-form">

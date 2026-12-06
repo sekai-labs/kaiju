@@ -22,6 +22,7 @@ services:
       KAIJU_JWT_SECRET: ${KAIJU_JWT_SECRET:-local-compose-jwt-secret-change-me}
       KAIJU_SECRET: ${KAIJU_SECRET:-local-compose-encryption-secret-change-me}
       KAIJU_PUBLIC_URL: ${KAIJU_PUBLIC_URL:-http://localhost:8080}
+      KAIJU_AGENT_IMAGE: ${KAIJU_AGENT_IMAGE:-}
       KAIJU_DATA_DIR: /data
       KAIJU_ALLOW_PRIVATE_IMPORT: ${KAIJU_ALLOW_PRIVATE_IMPORT:-1}
       KAIJU_AUTO_MIGRATE: "1"
@@ -29,8 +30,9 @@ services:
       NODE_ENV: production
     volumes:
       - kaiju-data:/data
-    ports:
-      - "4000:4000"
+    # No published port: the web BFF (:8080) is the only entrance and proxies
+    # /api, /mcp and /healthz. The agent reaches the API as http://api:4000 on
+    # the compose network; external agents use the public origin instead.
     depends_on:
       postgres:
         condition: service_healthy

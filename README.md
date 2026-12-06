@@ -47,7 +47,7 @@ docker compose up --build
 
 - UI: <http://localhost:8080>
 - Admin console: <http://localhost:8080/admin> (admin-only)
-- API: <http://localhost:4000>
+- API: no published port; use <http://localhost:8080> (dev: <http://localhost:4000>)
 - MCP console: <http://localhost:8080/settings/mcp> (Settings → MCP)
 - MCP endpoint: `http://localhost:8080/mcp`
 - Sample API: <http://localhost:4100> (also serves `/openapi.json`)
@@ -188,12 +188,13 @@ The canonical schema is `packages/schema/src/plan.ts`; JSON Schema is served at
 
 ## MCP
 
-Open **Settings → MCP** (direct URL `/settings/mcp`). The page shows the same-origin
-endpoint (`window.location.origin + "/mcp"`), copy-ready client setup for OMP, Antigravity,
-OpenCode, Claude Code, Cursor, VS Code and generic Streamable HTTP clients, token lifecycle,
-a searchable catalog of every tool and resource, and **Test connection**, which performs an
-MCP `initialize` handshake with the signed-in session. `/mcp` remains the Streamable HTTP
-transport endpoint.
+Open **Settings → MCP** (direct URL `/settings/mcp`). The page shows the endpoint derived
+from the project **Host URL** (Settings → Guardrails & project; empty falls back to
+`window.location.origin`), copy-ready client setup for OMP, Antigravity, OpenCode, Claude Code,
+Cursor, VS Code and generic Streamable HTTP clients, a copyable **AI install prompt**, token
+lifecycle, a searchable catalog of every tool and resource, and **Test connection**, which
+performs an MCP `initialize` handshake with the signed-in session. `/mcp` remains the
+Streamable HTTP transport endpoint.
 
 Create a token in **Settings → MCP → Access tokens** (the default set is `read`, `write`, `run`, `mcp`;
 the transport requires `mcp`), copy it from the one-time dialog, then register the server:
@@ -204,13 +205,16 @@ claude mcp add --transport http kaiju http://localhost:8080/mcp \
 ```
 
 Local Vite development uses `http://localhost:5173/mcp`; the page always shows the current
-origin. The same token can be created with the REST API (the value is returned once):
+endpoint. Every provider card also has **Copy prompt**, which hands the same entry to a coding
+agent that writes the client config and keeps the token in `KAIJU_MCP_TOKEN`. The same token can
+be created with the REST API (the value is returned once; Docker serves it at `:8080`, the dev
+API at `:4000`):
 
 ```bash
-JWT=$(curl -s -X POST http://localhost:4000/api/auth/login \
+JWT=$(curl -s -X POST http://localhost:8080/api/auth/login \
   -H 'content-type: application/json' \
   -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
-curl -s -X POST http://localhost:4000/api/tokens \
+curl -s -X POST http://localhost:8080/api/tokens \
   -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
   -d '{"name":"claude","scopes":["read","write","run","mcp"]}'
 ```

@@ -4,6 +4,7 @@ import { authenticate, requireRole } from "../auth.js";
 import { one, many } from "../db.js";
 import { badRequest, parseBody } from "../errors.js";
 import { loadGuardrails } from "../services/guardrails.js";
+import { config } from "../config.js";
 
 const settingsSchema = z.object({
   killSwitch: z.boolean().optional(),
@@ -17,7 +18,31 @@ const projectSchema = z.object({
   maxVus: z.number().int().min(1).max(100_000).optional(),
   maxDurationSeconds: z.number().int().min(10).max(86_400).optional(),
   maxRatePerSecond: z.number().int().min(1).max(10_000_000).optional(),
+  /** Public origin used in generated setup configs; empty clears it. */
+  publicUrl: z.string().trim().max(2048).nullable().optional(),
 });
+
+function normalizePublicUrl(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  const value = raw.trim();
+  if (!value) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw badRequest("Host URL must be an absolute http(s) URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw badRequest("Host URL must use http or https");
+  }
+  if (url.username || url.password) {
+    throw badRequest("Host URL must not contain credentials");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw badRequest("Host URL must be an origin without a path, query, or fragment");
+  }
+  return url.origin;
+}
 
 const auditQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -43,6 +68,7 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
         maxVus: project.maxVus,
         maxDurationSeconds: project.maxDurationSeconds,
         maxRatePerSecond: project.maxRatePerSecond,
+        publicUrl: project.publicUrl,
       },
     };
   });
@@ -74,6 +100,7 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
         maxVus: project.maxVus,
         maxDurationSeconds: project.maxDurationSeconds,
         maxRatePerSecond: project.maxRatePerSecond,
+        publicUrl: project.publicUrl,
       },
     };
   });
@@ -86,7 +113,8 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
          target_allowlist = coalesce($3, target_allowlist),
          max_vus = coalesce($4, max_vus),
          max_duration_seconds = coalesce($5, max_duration_seconds),
-         max_rate_per_second = coalesce($6, max_rate_per_second)
+         max_rate_per_second = coalesce($6, max_rate_per_second),
+         public_url = case when $7::boolean then $8 else public_url end
        where id = $1`,
       [
         request.auth!.projectId,
@@ -95,6 +123,8 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
         body.maxVus ?? null,
         body.maxDurationSeconds ?? null,
         body.maxRatePerSecond ?? null,
+        body.publicUrl !== undefined,
+        body.publicUrl === undefined ? null : normalizePublicUrl(body.publicUrl),
       ],
     );
     return { ok: true };
@@ -192,8 +222,17 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
       id: string;
       name: string;
       slug: string;
+      public_url: string | null;
       created_at: Date;
-    }>("select id, name, slug, created_at from projects where id = $1", [request.auth!.projectId]);
-    return project;
+    }>("select id, name, slug, public_url, created_at from projects where id = $1", [
+      request.auth!.projectId,
+    ]);
+    if (!project) return project;
+    const { public_url, ...rest } = project;
+    return {
+      ...rest,
+      publicUrl: public_url,
+      agentImage: config.agentImage,
+    };
   });
 }

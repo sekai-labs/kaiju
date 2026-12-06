@@ -4,10 +4,12 @@ import type { ApiTokenDto, CreatedApiToken } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { useResource } from "../hooks/useResource";
 import { Badge, Button, Checkbox, Field, FormError, Input, LoadingBlock, Modal, Panel } from "../components/ui";
+import { CopyButton } from "../components/CopyButton";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 import { classNames, formatDateTime } from "../lib/format";
+import { resolveHostUrl } from "../lib/setup";
 
 const ALL_SCOPES = ["read", "write", "run", "mcp"] as const;
 type TokenScope = (typeof ALL_SCOPES)[number];
@@ -161,22 +163,23 @@ const PROVIDERS: ProviderSpec[] = [
   },
 ];
 
-function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  }
-  return (
-    <Button size="sm" variant="ghost" icon={<Icon name={copied ? "check" : "code"} size={13} />} onClick={copy}>
-      {copied ? "Copied" : label}
-    </Button>
-  );
+function buildInstallPrompt(spec: ProviderSpec, endpoint: string): string {
+  return `Install the kaiju MCP server in this project.
+
+Client: ${spec.label}
+Config file: ${spec.file}
+Transport: Streamable HTTP
+URL: ${endpoint}
+
+Merge this server entry into the client's existing server map without removing other servers:
+${spec.build(endpoint)}
+
+Rules:
+- Keep the bearer token as the ${TOKEN_ENV} environment placeholder. Never write a real token into a committed file.
+- After writing the file, verify it parses and print the path you changed.
+- Tell me the exact shell command that exports ${TOKEN_ENV} with my token for this client.
+
+If this project uses a different MCP client than ${spec.label}, adapt the entry to that client's format and say which file you used.`;
 }
 
 function ProviderPanel({ spec, endpoint }: { spec: ProviderSpec; endpoint: string }) {
@@ -218,6 +221,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
   const canCreate = user?.role === "admin" || user?.role === "member";
   const info = useResource((signal) => api.getMcpInfo(signal), []);
   const tokens = useResource((signal) => api.listTokens(signal), []);
+  const project = useResource((signal) => api.getProject(signal), []);
   const [provider, setProvider] = useState<ProviderId>("omp");
   const [search, setSearch] = useState("");
   const [name, setName] = useState("mcp-client");
@@ -229,7 +233,13 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
   const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "failed">("idle");
   const [testDetail, setTestDetail] = useState("");
 
-  const endpoint = new URL("/mcp", window.location.origin).toString();
+  const hostUrl = resolveHostUrl(project.data?.publicUrl, window.location.origin);
+  const endpoint = new URL("/mcp", hostUrl).toString();
+  // The handshake test must hit the origin this browser can reach, which may
+  // differ from a configured public host behind a proxy.
+  const testEndpoint = new URL("/mcp", window.location.origin).toString();
+  const selectedSpec = PROVIDERS.find((candidate) => candidate.id === provider) ?? PROVIDERS[0];
+  const installPrompt = buildInstallPrompt(selectedSpec, endpoint);
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
     const sourceGroups = info.data?.groups ?? [];
@@ -308,7 +318,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
     setTestDetail("");
     const token = getToken();
     try {
-      const response = await fetch(endpoint, {
+      const response = await fetch(testEndpoint, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -388,6 +398,19 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
                     <Badge tone="info">Bearer token</Badge>
                     <Badge tone="neutral">stateless</Badge>
                   </div>
+                  <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                    {project.data?.publicUrl ? (
+                      <>
+                        Host URL from project settings:{" "}
+                        <span className="font-mono text-slate-400">{hostUrl}</span>
+                      </>
+                    ) : (
+                      <>
+                        Using this browser's origin. Set <span className="text-slate-300">Host URL</span> in Settings →
+                        Project limits to pin generated configs to a public address.
+                      </>
+                    )}
+                  </p>
                 </div>
               )}
 
@@ -482,6 +505,23 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
                   <ProviderPanel spec={candidate} endpoint={endpoint} />
                 </div>
               ))}
+            </div>
+
+            <div className="mt-3 rounded-xl border border-sky-500/20 bg-sky-500/[0.04] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-sky-200">Install with your AI assistant</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                    Copy this prompt into your coding agent. It writes the {selectedSpec.label} entry for{" "}
+                    <span className="font-mono">{hostUrl}</span> and leaves the token as an environment
+                    placeholder.
+                  </p>
+                </div>
+                <CopyButton value={installPrompt} label="Copy prompt" />
+              </div>
+              <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
+                {installPrompt}
+              </pre>
             </div>
           </Panel>
         </div>

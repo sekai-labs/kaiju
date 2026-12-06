@@ -7,7 +7,7 @@ This guide covers the running local stack and the normal UI workflows.
 | Service | URL |
 |---|---|
 | Dashboard | http://localhost:8080 |
-| REST API | http://localhost:4000 |
+| REST API | http://localhost:8080 (dev: http://localhost:4000) |
 | MCP console | http://localhost:8080/settings/mcp |
 | MCP transport | http://localhost:8080/mcp |
 | Sample API | http://localhost:4100 |
@@ -328,9 +328,12 @@ The running Docker agent is **`kaiju-agent-1`**, online with a 500 VU cap. Its t
 in `.env` as `KAIJU_AGENT_TOKEN`.
 
 Add an agent from the UI: **Agents → Add agent**, enter name/region/max VUs/labels, then copy
-the token shown once and start the worker with it. A newly registered agent stays **offline**
-until its worker sends the first heartbeat; status becomes online within one heartbeat interval
-(15 s). The UI also marks an agent offline after 45 s without a heartbeat.
+the token shown once. The dialog also generates the full start command; copy it and run it as
+is (Bun plus k6 from a checkout, or the published Docker image when `KAIJU_AGENT_IMAGE` is
+configured). A newly registered agent stays **offline** until its worker sends the first
+heartbeat; status becomes online within one heartbeat interval (15 s). The UI also marks an
+agent offline after 45 s without a heartbeat. All generated commands use the project **Host
+URL**, so an agent started anywhere points back at the right deployment.
 
 Add another agent from the API:
 
@@ -387,9 +390,10 @@ does not multiply a weighted group's per-endpoint rate.
 
 Open **Settings → MCP**, or go directly to `/settings/mcp`. The page has three areas:
 
-- **Connection** — the same-origin endpoint (`window.location.origin + "/mcp"`), provider
-  cards for OMP, Antigravity, OpenCode, Claude Code, Cursor, VS Code and a generic remote
-  client, each with a copy-ready config and token-environment placeholder.
+- **Connection** — the endpoint derived from the project **Host URL** (Settings → Guardrails &
+  project; empty falls back to the browser origin), provider cards for OMP, Antigravity,
+  OpenCode, Claude Code, Cursor, VS Code and a generic remote client, each with a copy-ready
+  config and token-environment placeholder, plus a copyable AI install prompt.
 - **Access tokens** — create a project token, see every project token's prefix, scopes,
   last-used time and state, and revoke it.
 - **Capabilities** — a searchable catalog of all 79 tools in 11 groups plus 6 resources.
@@ -413,13 +417,14 @@ browser page URL.
    state stay visible in the list.
 
 Tokens belong to the current project; a client using one sees only that project. Admins and
-members can create tokens. The same token can be created from the API:
+members can create tokens. The same token can be created from the API (Docker: `:8080`;
+the dev API is `:4000`):
 
 ```bash
-JWT=$(curl -s -X POST http://localhost:4000/api/auth/login \
+JWT=$(curl -s -X POST http://localhost:8080/api/auth/login \
   -H 'content-type: application/json' \
   -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
-curl -s -X POST http://localhost:4000/api/tokens \
+curl -s -X POST http://localhost:8080/api/tokens \
   -H "authorization: Bearer $JWT" \
   -H 'content-type: application/json' \
   -d '{"name":"claude","scopes":["read","write","run","mcp"]}'
@@ -448,6 +453,10 @@ Generic client JSON (the page provides the same block with the current URL):
   }
 }
 ```
+
+To let a coding agent do the install, select the client tab and copy the **AI install prompt**
+under the snippet. It names the config file, includes the exact entry, and tells the agent to
+keep the token as the `KAIJU_MCP_TOKEN` placeholder and report the export command.
 
 ### Capabilities
 

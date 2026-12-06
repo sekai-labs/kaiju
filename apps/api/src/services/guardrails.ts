@@ -19,6 +19,7 @@ export interface ProjectGuardrails {
   maxVus: number;
   maxDurationSeconds: number;
   maxRatePerSecond: number;
+  publicUrl: string | null;
 }
 
 export interface GuardrailContext {
@@ -35,7 +36,11 @@ export async function loadGuardrails(projectId: string): Promise<{ settings: Gua
     max_vus: number;
     max_duration_seconds: number;
     max_rate_per_second: number;
-  }>("select target_allowlist, max_vus, max_duration_seconds, max_rate_per_second from projects where id = $1", [projectId]);
+    public_url: string | null;
+  }>(
+    "select target_allowlist, max_vus, max_duration_seconds, max_rate_per_second, public_url from projects where id = $1",
+    [projectId],
+  );
   if (!project) throw forbidden("Project not found");
   let settings = await one<{ kill_switch: boolean; approval_vu_threshold: number; allowlist_enforced: boolean }>(
     "select kill_switch, approval_vu_threshold, allowlist_enforced from settings where project_id = $1",
@@ -60,6 +65,7 @@ export async function loadGuardrails(projectId: string): Promise<{ settings: Gua
       maxVus: project.max_vus,
       maxDurationSeconds: project.max_duration_seconds,
       maxRatePerSecond: project.max_rate_per_second,
+      publicUrl: project.public_url ?? null,
     },
   };
 }

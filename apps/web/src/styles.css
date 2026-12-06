@@ -4274,6 +4274,20 @@ textarea:focus-visible {
   word-break: break-all;
 }
 
+.agent-script {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre;
+  overflow-x: auto;
+}
+
 @media (max-width: 640px) {
   .agent-form-row { grid-template-columns: minmax(0, 1fr); }
 }

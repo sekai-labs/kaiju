@@ -16,6 +16,8 @@ export const config = {
   jwtSecret: process.env.KAIJU_JWT_SECRET ?? "kaiju-dev-jwt-secret-change-me",
   encryptionSecret: process.env.KAIJU_SECRET ?? "kaiju-dev-encryption-secret-change-me",
   publicUrl: process.env.KAIJU_PUBLIC_URL ?? "http://localhost:4000",
+  /** Published agent image, shown in generated setup scripts. Empty hides the Docker path. */
+  agentImage: process.env.KAIJU_AGENT_IMAGE?.trim() || null,
   /** Browser-facing origin used for post-OAuth redirects. */
   webUrl: process.env.KAIJU_WEB_URL ?? "http://localhost:8080",
   dataDir: resolve(process.env.KAIJU_DATA_DIR ?? "./data"),
