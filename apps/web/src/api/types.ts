@@ -991,6 +991,23 @@ export interface ProjectLimits {
   maxRatePerSecond?: number;
 }
 
+export interface AdminUserDto {
+  id: string;
+  email: string;
+  displayName: string | null;
+  role: "admin" | "member" | "viewer";
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface AdminOverview {
+  users: number;
+  providers: number;
+  plans: number;
+  runs: number;
+  agentsOnline: number;
+}
+
 export interface AuditEntry {
   id: string;
   userId: string | null;

@@ -827,4 +827,180 @@ describe("API integration", () => {
     });
     expect(invalid.statusCode).toBe(400);
   });
+
+  it("manages users and invalidates stale JWTs after role changes or deletion", async () => {
+    const forbiddenUsers = await app.inject({
+      method: "GET",
+      url: "/api/admin/users",
+      headers: { authorization: `Bearer ${memberToken}` },
+    });
+    expect(forbiddenUsers.statusCode).toBe(403);
+
+    const email = `admin-${randomUUID().slice(0, 8)}@kaiju.test`;
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/admin/users",
+      headers: auth(),
+      payload: { email, displayName: "Second Admin", password: "second-admin-123", role: "admin" },
+    });
+    expect(created.statusCode).toBe(201);
+    const secondId = created.json().id as string;
+
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { email, password: "second-admin-123" },
+    });
+    expect(login.statusCode).toBe(200);
+    const secondToken = login.json().token as string;
+
+    const beforeDemotion = await app.inject({
+      method: "GET",
+      url: "/api/admin/users",
+      headers: { authorization: `Bearer ${secondToken}` },
+    });
+    expect(beforeDemotion.statusCode).toBe(200);
+
+    const pagedUsers = await app.inject({
+      method: "GET",
+      url: `/api/admin/users?limit=1&offset=0&q=${encodeURIComponent(email)}`,
+      headers: auth(),
+    });
+    expect(pagedUsers.statusCode).toBe(200);
+    expect(pagedUsers.json()).toMatchObject({ total: 1, limit: 1, offset: 0 });
+    expect(pagedUsers.json().items[0].email).toBe(email);
+
+    const demoted = await app.inject({
+      method: "PATCH",
+      url: `/api/admin/users/${secondId}`,
+      headers: auth(),
+      payload: { role: "member" },
+    });
+    expect(demoted.statusCode).toBe(200);
+    expect(demoted.json().role).toBe("member");
+
+    const afterDemotion = await app.inject({
+      method: "GET",
+      url: "/api/admin/users",
+      headers: { authorization: `Bearer ${secondToken}` },
+    });
+    expect(afterDemotion.statusCode).toBe(403);
+
+    const secondApiToken = (
+      await app.inject({
+        method: "POST",
+        url: "/api/tokens",
+        headers: { authorization: `Bearer ${secondToken}` },
+        payload: { name: "second-admin-token" },
+      })
+    ).json().token as string;
+
+    const deleted = await app.inject({
+      method: "DELETE",
+      url: `/api/admin/users/${secondId}`,
+      headers: auth(),
+    });
+    expect(deleted.statusCode).toBe(204);
+
+    const afterDelete = await app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: { authorization: `Bearer ${secondToken}` },
+    });
+    expect(afterDelete.statusCode).toBe(401);
+
+    const tokenAfterDelete = await app.inject({
+      method: "GET",
+      url: "/api/me",
+      headers: { authorization: `Bearer ${secondApiToken}` },
+    });
+    expect(tokenAfterDelete.statusCode).toBe(401);
+  });
+
+  it("serializes concurrent admin demotions so one admin remains", async () => {
+    const email = `race-demote-${randomUUID().slice(0, 8)}@kaiju.test`;
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/admin/users",
+      headers: auth(),
+      payload: { email, displayName: "Race Admin", password: "race-admin-123", role: "admin" },
+    });
+    expect(created.statusCode).toBe(201);
+    const otherId = created.json().id as string;
+    const login = await app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { email, password: "race-admin-123" },
+    });
+    const otherToken = login.json().token as string;
+
+    const [first, second] = await Promise.all([
+      app.inject({
+        method: "PATCH",
+        url: `/api/admin/users/${otherId}`,
+        headers: auth(),
+        payload: { role: "member" },
+      }),
+      app.inject({
+        method: "PATCH",
+        url: `/api/admin/users/${userId}`,
+        headers: { authorization: `Bearer ${otherToken}` },
+        payload: { role: "member" },
+      }),
+    ]);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([200, 400]);
+    const admins = await one<{ count: string }>(
+      "select count(*) as count from users where project_id = $1 and role = 'admin'",
+      [projectId],
+    );
+    expect(Number(admins?.count)).toBe(1);
+
+    await one("update users set role = 'admin' where id = $1", [userId]);
+    await one("delete from users where id = $1", [otherId]);
+  });
+
+  it("serializes concurrent admin deletions so one admin remains", async () => {
+    async function createAdmin(label: string): Promise<{ id: string; token: string }> {
+      const email = `race-delete-${label}-${randomUUID().slice(0, 8)}@kaiju.test`;
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/admin/users",
+        headers: auth(),
+        payload: { email, displayName: `Race ${label}`, password: "race-delete-123", role: "admin" },
+      });
+      expect(created.statusCode).toBe(201);
+      const login = await app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        payload: { email, password: "race-delete-123" },
+      });
+      return { id: created.json().id as string, token: login.json().token as string };
+    }
+
+    const left = await createAdmin("left");
+    const right = await createAdmin("right");
+    await one("update users set role = 'member' where id = $1", [userId]);
+
+    const [first, second] = await Promise.all([
+      app.inject({
+        method: "DELETE",
+        url: `/api/admin/users/${left.id}`,
+        headers: { authorization: `Bearer ${right.token}` },
+      }),
+      app.inject({
+        method: "DELETE",
+        url: `/api/admin/users/${right.id}`,
+        headers: { authorization: `Bearer ${left.token}` },
+      }),
+    ]);
+    expect([first.statusCode, second.statusCode].sort()).toEqual([204, 400]);
+    const admins = await one<{ count: string }>(
+      "select count(*) as count from users where project_id = $1 and role = 'admin'",
+      [projectId],
+    );
+    expect(Number(admins?.count)).toBe(1);
+
+    await one("delete from users where id = any($1::uuid[])", [[left.id, right.id]]);
+    await one("update users set role = 'admin' where id = $1", [userId]);
+  });
 });

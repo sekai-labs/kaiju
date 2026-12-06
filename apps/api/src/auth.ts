@@ -38,16 +38,17 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
       id: string;
       project_id: string;
       user_id: string | null;
+      owner_id: string | null;
       role: string | null;
       email: string | null;
       scopes: string[];
     }>(
-      `select t.id, t.project_id, t.user_id, u.role, u.email, t.scopes
+      `select t.id, t.project_id, t.user_id, u.id as owner_id, u.role, u.email, t.scopes
        from api_tokens t left join users u on u.id = t.user_id
        where t.token_hash = $1 and t.revoked_at is null`,
       [hashToken(token)],
     );
-    if (!row) throw unauthorized("Invalid API token");
+    if (!row || (row.user_id && !row.owner_id)) throw unauthorized("Invalid API token");
     request.auth = {
       kind: "token",
       userId: row.user_id,
@@ -63,12 +64,17 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
 
   const payload = verifyJwt(token);
   if (!payload) throw unauthorized("Invalid or expired token");
+  const user = await one<{ role: string; email: string }>(
+    "select role, email from users where id = $1 and project_id = $2",
+    [payload.sub, payload.projectId],
+  );
+  if (!user) throw unauthorized("User no longer exists in this project");
   request.auth = {
     kind: "user",
     userId: payload.sub,
     projectId: payload.projectId,
-    role: payload.role,
-    email: payload.email,
+    role: user.role,
+    email: user.email,
     scopes: ["read", "write", "run", "mcp"],
   };
 }

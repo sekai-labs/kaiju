@@ -23,6 +23,7 @@ import { SchedulesPage } from "./pages/SchedulesPage";
 const PlanEditorPage = lazy(async () => ({ default: (await import("./pages/PlanEditorPage")).PlanEditorPage }));
 const SettingsPage = lazy(async () => ({ default: (await import("./pages/SettingsPage")).SettingsPage }));
 const McpPage = lazy(async () => ({ default: (await import("./pages/McpPage")).McpPage }));
+const AdminPage = lazy(async () => ({ default: (await import("./pages/AdminPage")).AdminPage }));
 
 function Splash() {
   return (
@@ -91,6 +92,7 @@ export default function App() {
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="data" element={<DataPage />} />
         <Route path="agents" element={<AgentsPage />} />
+        <Route path="admin" element={<AdminPage />} />
         <Route path="settings" element={<SettingsPage />}>
           {/* Settings renders the section subnav and Outlet; MCP lives at /settings/mcp. */}
           <Route path="mcp" element={<McpPage embedded />} />

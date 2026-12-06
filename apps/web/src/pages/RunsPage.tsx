@@ -247,11 +247,11 @@ export function RunsPage() {
           />
         ) : (
           <div className="table-scroll">
-            <table className="data-table runs-table">
+            <table className="data-table runs-table min-w-[1180px]">
               <caption className="sr-only">Runs, newest first</caption>
               <thead>
                 <tr>
-                  <th scope="col" className="select-cell">
+                  <th scope="col" className="select-cell w-[34px]">
                     <input
                       type="checkbox"
                       className="checkbox"
@@ -260,15 +260,14 @@ export function RunsPage() {
                       aria-label="Select all runs on this page"
                     />
                   </th>
-                  <th scope="col">Run</th>
-                  <th scope="col">Plan</th>
-                  <th scope="col">Environment</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Verdict</th>
-                  <th scope="col" className="num">RPS</th>
-                  <th scope="col">Signals</th>
-                  <th scope="col">Baseline</th>
-                  <th scope="col" className="num">Duration</th>
+                  <th scope="col" className="w-[180px]">Run</th>
+                  <th scope="col" className="w-[260px]">Plan</th>
+                  <th scope="col" className="w-[110px]">Environment</th>
+                  <th scope="col" className="w-[128px]">Status / verdict</th>
+                  <th scope="col" className="num w-[64px]">RPS</th>
+                  <th scope="col" className="w-[190px]">Signals</th>
+                  <th scope="col" className="w-[138px]">Baseline</th>
+                  <th scope="col" className="num w-[84px]">Duration</th>
                   <th scope="col" aria-label="Actions" />
                 </tr>
               </thead>
@@ -296,12 +295,18 @@ export function RunsPage() {
                         <span className="cell-sub">{formatDateTime(run.startedAt ?? run.createdAt)}</span>
                       </td>
                       <td>
-                        <span className="cell-strong">{run.planName ?? "—"}</span>
+                        <span className="cell-strong block max-w-[260px] truncate" title={run.planName ?? undefined}>
+                          {run.planName ?? "—"}
+                        </span>
                         <span className="cell-sub">v{run.planVersion ?? "?"} · {shortId(run.planVersionId)}</span>
                       </td>
                       <td>{run.environmentName ?? <span className="muted">none</span>}</td>
-                      <td><StatusBadge status={run.status} /></td>
-                      <td><VerdictBadge verdict={run.verdict} /></td>
+                      <td>
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge status={run.status} />
+                          <VerdictBadge verdict={run.verdict} />
+                        </div>
+                      </td>
                       <td className="num mono">{run.achievedRps === null ? "—" : formatDecimal(run.achievedRps, 1)}</td>
                       <td>
                         <div className="badge-row">

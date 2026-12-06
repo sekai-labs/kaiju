@@ -96,6 +96,19 @@ pickers; only table screens opt into paging.
 Legacy callers that omit paging params continue to receive `{items}` from the existing routes.
 Unknown query fields are ignored by the schema.
 
+## Administration
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/admin/users` | List project users |
+| POST | `/api/admin/users` | Create a user with role and password |
+| PATCH | `/api/admin/users/:id` | Change role or display name |
+| DELETE | `/api/admin/users/:id` | Delete a user; self and last-admin protected |
+| GET | `/api/admin/overview` | User/provider/plan/run/online-agent counts |
+
+Admin JWT authorization re-reads the user row on every request; a deleted or demoted account
+loses access immediately even with an unexpired token.
+
 ## Environments & auth profiles
 
 | Method | Path | Notes |

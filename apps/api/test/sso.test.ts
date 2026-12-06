@@ -17,6 +17,7 @@ import { resetOAuthCache, setOAuthFetch } from "../src/routes/oauth.js";
 const projectId = randomUUID();
 const ssoProjectId = randomUUID();
 const adminId = randomUUID();
+const ssoAdminId = randomUUID();
 const memberId = randomUUID();
 const slug = `sso-${projectId.slice(0, 8)}`;
 const ssoSlug = `sso-users-${ssoProjectId.slice(0, 8)}`;
@@ -237,11 +238,15 @@ beforeAll(async () => {
     [adminId, projectId, `${slug}@kaiju.test`, hashPassword("secret123"), "SSO Admin"],
   );
   await one(
+    "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'admin')",
+    [ssoAdminId, ssoProjectId, `${ssoSlug}@kaiju.test`, hashPassword("secret123"), "SSO Project Admin"],
+  );
+  await one(
     "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'member')",
     [memberId, projectId, `${slug}-member@kaiju.test`, hashPassword("secret123"), "SSO Member"],
   );
   adminToken = signJwt({ sub: adminId, projectId, role: "admin", email: `${slug}@kaiju.test` });
-  ssoAdminToken = signJwt({ sub: adminId, projectId: ssoProjectId, role: "admin", email: `${slug}@kaiju.test` });
+  ssoAdminToken = signJwt({ sub: ssoAdminId, projectId: ssoProjectId, role: "admin", email: `${ssoSlug}@kaiju.test` });
   memberToken = signJwt({ sub: memberId, projectId, role: "member", email: `${slug}-member@kaiju.test` });
   app = await buildApp({ logger: false });
   await app.ready();
@@ -554,7 +559,7 @@ describe("SSO providers", () => {
     );
     expect(createdUser).toMatchObject({
       email: expectedEmail,
-      role: "admin",
+      role: "member",
       project_id: ssoProjectId,
     });
     const identity = await one<{ user_id: string; email: string }>(

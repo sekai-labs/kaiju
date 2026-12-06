@@ -15,7 +15,8 @@ This guide covers the running local stack and the normal UI workflows.
 The MCP management page is **Settings → MCP** (direct URL `/settings/mcp`); `/mcp` is the
 transport endpoint. The sidebar groups runs, plans, campaigns and suites under **Operate**;
 import, data and environments under **Build**; agents, schedules and exports under
-**Infrastructure**; and account-wide settings under **Settings**.
+**Infrastructure**; and account-wide settings under **Account**. Admins also see **Admin**
+(`/admin`) for users, SSO providers and root configuration.
 
 ### Web/API topology
 
@@ -503,6 +504,20 @@ machine-readable output.
 - **MCP** — client setup, access tokens and the tool catalog.
 - **Guardrails & project** — kill switch, approval threshold, allowlist enforcement, project
   limits and audit history.
+
+### Administration
+
+Admins also see **Account → Admin** (`/admin`). The admin page owns project users, SSO provider
+inventory and root configuration:
+
+- **Users** — create users with a role, change roles, and delete accounts. Roles are re-read
+  from the database on every request, so demotion or deletion invalidates existing sessions
+  immediately.
+- **Single sign-on** — add, edit and delete Google, GitHub or custom OIDC providers directly
+  under Admin. The same providers are also available from Settings → SSO.
+- **Root config** — kill switch, approval VU threshold, allowlist enforcement, project name and
+  project VU/duration/rate limits.
+- **Overview** — user, provider, plan, run and online-agent counts.
 
 Environment datasets and secrets are encrypted at rest. Project data sheets are stored as
 JSONB in the project database and are readable by any authenticated project member. API

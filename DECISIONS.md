@@ -185,3 +185,16 @@ Plan editing uses native drag-and-drop with keyboard alternatives, FLIP movement
 dirty-field highlighting and cross-group step moves. MCP setup documents OMP, Antigravity,
 OpenCode, Claude Code, Cursor, VS Code and generic Streamable HTTP clients; no provider is
 claimed as validated beyond the MCP protocol handshake itself.
+
+## D29 — Admin console and DB-backed JWT authorization (2026-12-06)
+Admins get a dedicated `/admin` console in the Account nav group. It owns project users
+(create, role change, delete), SSO provider inventory, and root config (kill switch, approval
+threshold, allowlist enforcement, project limits). User management prevents self-role changes,
+self-deletion and removal of the last admin. Role changes and deletions serialize on a
+per-project advisory lock inside a transaction, so concurrent requests cannot remove every
+admin. Provider create/edit/delete stays available from both Admin and Settings → SSO.
+
+JWT authentication now re-reads the user row by `(user_id, project_id)` on every request and
+derives role/email from it. Demotion and deletion take effect immediately instead of waiting
+for the 7-day token to expire. This adds one indexed lookup per authenticated request; admin
+and project isolation checks remain at the route boundary.

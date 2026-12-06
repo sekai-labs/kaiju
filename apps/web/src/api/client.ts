@@ -1,5 +1,7 @@
 import type {
   AgentDto,
+  AdminOverview,
+  AdminUserDto,
   Annotation,
   ApiTokenDto,
   AuditEntry,
@@ -787,7 +789,33 @@ export const api = {
     return request<ScheduleWebhook>(`/api/schedules/${id}/webhook`, { signal });
   },
 
-  /* ------------------------------ settings ------------------------------ */
+  /* ------------------------------ admin -------------------------------- */
+
+  getAdminOverview(signal?: AbortSignal): Promise<AdminOverview> {
+    return request<AdminOverview>("/api/admin/overview", { signal });
+  },
+
+  listAdminUsers(signal?: AbortSignal): Promise<{ items: AdminUserDto[] }> {
+    return request<{ items: AdminUserDto[] }>("/api/admin/users", { signal });
+  },
+
+  listAdminUsersPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<AdminUserDto>> {
+    return requestPage<AdminUserDto>("/api/admin/users", params, signal);
+  },
+
+  createAdminUser(body: { email: string; displayName: string; password: string; role: "admin" | "member" | "viewer" }): Promise<AdminUserDto> {
+    return request<AdminUserDto>("/api/admin/users", { method: "POST", body });
+  },
+
+  updateAdminUser(id: string, body: { displayName?: string; role?: "admin" | "member" | "viewer" }): Promise<AdminUserDto> {
+    return request<AdminUserDto>(`/api/admin/users/${id}`, { method: "PATCH", body });
+  },
+
+  deleteAdminUser(id: string): Promise<null> {
+    return request<null>(`/api/admin/users/${id}`, { method: "DELETE" });
+  },
+
+  /* ------------------------------ settings ----------------------------- */
 
   getSettings(signal?: AbortSignal): Promise<SettingsResponse> {
     return request<SettingsResponse>("/api/settings", { signal });

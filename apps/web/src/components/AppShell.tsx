@@ -10,6 +10,7 @@ interface NavItem {
   icon: IconName;
   /** Extra path prefixes that should highlight this item (e.g. /suite-runs/:id). */
   match?: string[];
+  adminOnly?: boolean;
 }
 
 interface NavGroup {
@@ -55,7 +56,10 @@ const NAV_GROUPS: NavGroup[] = [
     id: "account",
     label: "Account",
     icon: "settings",
-    items: [{ to: "/settings", label: "Settings", icon: "settings" }],
+    items: [
+      { to: "/settings", label: "Settings", icon: "settings" },
+      { to: "/admin", label: "Admin", icon: "shield", adminOnly: true },
+    ],
   },
 ];
 
@@ -104,6 +108,10 @@ export function AppShell() {
   const { user, project, logout } = useAuth();
   const location = useLocation();
   const narrow = useNarrowNav();
+  const visibleGroups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.adminOnly || user?.role === "admin"),
+  })).filter((group) => group.items.length > 0);
 
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
     const active = groupForPath(location.pathname);
@@ -171,7 +179,7 @@ export function AppShell() {
         </div>
 
         <nav className="nav min-h-0 overflow-y-auto pr-0.5" aria-label="Primary">
-          {NAV_GROUPS.map((group) => {
+          {visibleGroups.map((group) => {
             const groupActive = activeGroup?.id === group.id;
             const open = narrow ? Boolean(narrowOpen[group.id]) : !collapsed[group.id];
             return (
