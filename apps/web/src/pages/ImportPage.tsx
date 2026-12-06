@@ -25,6 +25,7 @@ import {
   Select,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { classNames, formatDateTime, formatRelative, shortHash } from "../lib/format";
 import { buildSteps } from "../lib/openapi";
 import { PageHeader } from "./PageHeader";
@@ -33,7 +34,21 @@ import { ErrorState } from "./ErrorState";
 export function ImportPage() {
   const { sourceId } = useParams();
   const navigate = useNavigate();
-  const sources = useResource((signal) => api.listOpenApiSources(signal), []);
+  const [sourceSearchInput, setSourceSearchInput] = useState("");
+  const sourceQuery = useDebouncedValue(sourceSearchInput.trim());
+  const sourcePagination = usePagination([sourceQuery]);
+  const sources = useResource(
+    (signal) =>
+      api.listOpenApiSourcesPage(
+        {
+          q: sourceQuery || undefined,
+          limit: sourcePagination.limit,
+          offset: sourcePagination.offset,
+        },
+        signal,
+      ),
+    [sourceQuery, sourcePagination.limit, sourcePagination.offset],
+  );
   const sourceDetail = useResource<OpenApiSource | null>(
     (signal) => (sourceId ? api.getOpenApiSource(sourceId, signal) : Promise.resolve(null)),
     [sourceId],
@@ -258,6 +273,8 @@ export function ImportPage() {
   }
 
   const sourceItems = sources.data?.items ?? [];
+  const sourceTotal = sources.data?.total ?? 0;
+  const searchingSources = sourceQuery.length > 0;
 
   return (
     <div className="page">
@@ -301,11 +318,38 @@ export function ImportPage() {
 
       <div className="import-layout">
         <Panel title="Sources" bodyClassName="list-panel-body">
+          <div className="filter-bar" role="search" aria-label="Source filters">
+            <label className="search-field">
+              <Icon name="search" size={14} />
+              <span className="sr-only">Search sources</span>
+              <Input
+                type="search"
+                value={sourceSearchInput}
+                onChange={(event) => setSourceSearchInput(event.target.value)}
+                placeholder="Search sources…"
+                aria-label="Search sources"
+              />
+            </label>
+            <div className="filter-spacer" />
+            {sources.data && (
+              <span className="result-count">
+                {sourceTotal} source{sourceTotal === 1 ? "" : "s"}
+                {searchingSources ? " matching" : ""}
+              </span>
+            )}
+          </div>
           {sources.error !== null && <ErrorState error={sources.error} onRetry={sources.reload} />}
-          {sources.loading && sourceItems.length === 0 ? (
+          {sources.loading && !sources.data ? (
             <LoadingBlock rows={5} compact />
           ) : sourceItems.length === 0 ? (
-            <p className="muted source-empty">No specs imported yet.</p>
+            <div className="source-empty">
+              <p className="muted">{searchingSources ? "No sources match this search." : "No specs imported yet."}</p>
+              {searchingSources && (
+                <button type="button" className="btn btn-default btn-sm" onClick={() => setSourceSearchInput("")}>
+                  Clear search
+                </button>
+              )}
+            </div>
           ) : (
             <ul className="entity-list">
               {sourceItems.map((item) => (
@@ -327,6 +371,17 @@ export function ImportPage() {
                 </li>
               ))}
             </ul>
+          )}
+          {sourceTotal > 0 && (
+            <Pagination
+              total={sourceTotal}
+              limit={sourcePagination.limit}
+              offset={sourcePagination.offset}
+              onOffsetChange={sourcePagination.setOffset}
+              onLimitChange={sourcePagination.setLimit}
+              loading={sources.loading}
+              itemLabel="sources"
+            />
           )}
         </Panel>
 

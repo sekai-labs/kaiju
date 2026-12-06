@@ -91,8 +91,10 @@ export default function App() {
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="data" element={<DataPage />} />
         <Route path="agents" element={<AgentsPage />} />
-        <Route path="mcp-console" element={<McpPage />} />
-        <Route path="settings" element={<SettingsPage />} />
+        <Route path="settings" element={<SettingsPage />}>
+          {/* Settings renders the section subnav and Outlet; MCP lives at /settings/mcp. */}
+          <Route path="mcp" element={<McpPage />} />
+        </Route>
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

@@ -2,8 +2,9 @@ import { useState } from "react";
 import { api, errorMessage, saveBlob } from "../api/client";
 import type { ExportJob } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Badge, Button, EmptyState, ErrorNotice, LoadingBlock, Panel } from "../components/ui";
+import { Badge, Button, EmptyState, ErrorNotice, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
@@ -24,10 +25,22 @@ function statusTone(status: ExportJob["status"]): "neutral" | "warn" | "info" | 
 }
 
 export function ExportsPage() {
-  const exports = useResource((signal) => api.listExports(signal), []);
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q]);
+  const exports = useResource(
+    (signal) =>
+      api.listExportsPage(
+        { q: q || undefined, limit: pagination.limit, offset: pagination.offset },
+        signal,
+      ),
+    [q, pagination.limit, pagination.offset],
+  );
   const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const items = exports.data?.items ?? [];
+  const total = exports.data?.total ?? 0;
+  const searching = q.length > 0;
 
   async function download(job: ExportJob) {
     setDownloading(job.id);
@@ -53,17 +66,50 @@ export function ExportsPage() {
           </Button>
         }
       />
+
+      <div className="filter-bar" role="search" aria-label="Export filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search exports</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search exports…"
+            aria-label="Search exports"
+          />
+        </label>
+        <div className="filter-spacer" />
+        {exports.data && (
+          <span className="result-count">
+            {total} export{total === 1 ? "" : "s"}
+            {searching ? " matching" : ""}
+          </span>
+        )}
+      </div>
+
       {error !== null && <ErrorNotice title="Download failed" error={new Error(errorMessage(error))} />}
       {exports.error !== null && <ErrorState error={exports.error} onRetry={exports.reload} />}
 
       <Panel className="table-panel" bodyClassName="table-panel-body">
-        {exports.loading && items.length === 0 ? (
+        {exports.loading && !exports.data ? (
           <LoadingBlock rows={6} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Icon name="download" size={26} />}
-            title="No exports yet"
-            description="Create an export from a run, selected runs, or a campaign. Jobs appear here with their generated file."
+            title={searching ? "No exports match this search" : "No exports yet"}
+            description={
+              searching
+                ? "Try a different filename or status, or clear the search to see the full list."
+                : "Create an export from a run, selected runs, or a campaign. Jobs appear here with their generated file."
+            }
+            action={
+              searching ? (
+                <button type="button" className="btn btn-default btn-md" onClick={() => setSearchInput("")}>
+                  Clear search
+                </button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="table-scroll">
@@ -115,6 +161,17 @@ export function ExportsPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {total > 0 && (
+          <Pagination
+            total={total}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={exports.loading}
+            itemLabel="exports"
+          />
         )}
       </Panel>
     </div>

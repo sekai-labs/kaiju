@@ -3,6 +3,21 @@
 export type RunStatus = "pending" | "queued" | "running" | "completed" | "failed" | "cancelled";
 export type VerdictStatus = "pass" | "fail" | "inconclusive";
 
+/** Shared query contract for server-side paginated table endpoints. */
+export interface PageParams {
+  limit?: number;
+  offset?: number;
+  q?: string;
+}
+
+/** Response envelope returned when a table endpoint is queried with paging. */
+export interface Paginated<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface User {
   id: string;
   email: string;
@@ -277,8 +292,18 @@ export interface EnvironmentDto {
   datasets: Array<{ name: string; filename: string; bytes: number }>;
   allowedHosts: string[];
   authProfileId: string | null;
+  /** Metadata for profiles owned by this environment. Config values are never included. */
+  authProfiles: EnvironmentAuthProfileSummary[];
   timeout: string | null;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface EnvironmentAuthProfileSummary {
+  id: string;
+  name: string;
+  shareGlobally: boolean;
+  isDefault: boolean;
   updatedAt: string;
 }
 
@@ -359,11 +384,17 @@ export interface AuthProfileDto {
   id: string;
   projectId: string;
   name: string;
+  ownerType: AuthProfileOwnerType;
+  ownerId: string | null;
+  /** Project profiles are always shared. Environment profiles opt in explicitly. */
+  shareGlobally: boolean;
   config: AuthProfileConfig;
   bodyRedacted: boolean;
   createdAt: string;
   updatedAt: string;
 }
+
+export type AuthProfileOwnerType = "project" | "environment" | "plan";
 
 /* -------------------------------- runs ---------------------------------- */
 

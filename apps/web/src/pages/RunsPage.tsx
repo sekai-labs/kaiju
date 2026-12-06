@@ -12,8 +12,9 @@ import {
   StatusBadge,
   VerdictBadge,
 } from "../components/StatusBadges";
-import { Button, EmptyState, FormError, LoadingBlock, Modal, Panel, Select } from "../components/ui";
+import { Button, EmptyState, FormError, Input, LoadingBlock, Modal, Panel, Select } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { ExportDialog } from "../components/ExportDialog";
 import { formatDateTime, formatDecimal, formatDuration, runDuration, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
@@ -40,6 +41,9 @@ export function RunsPage() {
   const initialPlan = new URLSearchParams(window.location.search).get("planId") ?? "";
   const [plan, setPlan] = useState(initialPlan);
   const [status, setStatus] = useState("");
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q, plan, status]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [exportOpen, setExportOpen] = useState(false);
   const [busyRun, setBusyRun] = useState<string | null>(null);
@@ -48,7 +52,16 @@ export function RunsPage() {
 
   const plans = useResource((signal) => api.listPlans(signal), []);
   const runs = useResource(async (signal) => {
-    const page = await api.listRuns({ planId: plan || undefined, status: status || undefined, limit: 100 });
+    const page = await api.listRunsPage(
+      {
+        planId: plan || undefined,
+        status: status || undefined,
+        q: q || undefined,
+        limit: pagination.limit,
+        offset: pagination.offset,
+      },
+      signal,
+    );
     const comparisons = new Map<string, RunComparison | null>();
     await Promise.all(
       page.items
@@ -62,7 +75,7 @@ export function RunsPage() {
         }),
     );
     return { page, comparisons };
-  }, [plan, status]);
+  }, [plan, status, q, pagination.limit, pagination.offset]);
 
   const pinnedByPlan = useMemo(() => {
     const map = new Map<string, string | null>();
@@ -76,13 +89,14 @@ export function RunsPage() {
     return items;
   }, [runs.data]);
 
-  const activeFilters = Boolean(plan || status);
+  const activeFilters = Boolean(plan || status || q);
   const allSelected = sorted.length > 0 && sorted.every((run) => selected.has(run.id));
   const canApprove = user?.role === "admin";
 
   function resetFilters() {
     setPlan("");
     setStatus("");
+    setSearchInput("");
   }
 
   function toggleAll(checked: boolean) {
@@ -141,6 +155,17 @@ export function RunsPage() {
       />
 
       <div className="filter-bar" role="search" aria-label="Run filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search runs</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search runs…"
+            aria-label="Search runs"
+          />
+        </label>
         <label className="filter-field">
           <span>Plan</span>
           <Select value={plan} onChange={(event) => setPlan(event.target.value)} aria-label="Filter by plan">
@@ -209,7 +234,7 @@ export function RunsPage() {
             title={activeFilters ? "No runs match these filters" : "No runs yet"}
             description={
               activeFilters
-                ? "Clear the plan and status filters to see the full execution history."
+                ? "Clear the plan, status or search filters to see the full execution history."
                 : "Open a plan and launch it against an environment to record the first run."
             }
             action={
@@ -334,6 +359,17 @@ export function RunsPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {(runs.data?.page.total ?? 0) > 0 && (
+          <Pagination
+            total={runs.data?.page.total ?? 0}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={runs.loading}
+            itemLabel="runs"
+          />
         )}
       </Panel>
 

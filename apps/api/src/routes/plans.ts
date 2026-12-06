@@ -24,6 +24,12 @@ const versionSchema = z.object({ plan: z.unknown() });
 
 const baselineSchema = z.object({ runId: z.string().uuid().nullable() });
 
+const pageQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
 interface PlanRow {
   id: string;
   project_id: string;
@@ -98,6 +104,41 @@ export async function registerPlanRoutes(app: FastifyInstance): Promise<void> {
       [request.auth!.projectId],
     );
     return { items: rows.map(planSummary) };
+  });
+
+  /** Paginated/searchable plan table. `/api/plans` stays complete for pickers. */
+  app.get("/api/plans/page", { preHandler: authenticate }, async (request) => {
+    const query = pageQuerySchema.safeParse(request.query);
+    if (!query.success) throw badRequest("Invalid query", query.error.issues);
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const params: unknown[] = [request.auth!.projectId];
+    let filters = "";
+    if (query.data.q) {
+      params.push(`%${query.data.q}%`);
+      const pattern = `$${params.length}`;
+      filters += ` and (p.name ilike ${pattern} or coalesce(p.description, '') ilike ${pattern})`;
+    }
+    const totalRow = await one<{ count: string }>(
+      `select count(*) as count from plans p where p.project_id = $1 ${filters}`,
+      params,
+    );
+    params.push(limit, offset);
+    const rows = await many<PlanRow>(
+      `select p.*, pv.version, pv.plan, pv.hash
+       from plans p
+       left join plan_versions pv on pv.id = p.current_version_id
+       where p.project_id = $1 ${filters}
+       order by p.updated_at desc, p.id desc
+       limit $${params.length - 1} offset $${params.length}`,
+      params,
+    );
+    return {
+      items: rows.map(planSummary),
+      total: Number(totalRow?.count ?? 0),
+      limit,
+      offset,
+    };
   });
 
   app.post("/api/plans", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request, reply) => {

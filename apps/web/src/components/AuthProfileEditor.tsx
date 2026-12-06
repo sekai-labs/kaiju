@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { AuthProfileConfig, AuthProfileDto, ExtractRule } from "../api/types";
-import { Button, Field, FormError, Input, InlineNotice, Modal, Select, Textarea } from "./ui";
+import { Button, Checkbox, Field, FormError, Input, InlineNotice, Modal, Select, Textarea } from "./ui";
 import { Icon } from "./Icon";
 import { KeyValueEditor } from "./KeyValueEditor";
 
@@ -14,15 +14,24 @@ function defaultRule(): ExtractRule {
 
 export function AuthProfileEditor({
   profile,
+  owner,
+  defaultShareGlobally = false,
   onSaved,
   onDeleted,
 }: {
   profile: AuthProfileDto | null;
+  /** New profiles are created inside this environment/plan. */
+  owner?: { type: "environment" | "plan"; id: string };
+  defaultShareGlobally?: boolean;
   onSaved: (profile: AuthProfileDto) => void;
   onDeleted: () => void;
 }) {
   const config = profile?.config ?? null;
+  const isPlanLocal = owner?.type === "plan" || profile?.ownerType === "plan";
+  const isEnvironmentOwned = owner?.type === "environment" || profile?.ownerType === "environment";
+  const ownerId = owner?.id ?? profile?.ownerId ?? null;
   const [name, setName] = useState(profile?.name ?? "");
+  const [shareGlobally, setShareGlobally] = useState(profile?.shareGlobally ?? defaultShareGlobally);
   const [method, setMethod] = useState(config?.login?.method ?? "POST");
   const [path, setPath] = useState(config?.login?.path ?? "/login");
   const [bodyType, setBodyType] = useState<NonNullable<AuthProfileConfig["login"]["bodyType"]>>(
@@ -97,15 +106,45 @@ export function AuthProfileEditor({
     setInfo(null);
     try {
       if (profile && nameOnlyMode) {
-        const updated = await api.updateAuthProfile(profile.id, { name: name.trim() });
+        const updated = isPlanLocal && ownerId
+          ? await api.updatePlanAuthProfile(ownerId, profile.id, { name: name.trim() })
+          : isEnvironmentOwned
+            ? await api.updateAuthProfile(
+                profile.id,
+                { name: name.trim(), shareGlobally },
+                ownerId ? { environmentId: ownerId } : undefined,
+              )
+            : await api.updateAuthProfile(profile.id, { name: name.trim() });
         onSaved(updated);
         setInfo("Name updated. The redacted login body and configuration were preserved unchanged.");
         return;
       }
       const configValue = buildConfig();
-      const result = profile
-        ? await api.updateAuthProfile(profile.id, { name: name.trim(), config: configValue })
-        : await api.createAuthProfile({ name: name.trim(), config: configValue });
+      let result: AuthProfileDto;
+      if (isPlanLocal) {
+        if (!ownerId) throw new Error("A plan is required to save a plan-local auth profile");
+        result = profile
+          ? await api.updatePlanAuthProfile(ownerId, profile.id, { name: name.trim(), config: configValue })
+          : await api.createPlanAuthProfile(ownerId, { name: name.trim(), config: configValue });
+      } else if (isEnvironmentOwned && ownerId) {
+        result = profile
+          ? await api.updateAuthProfile(
+              profile.id,
+              { name: name.trim(), config: configValue, shareGlobally },
+              { environmentId: ownerId },
+            )
+          : await api.createAuthProfile({
+              name: name.trim(),
+              config: configValue,
+              ownerType: "environment",
+              ownerId,
+              shareGlobally,
+            });
+      } else {
+        result = profile
+          ? await api.updateAuthProfile(profile.id, { name: name.trim(), config: configValue })
+          : await api.createAuthProfile({ name: name.trim(), config: configValue });
+      }
       onSaved(result);
       setInfo(profile ? "Auth profile updated." : "Auth profile created.");
     } catch (cause) {
@@ -120,7 +159,13 @@ export function AuthProfileEditor({
     setDeleting(true);
     setError(null);
     try {
-      await api.deleteAuthProfile(profile.id);
+      if (isPlanLocal && ownerId) {
+        await api.deletePlanAuthProfile(ownerId, profile.id);
+      } else if (isEnvironmentOwned && ownerId) {
+        await api.deleteAuthProfile(profile.id, { environmentId: ownerId });
+      } else {
+        await api.deleteAuthProfile(profile.id);
+      }
       setDeleteOpen(false);
       onDeleted();
     } catch (cause) {
@@ -146,6 +191,16 @@ export function AuthProfileEditor({
       {redacted && (
         <InlineNotice tone="warn">
           The login request body is redacted on read. Re-enter it to edit any config field; saving with an empty body updates only the name and preserves the stored configuration.
+        </InlineNotice>
+      )}
+      {isPlanLocal && (
+        <InlineNotice tone="info">
+          This profile is stored encrypted for this plan only. It is not selectable from other plans and never appears in plan JSON, summaries or exports.
+        </InlineNotice>
+      )}
+      {isEnvironmentOwned && (
+        <InlineNotice tone="info">
+          This profile belongs to this environment. Leave sharing off to keep it private to the environment.
         </InlineNotice>
       )}
 
@@ -194,6 +249,15 @@ export function AuthProfileEditor({
           />
         </Field>
       </div>
+
+      {isEnvironmentOwned && (
+        <Checkbox
+          label="Share globally across environments"
+          hint="Off by default. Shared profiles can be selected by plans running against any environment in this project."
+          checked={shareGlobally}
+          onChange={setShareGlobally}
+        />
+      )}
 
       <Field label="Login headers">
         <KeyValueEditor
@@ -339,7 +403,15 @@ export function AuthProfileEditor({
           disabled={!name.trim() || rules.filter((rule) => rule.var.trim()).length === 0}
           icon={<Icon name="check" size={14} />}
         >
-          {isNew ? "Create auth profile" : nameOnlyMode ? "Update name only" : "Save auth profile"}
+          {isNew
+            ? isPlanLocal
+              ? "Create plan-local profile"
+              : isEnvironmentOwned
+                ? "Create environment profile"
+                : "Create auth profile"
+            : nameOnlyMode
+              ? "Update name only"
+              : "Save auth profile"}
         </Button>
         {profile && (
           <Button variant="danger" onClick={() => setDeleteOpen(true)} icon={<Icon name="trash" size={14} />}>
@@ -361,7 +433,13 @@ export function AuthProfileEditor({
           </>
         }
       >
-        <p>Environments referencing this profile will lose their auth configuration after this deletion.</p>
+        <p>
+          {isPlanLocal
+            ? "This removes the encrypted profile from this plan. Future runs that reference it will be rejected."
+            : isEnvironmentOwned
+              ? "This removes the profile from this environment. Environments or plans that still reference it will fail until another profile is selected."
+              : "Environments referencing this profile will lose their auth configuration after this deletion."}
+        </p>
         {error !== null && <FormError>{errorMessage(error)}</FormError>}
       </Modal>
     </div>

@@ -24,6 +24,18 @@ const scheduleSchema = z.object({
 
 const schedulePatchSchema = scheduleSchema.partial();
 
+const listQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+function hasPagingQuery(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const query = raw as Record<string, unknown>;
+  return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
+
 interface ScheduleRow {
   id: string;
   project_id: string;
@@ -168,10 +180,43 @@ async function drainSchedulesInner(workerId: string): Promise<number> {
 
 export async function registerScheduleRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/schedules", { preHandler: authenticate }, async (request) => {
-    const rows = await many<ScheduleRow>("select * from schedules where project_id = $1 order by created_at desc", [
-      request.auth!.projectId,
-    ]);
-    return { items: rows.map(scheduleDto) };
+    const projectId = request.auth!.projectId;
+    if (!hasPagingQuery(request.query)) {
+      const rows = await many<ScheduleRow>(
+        "select * from schedules where project_id = $1 order by created_at desc",
+        [projectId],
+      );
+      return { items: rows.map(scheduleDto) };
+    }
+    const query = listQuerySchema.safeParse(request.query);
+    if (!query.success) throw badRequest("Invalid query", query.error.issues);
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const params: unknown[] = [projectId];
+    let filters = "";
+    if (query.data.q) {
+      params.push(`%${query.data.q}%`);
+      const pattern = `$${params.length}`;
+      filters += ` and (name ilike ${pattern} or cron ilike ${pattern})`;
+    }
+    const totalRow = await one<{ count: string }>(
+      `select count(*) as count from schedules where project_id = $1 ${filters}`,
+      params,
+    );
+    params.push(limit, offset);
+    const rows = await many<ScheduleRow>(
+      `select * from schedules
+       where project_id = $1 ${filters}
+       order by created_at desc, id desc
+       limit $${params.length - 1} offset $${params.length}`,
+      params,
+    );
+    return {
+      items: rows.map(scheduleDto),
+      total: Number(totalRow?.count ?? 0),
+      limit,
+      offset,
+    };
   });
 
   app.post(

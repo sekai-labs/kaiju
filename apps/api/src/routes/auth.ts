@@ -9,8 +9,9 @@ import {
   verifyPassword,
 } from "../crypto.js";
 import { authenticate, requireRole } from "../auth.js";
+import { audit } from "../audit.js";
 import { many, one } from "../db.js";
-import { conflict, notFound, parseBody, unauthorized } from "../errors.js";
+import { badRequest, conflict, notFound, parseBody, unauthorized } from "../errors.js";
 import { registerOAuthRoutes } from "./oauth.js";
 
 const registerSchema = z.object({
@@ -22,6 +23,16 @@ const registerSchema = z.object({
 const loginSchema = z.object({
   email: z.string().email(),
   password: z.string().min(1),
+});
+
+const profileUpdateSchema = z.object({
+  displayName: z.string().trim().min(1).max(200).nullable().optional(),
+  email: z.string().trim().email().max(320).optional(),
+});
+
+const passwordChangeSchema = z.object({
+  currentPassword: z.string().min(1).max(200),
+  newPassword: z.string().min(8).max(200),
 });
 
 const tokenSchema = z.object({
@@ -106,6 +117,69 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       [user.project_id],
     );
     return { user: userDto(user), project };
+  });
+
+  app.patch("/api/me/profile", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const body = parseBody(profileUpdateSchema, request.body);
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+
+    const nextDisplayName = body.displayName === undefined ? user.display_name : body.displayName;
+    const nextEmail = body.email === undefined ? user.email : body.email.toLowerCase();
+    const displayNameChanged = nextDisplayName !== user.display_name;
+    const emailChanged = nextEmail !== user.email;
+    if (!displayNameChanged && !emailChanged) return { user: userDto(user) };
+
+    if (emailChanged) {
+      const existing = await one<{ id: string }>(
+        "select id from users where email = $1 and id <> $2",
+        [nextEmail, user.id],
+      );
+      if (existing) throw conflict("Email is already registered");
+    }
+
+    const updated = await one<UserRow>(
+      `update users set display_name = $2, email = $3 where id = $1 returning *`,
+      [user.id, nextDisplayName, nextEmail],
+    );
+    if (!updated) throw notFound("User not found");
+
+    await audit({
+      projectId: request.auth.projectId,
+      userId: request.auth.userId,
+      action: "user.profile_updated",
+      targetType: "user",
+      targetId: user.id,
+      detail: { displayNameChanged, emailChanged },
+      ip: request.ip,
+    });
+    return { user: userDto(updated) };
+  });
+
+  app.post("/api/me/password", { preHandler: authenticate }, async (request) => {
+    if (!request.auth?.userId) throw unauthorized("User session required");
+    const body = parseBody(passwordChangeSchema, request.body);
+    const user = await one<UserRow>("select * from users where id = $1", [request.auth.userId]);
+    if (!user) throw notFound("User not found");
+    if (!verifyPassword(body.currentPassword, user.password_hash)) {
+      throw unauthorized("Current password is incorrect");
+    }
+    if (body.currentPassword === body.newPassword) {
+      throw badRequest("New password must differ from the current password");
+    }
+
+    await one("update users set password_hash = $2 where id = $1", [user.id, hashPassword(body.newPassword)]);
+    await audit({
+      projectId: request.auth.projectId,
+      userId: request.auth.userId,
+      action: "user.password_changed",
+      targetType: "user",
+      targetId: user.id,
+      detail: { sessionsRevoked: false },
+      ip: request.ip,
+    });
+    return { ok: true, sessionsRevoked: false };
   });
 
   app.get("/api/tokens", { preHandler: authenticate }, async (request) => {

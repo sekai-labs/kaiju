@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { CampaignSummary } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Badge, EmptyState, LoadingBlock, Panel } from "../components/ui";
+import { Badge, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
@@ -17,8 +19,20 @@ function campaignTone(status: string): "good" | "bad" | "info" | "warn" | "neutr
 }
 
 export function CampaignsPage() {
-  const campaigns = useResource((signal) => api.listCampaigns(signal), []);
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q]);
+  const campaigns = useResource(
+    (signal) =>
+      api.listCampaignsPage(
+        { q: q || undefined, limit: pagination.limit, offset: pagination.offset },
+        signal,
+      ),
+    [q, pagination.limit, pagination.offset],
+  );
   const items = campaigns.data?.items ?? [];
+  const total = campaigns.data?.total ?? 0;
+  const searching = q.length > 0;
 
   return (
     <div className="page">
@@ -33,17 +47,51 @@ export function CampaignsPage() {
           </Link>
         }
       />
+
+      <div className="filter-bar" role="search" aria-label="Campaign filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search campaigns</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search campaigns…"
+            aria-label="Search campaigns"
+          />
+        </label>
+        <div className="filter-spacer" />
+        {campaigns.data && (
+          <span className="result-count">
+            {total} campaign{total === 1 ? "" : "s"}
+            {searching ? " matching" : ""}
+          </span>
+        )}
+      </div>
+
       {campaigns.error !== null && <ErrorState error={campaigns.error} onRetry={campaigns.reload} />}
 
       <Panel className="table-panel" bodyClassName="table-panel-body">
-        {campaigns.loading && items.length === 0 ? (
+        {campaigns.loading && !campaigns.data ? (
           <LoadingBlock rows={6} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Icon name="grid" size={26} />}
-            title="No campaigns yet"
-            description="Sweep VU and RPS levels with repeats to find the sustainable capacity of a plan, then inspect the heatmap and variance."
-            action={<Link to="/campaigns/new" className="btn btn-primary btn-md">Create a campaign</Link>}
+            title={searching ? "No campaigns match this search" : "No campaigns yet"}
+            description={
+              searching
+                ? "Try a different campaign name or clear the search to see the full list."
+                : "Sweep VU and RPS levels with repeats to find the sustainable capacity of a plan, then inspect the heatmap and variance."
+            }
+            action={
+              searching ? (
+                <button type="button" className="btn btn-default btn-md" onClick={() => setSearchInput("")}>
+                  Clear search
+                </button>
+              ) : (
+                <Link to="/campaigns/new" className="btn btn-primary btn-md">Create a campaign</Link>
+              )
+            }
           />
         ) : (
           <div className="table-scroll">
@@ -86,6 +134,17 @@ export function CampaignsPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {total > 0 && (
+          <Pagination
+            total={total}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={campaigns.loading}
+            itemLabel="campaigns"
+          />
         )}
       </Panel>
     </div>

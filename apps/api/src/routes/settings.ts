@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authenticate, requireRole } from "../auth.js";
 import { one, many } from "../db.js";
-import { parseBody } from "../errors.js";
+import { badRequest, parseBody } from "../errors.js";
 import { loadGuardrails } from "../services/guardrails.js";
 
 const settingsSchema = z.object({
@@ -18,6 +18,18 @@ const projectSchema = z.object({
   maxDurationSeconds: z.number().int().min(10).max(86_400).optional(),
   maxRatePerSecond: z.number().int().min(1).max(10_000_000).optional(),
 });
+
+const auditQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  offset: z.coerce.number().int().min(0).default(0),
+  q: z.string().trim().max(200).optional(),
+  action: z.string().trim().min(1).max(120).optional(),
+  targetType: z.string().trim().min(1).max(80).optional(),
+});
+
+function likePattern(value: string): string {
+  return `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+}
 
 export async function registerSettingsRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/settings", { preHandler: authenticate }, async (request) => {
@@ -89,8 +101,54 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
   });
 
   app.get("/api/audit", { preHandler: authenticate }, async (request) => {
-    const url = new URL(request.url, "http://localhost");
-    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 100)));
+    const parsed = auditQuerySchema.safeParse(request.query);
+    if (!parsed.success) {
+      throw badRequest(
+        "Audit query failed validation",
+        parsed.error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+          code: issue.code,
+        })),
+      );
+    }
+    const { limit, offset } = parsed.data;
+    const q = parsed.data.q?.trim();
+    const action = parsed.data.action?.trim();
+    const targetType = parsed.data.targetType?.trim();
+
+    const filters: string[] = ["a.project_id = $1"];
+    const params: unknown[] = [request.auth!.projectId];
+
+    if (q) {
+      params.push(likePattern(q));
+      const pattern = `$${params.length}`;
+      filters.push(
+        `(a.action ilike ${pattern}
+          or coalesce(a.target_type, '') ilike ${pattern}
+          or coalesce(a.target_id, '') ilike ${pattern}
+          or coalesce(u.email, '') ilike ${pattern}
+          or coalesce(a.detail::text, '') ilike ${pattern}
+          or coalesce(a.user_id::text, '') ilike ${pattern}
+          or coalesce(a.agent_id::text, '') ilike ${pattern})`,
+      );
+    }
+    if (action) {
+      params.push(action);
+      filters.push(`a.action = $${params.length}`);
+    }
+    if (targetType) {
+      params.push(targetType);
+      filters.push(`a.target_type = $${params.length}`);
+    }
+
+    const where = filters.join(" and ");
+    const countRow = await one<{ count: string }>(
+      `select count(*)::text as count
+       from audit_log a left join users u on u.id = a.user_id
+       where ${where}`,
+      params,
+    );
     const rows = await many<{
       id: string;
       user_id: string | null;
@@ -104,9 +162,12 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
       email: string | null;
     }>(
       `select a.*, u.email from audit_log a left join users u on u.id = a.user_id
-       where a.project_id = $1 order by a.created_at desc limit $2`,
-      [request.auth!.projectId, limit],
+       where ${where}
+       order by a.created_at desc, a.id desc
+       limit $${params.length + 1} offset $${params.length + 2}`,
+      [...params, limit, offset],
     );
+
     return {
       items: rows.map((row) => ({
         id: row.id,
@@ -120,6 +181,9 @@ export async function registerSettingsRoutes(app: FastifyInstance): Promise<void
         ip: row.ip,
         createdAt: row.created_at.toISOString(),
       })),
+      total: Number(countRow?.count ?? 0),
+      limit,
+      offset,
     };
   });
 

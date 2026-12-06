@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage, isApiError } from "../api/client";
-import type { Issue, PlanJson, PlanSummary, PlanVersion, ValidationResult } from "../api/types";
+import type { AuthProfileDto, Issue, PlanJson, PlanSummary, PlanVersion, ValidationResult } from "../api/types";
 import { useResource } from "../hooks/useResource";
 import { JsonEditor } from "../components/JsonEditor";
 import { VisualPlanEditor } from "../components/VisualPlanEditor";
+import { AuthProfileEditor } from "../components/AuthProfileEditor";
 import { Button, EmptyState, Field, FormError, InlineNotice, Input, LoadingBlock, Modal, Panel, Select, Tabs } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { formatDateTime, formatRelative, shortHash, shortId } from "../lib/format";
@@ -44,6 +45,10 @@ export function PlanEditorPage() {
   const agents = useResource((signal) => api.listAgents(signal), []);
   const dataSheets = useResource((signal) => api.listDataSheets(signal), []);
   const authProfiles = useResource((signal) => api.listAuthProfiles(signal), []);
+  const planAuthProfiles = useResource(
+    (signal) => (planId ? api.listPlanAuthProfiles(planId, signal) : Promise.resolve({ items: [] })),
+    [planId],
+  );
 
   const initial = useMemo(() => newPlanJson(), []);
   const initialText = useMemo(() => JSON.stringify(initial, null, 2), [initial]);
@@ -63,6 +68,7 @@ export function PlanEditorPage() {
   const [schemaError, setSchemaError] = useState<unknown>(null);
   const schemaRequest = useRef<Promise<Record<string, unknown>> | null>(null);
   const [runOpen, setRunOpen] = useState(false);
+  const [profileEditor, setProfileEditor] = useState<{ profile: AuthProfileDto | null } | null>(null);
 
   function loadSchema(): Promise<Record<string, unknown>> {
     schemaRequest.current ??= api.getPlanSchema();
@@ -85,6 +91,12 @@ export function PlanEditorPage() {
 
   const summary = bundle.data?.summary ?? null;
   const versions = bundle.data?.versions ?? [];
+  const visibleAuthProfiles = useMemo(() => {
+    const merged = new Map<string, AuthProfileDto>();
+    for (const profile of authProfiles.data?.items ?? []) merged.set(profile.name, profile);
+    for (const profile of planAuthProfiles.data?.items ?? []) merged.set(profile.name, profile);
+    return Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [authProfiles.data, planAuthProfiles.data]);
   const currentVersionId = summary?.currentVersionId ?? null;
   const dirty = text !== savedText;
 
@@ -360,8 +372,8 @@ export function PlanEditorPage() {
                 plan={parsed}
                 agents={agents.data?.items ?? []}
                 dataSheets={dataSheets.data?.items ?? []}
-                authProfiles={authProfiles.data?.items ?? []}
-                authProfilesUnavailable={authProfiles.error !== null}
+                authProfiles={visibleAuthProfiles}
+                authProfilesUnavailable={authProfiles.error !== null || planAuthProfiles.error !== null}
                 onChange={applyPlan}
               />
             )}
@@ -407,6 +419,47 @@ export function PlanEditorPage() {
             )}
           </Panel>
 
+          <Panel
+            title="Plan auth profiles"
+            subtitle="Profiles stored encrypted on this plan. They are selectable only here, never from other plans."
+            actions={
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Icon name="plus" size={13} />}
+                disabled={isNew}
+                onClick={() => setProfileEditor({ profile: null })}
+              >
+                New
+              </Button>
+            }
+          >
+            {isNew ? (
+              <p className="text-xs text-slate-400">Create the plan before adding plan-local profiles.</p>
+            ) : planAuthProfiles.loading && !planAuthProfiles.data ? (
+              <LoadingBlock rows={2} compact />
+            ) : (planAuthProfiles.data?.items.length ?? 0) === 0 ? (
+              <p className="text-xs text-slate-400">No plan-local profiles yet. Shared and environment profiles remain available in the step picker.</p>
+            ) : (
+              <ul className="space-y-2">
+                {planAuthProfiles.data?.items.map((profile) => (
+                  <li key={profile.id} className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-slate-950/40 px-2.5 py-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-slate-100">{profile.name}</p>
+                      <p className="text-[10px] text-slate-500">plan-local · {profile.config.login.method} {profile.config.login.path}</p>
+                    </div>
+                    <Button size="sm" variant="ghost" onClick={() => setProfileEditor({ profile })}>
+                      Edit
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {planAuthProfiles.error !== null && (
+              <p className="mt-2 text-xs text-red-300">{errorMessage(planAuthProfiles.error)}</p>
+            )}
+          </Panel>
+
           <Panel title="Run this plan" subtitle="Executes the saved current version. Unsaved edits are not included.">
             <Button
               variant="primary"
@@ -423,6 +476,32 @@ export function PlanEditorPage() {
           </Panel>
         </aside>
       </div>
+
+      <Modal
+        open={profileEditor !== null}
+        onClose={() => setProfileEditor(null)}
+        title={profileEditor?.profile ? "Edit plan auth profile" : "New plan auth profile"}
+        width={860}
+      >
+        {profileEditor && planId ? (
+          <AuthProfileEditor
+            profile={profileEditor.profile}
+            owner={{ type: "plan", id: planId }}
+            onSaved={() => {
+              setProfileEditor(null);
+              setSaveInfo("Plan-local auth profile saved. It is available in this plan’s step pickers.");
+              planAuthProfiles.reload();
+            }}
+            onDeleted={() => {
+              setProfileEditor(null);
+              setSaveInfo("Plan-local auth profile deleted.");
+              planAuthProfiles.reload();
+            }}
+          />
+        ) : (
+          <p className="text-sm text-slate-400">Save the plan before creating plan-local auth profiles.</p>
+        )}
+      </Modal>
 
       <Modal open={schemaOpen} onClose={() => setSchemaOpen(false)} title="Plan JSON Schema" width={780}>
         {schemaError !== null && <FormError>{errorMessage(schemaError)}</FormError>}

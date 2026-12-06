@@ -1,17 +1,31 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { PlanSummary } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Badge, EmptyState, LoadingBlock, Panel } from "../components/ui";
+import { Badge, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortHash, shortId } from "../lib/format";
 import { stepCount } from "../lib/plan";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
 export function PlansPage() {
-  const plans = useResource((signal) => api.listPlans(signal), []);
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q]);
+  const plans = useResource(
+    (signal) =>
+      api.listPlansPage(
+        { q: q || undefined, limit: pagination.limit, offset: pagination.offset },
+        signal,
+      ),
+    [q, pagination.limit, pagination.offset],
+  );
   const items = plans.data?.items ?? [];
+  const total = plans.data?.total ?? 0;
+  const searching = q.length > 0;
 
   return (
     <div className="page">
@@ -27,6 +41,27 @@ export function PlansPage() {
         }
       />
 
+      <div className="filter-bar" role="search" aria-label="Plan filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search plans</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search plans…"
+            aria-label="Search plans"
+          />
+        </label>
+        <div className="filter-spacer" />
+        {plans.data && (
+          <span className="result-count">
+            {total} plan{total === 1 ? "" : "s"}
+            {searching ? " matching" : ""}
+          </span>
+        )}
+      </div>
+
       {plans.error !== null && <ErrorState error={plans.error} onRetry={plans.reload} />}
 
       <Panel className="table-panel" bodyClassName="table-panel-body">
@@ -35,13 +70,23 @@ export function PlansPage() {
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Icon name="plans" size={26} />}
-            title="No plans in this project"
-            description="A plan defines groups, executors, steps and SLOs. Create one with the visual editor or paste JSON."
+            title={searching ? "No plans match this search" : "No plans in this project"}
+            description={
+              searching
+                ? "Try a different plan name or description, or clear the search to see the full list."
+                : "A plan defines groups, executors, steps and SLOs. Create one with the visual editor or paste JSON."
+            }
             action={
-              <Link to="/plans/new" className="btn btn-primary btn-md">
-                <Icon name="plus" size={14} />
-                <span>Create the first plan</span>
-              </Link>
+              searching ? (
+                <button type="button" className="btn btn-default btn-md" onClick={() => setSearchInput("")}>
+                  Clear search
+                </button>
+              ) : (
+                <Link to="/plans/new" className="btn btn-primary btn-md">
+                  <Icon name="plus" size={14} />
+                  <span>Create the first plan</span>
+                </Link>
+              )
             }
           />
         ) : (
@@ -94,6 +139,17 @@ export function PlansPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {total > 0 && (
+          <Pagination
+            total={total}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={plans.loading}
+            itemLabel="plans"
+          />
         )}
       </Panel>
       <p className="page-footnote">

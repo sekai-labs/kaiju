@@ -90,6 +90,18 @@ describe("api client", () => {
     expect(url).toBe("/api/runs?planId=p1&limit=50");
   });
 
+  it("loads the paginated plan table from the dedicated paged route", async () => {
+    const fetchMock = stubFetch(
+      jsonResponse(200, { items: [{ id: "plan-1", name: "Plan 1" }], total: 3, limit: 25, offset: 0 }),
+    );
+
+    const page = await api.listPlansPage({ limit: 25, offset: 0 });
+
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/plans/page?limit=25&offset=0");
+    expect(page).toMatchObject({ total: 3, limit: 25, offset: 0 });
+  });
+
   it("maps structured API errors into ApiError with issues", async () => {
     stubFetch(
       jsonResponse(400, {

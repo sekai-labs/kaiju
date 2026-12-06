@@ -147,7 +147,7 @@ creation instead of silently running unauthenticated.
 refresh policy reinstalled.
 
 ## D27 — MCP management is catalog-driven behind the same-origin BFF (2026-12-06)
-The sidebar **MCP** page (`/mcp-console`) is the management surface for assistant access:
+The **Settings → MCP** page (`/settings/mcp`) is the management surface for assistant access:
 same-origin endpoint and client config, token create/revoke, a searchable tool/resource
 catalog, and an `initialize` handshake test. The catalog lives in
 `packages/mcp/src/catalog.ts` and is served by authenticated `GET /api/mcp/info`; the page
@@ -162,6 +162,26 @@ claim one. The handshake button uses the signed-in session, not a stored client 
 
 The browser talks to the API through same-origin `/api`, `/mcp` and `/healthz`; Vite's dev
 proxy or the Bun `apps/web/bff.ts` production server forwards them to `KAIJU_API_URL`, read
-server-side. No public `VITE_*` API URL is exposed. `/mcp-console` is the page route and `/mcp`
-is the transport endpoint; the page is linked as **MCP** in the sidebar and is directly
-addressable at `/mcp-console`.
+server-side. No public `VITE_*` API URL is exposed. `/settings/mcp` is the page route and `/mcp`
+is the transport endpoint; the page is linked from Settings and is directly addressable at
+`/settings/mcp`. D28 later superseded the top-level sidebar placement.
+
+## D28 — Settings, paged tables and scoped auth profiles (2026-12-06)
+Navigation is grouped into Operate, Build, Infrastructure and Settings. Settings is a
+task-oriented subnav (Profile, Account security, SSO, Audit logs, Environments, MCP,
+Guardrails & project) instead of one long stacked page; MCP moved from the primary sidebar to
+`/settings/mcp`, while `/mcp` remains the transport.
+
+Table screens paginate and search server-side with `?limit&offset&q` and
+`{items,total,limit,offset}`; editor/reference requests that omit paging params keep receiving
+the complete list, so pickers never silently lose options. Environments, data sheets, plans,
+runs, campaigns, suites, exports, agents, schedules, OpenAPI catalogs and audit logs expose the
+common paged contract. Plan-local auth profiles live in `plan_auth_profiles` with encrypted configs,
+never in plan JSON; environment profiles are private unless explicitly `shareGlobally`.
+Resolution gives plan-local profiles highest precedence by name, then the selected
+environment, shared environment profiles and legacy project profiles.
+
+Plan editing uses native drag-and-drop with keyboard alternatives, FLIP movement feedback,
+dirty-field highlighting and cross-group step moves. MCP setup documents OMP, Antigravity,
+OpenCode, Claude Code, Cursor, VS Code and generic Streamable HTTP clients; no provider is
+claimed as validated beyond the MCP protocol handshake itself.

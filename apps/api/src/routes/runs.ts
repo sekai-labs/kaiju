@@ -78,9 +78,17 @@ const listQuerySchema = z.object({
   planId: z.string().uuid().optional(),
   campaignId: z.string().uuid().optional(),
   status: z.enum(["queued", "pending", "running", "completed", "failed", "cancelled"]).optional(),
-  limit: z.coerce.number().int().min(1).max(200).optional(),
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
+
+/** True when the caller opted into the paginated envelope. */
+function hasPagingQuery(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const query = raw as Record<string, unknown>;
+  return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
 
 export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/runs", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request, reply) => {
@@ -110,7 +118,62 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/runs", { preHandler: authenticate }, async (request) => {
     const query = listQuerySchema.safeParse(request.query);
     if (!query.success) throw badRequest("Invalid query", query.error.issues);
-    return listRuns(request.auth!.projectId, query.data);
+    const projectId = request.auth!.projectId;
+    if (!hasPagingQuery(request.query)) return listRuns(projectId, query.data);
+
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const params: unknown[] = [projectId];
+    let filters = "";
+    if (query.data.planId) {
+      params.push(query.data.planId);
+      filters += ` and r.plan_id = $${params.length}`;
+    }
+    if (query.data.campaignId) {
+      params.push(query.data.campaignId);
+      filters += ` and r.campaign_id = $${params.length}`;
+    }
+    if (query.data.status) {
+      params.push(query.data.status);
+      filters += ` and r.status = $${params.length}`;
+    }
+    if (query.data.q) {
+      params.push(`%${query.data.q}%`);
+      const pattern = `$${params.length}`;
+      filters += ` and (coalesce(p.name, '') ilike ${pattern}
+        or coalesce(r.plan_snapshot->>'name', '') ilike ${pattern}
+        or coalesce(r.build_sha, '') ilike ${pattern}
+        or r.status ilike ${pattern})`;
+    }
+    const totalRow = await one<{ count: string }>(
+      `select count(*) as count
+       from runs r
+       left join plans p on p.id = r.plan_id
+       where r.project_id = $1 ${filters}`,
+      params,
+    );
+    params.push(limit, offset);
+    const rows = await many<RunRow>(
+      `select r.*, p.name as plan_name, pv.version as plan_version,
+              e.name as environment_name, a.name as agent_name
+       from runs r
+       left join plans p on p.id = r.plan_id
+       left join plan_versions pv on pv.id = r.plan_version_id
+       left join environments e on e.id = r.environment_id
+       left join agents a on a.id = r.agent_id
+       where r.project_id = $1 ${filters}
+       order by r.created_at desc, r.id desc
+       limit $${params.length - 1} offset $${params.length}`,
+      params,
+    );
+    const shards = await loadRunShards(rows.map((row) => row.id));
+    for (const row of rows) row.shards = shards.get(row.id) ?? [];
+    return {
+      items: rows.map(runToDto),
+      total: Number(totalRow?.count ?? 0),
+      limit,
+      offset,
+    };
   });
 
   app.get("/api/runs/:id", { preHandler: authenticate }, async (request) => {

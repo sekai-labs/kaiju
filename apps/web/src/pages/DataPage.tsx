@@ -2,19 +2,31 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { DataSheetDto } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Button, EmptyState, LoadingBlock, Panel } from "../components/ui";
+import { Button, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { DataSheetEditor } from "../components/DataSheetEditor";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 import { classNames, formatRelative, shortId } from "../lib/format";
 
 export function DataPage() {
-  const sheets = useResource((signal) => api.listDataSheets(signal), []);
+  const [query, setQuery] = useState("");
+  const debouncedQuery = useDebouncedValue(query);
+  const pager = usePagination(debouncedQuery);
+  const sheets = useResource(
+    (signal) =>
+      api.listDataSheetsPage(
+        { q: debouncedQuery.trim() || undefined, limit: pager.limit, offset: pager.offset },
+        signal,
+      ),
+    [debouncedQuery, pager.limit, pager.offset],
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   const items = sheets.data?.items ?? [];
+  const total = sheets.data?.total ?? items.length;
   const detail = useResource(
     async (signal) => {
       if (creating || !selectedId) return null;
@@ -24,7 +36,12 @@ export function DataPage() {
   );
 
   useEffect(() => {
-    if (!creating && !selectedId && items.length > 0) setSelectedId(items[0]!.id);
+    if (creating) return;
+    if (items.length === 0) {
+      if (selectedId) setSelectedId(null);
+      return;
+    }
+    if (!selectedId || !items.some((sheet) => sheet.id === selectedId)) setSelectedId(items[0]!.id);
   }, [creating, selectedId, items]);
 
   const selected = creating ? null : detail.data;
@@ -37,10 +54,8 @@ export function DataPage() {
   }
 
   function handleDeleted() {
-    const remaining = items.filter((sheet) => sheet.id !== selectedId);
-    setSelectedId(remaining[0]?.id ?? null);
+    setSelectedId(null);
     setCreating(false);
-    sheets.setData({ items: remaining });
     sheets.reload();
   }
 
@@ -65,6 +80,14 @@ export function DataPage() {
 
       <div className="master-detail">
         <Panel title="Data sheets" bodyClassName="list-panel-body">
+          <div className="mb-2">
+            <Input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search data sheets…"
+              aria-label="Search data sheets"
+            />
+          </div>
           {sheets.loading && items.length === 0 ? (
             <LoadingBlock rows={5} compact />
           ) : items.length === 0 ? (
@@ -106,6 +129,15 @@ export function DataPage() {
               )}
             </ul>
           )}
+          <Pagination
+            total={total}
+            limit={pager.limit}
+            offset={pager.offset}
+            onOffsetChange={pager.setOffset}
+            onLimitChange={pager.setLimit}
+            loading={sheets.loading}
+            itemLabel="sheets"
+          />
         </Panel>
 
         <Panel

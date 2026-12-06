@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
+import { z } from "zod";
 import { CampaignSchema } from "@kaiju/schema";
 import { authenticate, requireRole } from "../auth.js";
-import { parseBody } from "../errors.js";
+import { badRequest, parseBody } from "../errors.js";
 import {
   createCampaign,
   getCampaignDetail,
@@ -9,9 +10,42 @@ import {
   stopCampaign,
 } from "../services/campaigns.js";
 
+const listQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+function hasPagingQuery(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const query = raw as Record<string, unknown>;
+  return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
+
 export async function registerCampaignRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/campaigns", { preHandler: authenticate }, async (request) => {
-    return { items: await listCampaigns(request.auth!.projectId) };
+    const projectId = request.auth!.projectId;
+    if (!hasPagingQuery(request.query)) return { items: await listCampaigns(projectId) };
+    const query = listQuerySchema.safeParse(request.query);
+    if (!query.success) throw badRequest("Invalid query", query.error.issues);
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const all = await listCampaigns(projectId);
+    const needle = query.data.q?.toLowerCase();
+    const filtered = needle
+      ? all.filter((campaign) =>
+          [campaign.name, campaign.planName].some((value) => (value ?? "").toLowerCase().includes(needle)),
+        )
+      : all;
+    const sorted = [...filtered].sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+    );
+    return {
+      items: sorted.slice(offset, offset + limit),
+      total: sorted.length,
+      limit,
+      offset,
+    };
   });
 
   app.post(

@@ -10,7 +10,7 @@
     "build": "tsup src/index.ts --format esm --clean --no-splitting",
     "migrate": "bun src/migrate.ts",
     "seed": "bun src/seed.ts",
-    "test": "vitest run --root ../.. apps/api/test"
+    "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.1",

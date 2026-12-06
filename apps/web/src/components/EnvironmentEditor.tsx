@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { api, errorMessage } from "../api/client";
 import type { AuthProfileDto, EnvironmentDto, EnvironmentInput } from "../api/types";
-import { Button, Field, FormError, Input, InlineNotice, Modal, Select, Textarea } from "./ui";
+import { Button, Checkbox, Field, FormError, Input, InlineNotice, Modal, Select, Textarea } from "./ui";
 import { Icon } from "./Icon";
 import { KeyValueEditor } from "./KeyValueEditor";
+import { AuthProfileEditor } from "./AuthProfileEditor";
+import { useResource } from "../hooks/useResource";
 import { formatBytes } from "../lib/format";
 
 interface DatasetDraft {
@@ -13,16 +15,23 @@ interface DatasetDraft {
   content: string;
 }
 
+type ProfileDialog =
+  | { mode: "new" }
+  | { mode: "edit"; profile: AuthProfileDto }
+  | null;
+
 export function EnvironmentEditor({
   environment,
   profiles,
   onSaved,
   onDeleted,
+  onProfilesChanged,
 }: {
   environment: EnvironmentDto | null;
   profiles: AuthProfileDto[];
   onSaved: (environment: EnvironmentDto) => void;
   onDeleted: () => void;
+  onProfilesChanged?: () => void;
 }) {
   const [name, setName] = useState(environment?.name ?? "");
   const [baseUrl, setBaseUrl] = useState(environment?.baseUrl ?? "");
@@ -38,10 +47,48 @@ export function EnvironmentEditor({
   const [saved, setSaved] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [profileDialog, setProfileDialog] = useState<ProfileDialog>(null);
+  const [profileError, setProfileError] = useState<unknown>(null);
+  const [profileBusyId, setProfileBusyId] = useState<string | null>(null);
+
+  const environmentId = environment?.id ?? null;
+  const profileResource = useResource(
+    (signal) =>
+      environmentId
+        ? api.listAuthProfiles(signal, { environmentId })
+        : Promise.resolve({ items: [] as AuthProfileDto[] }),
+    [environmentId],
+  );
+  const visibleProfiles = profileResource.data?.items ?? profiles;
+  const ownedProfiles = visibleProfiles.filter(
+    (profile) => profile.ownerType === "environment" && profile.ownerId === environmentId,
+  );
 
   const isNew = !environment;
   const secretEntries = Object.entries(secrets).filter(([key]) => key.trim());
   const datasetEntries = datasets.filter((dataset) => dataset.name.trim() && dataset.filename.trim() && dataset.content);
+
+  async function toggleShare(profile: AuthProfileDto, shareGlobally: boolean) {
+    if (!environmentId) return;
+    setProfileBusyId(profile.id);
+    setProfileError(null);
+    try {
+      await api.updateAuthProfile(profile.id, { shareGlobally }, { environmentId });
+      profileResource.reload();
+      onProfilesChanged?.();
+    } catch (cause) {
+      setProfileError(cause);
+    } finally {
+      setProfileBusyId(null);
+    }
+  }
+
+  function handleProfileSaved() {
+    setProfileDialog(null);
+    profileResource.reload();
+    onProfilesChanged?.();
+  }
+
 
   async function save() {
     setSaving(true);
@@ -143,14 +190,85 @@ export function EnvironmentEditor({
         <Field label="Timeout" htmlFor="env-timeout" hint="Optional run wall-clock override, e.g. 10m.">
           <Input id="env-timeout" value={timeout} onChange={(event) => setTimeout(event.target.value)} placeholder="10m" className="mono" />
         </Field>
-        <Field label="Auth profile" htmlFor="env-auth" hint="Applied to steps unless the step opts out.">
+        <Field
+          label="Auth profile"
+          htmlFor="env-auth"
+          hint="Project profiles, profiles owned by this environment, and globally shared profiles."
+        >
           <Select id="env-auth" value={authProfileId} onChange={(event) => setAuthProfileId(event.target.value)}>
             <option value="">No auth profile</option>
-            {profiles.map((profile) => (
-              <option key={profile.id} value={profile.id}>{profile.name}</option>
+            {visibleProfiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.ownerType === "environment" && profile.ownerId === environmentId
+                  ? `${profile.name} (this environment)`
+                  : profile.ownerType === "environment" && profile.shareGlobally
+                    ? `${profile.name} (shared)`
+                    : profile.name}
+              </option>
             ))}
+            {authProfileId && !visibleProfiles.some((profile) => profile.id === authProfileId) && (
+              <option value={authProfileId}>Current profile (unavailable)</option>
+            )}
           </Select>
         </Field>
+      </div>
+
+      <div className="subsection">
+        <div className="subsection-head">
+          <div>
+            <h4>Environment auth profiles</h4>
+            <p className="field-hint">
+              Profiles owned by this environment. They stay private unless you share them globally.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<Icon name="plus" size={13} />}
+            disabled={!environment}
+            onClick={() => setProfileDialog({ mode: "new" })}
+          >
+            Add profile
+          </Button>
+        </div>
+        {profileError !== null && <FormError>{errorMessage(profileError)}</FormError>}
+        {!environment ? (
+          <InlineNotice tone="info">Save the environment first, then add profiles that belong to it.</InlineNotice>
+        ) : ownedProfiles.length === 0 ? (
+          <p className="field-hint">No environment-owned auth profiles yet.</p>
+        ) : (
+          <ul className="divide-y divide-white/10 rounded-lg border border-white/10">
+            {ownedProfiles.map((profile) => (
+              <li key={profile.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className="truncate font-medium">{profile.name}</span>
+                    {profile.id === authProfileId && (
+                      <span className="badge badge-neutral">default</span>
+                    )}
+                    {profile.shareGlobally && <span className="badge badge-neutral">shared</span>}
+                  </div>
+                  <p className="mono truncate text-xs text-white/50">
+                    {profile.config.login?.method ?? "?"} {profile.config.login?.path ?? "?"}
+                  </p>
+                </div>
+                <Checkbox
+                  label="Share globally"
+                  checked={profile.shareGlobally}
+                  disabled={profileBusyId === profile.id}
+                  onChange={(checked) => void toggleShare(profile, checked)}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setProfileDialog({ mode: "edit", profile })}
+                >
+                  Edit
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <Field label="Allowed hosts" htmlFor="env-hosts" hint="Comma or newline separated. Empty means the project allowlist governs.">
@@ -303,10 +421,31 @@ export function EnvironmentEditor({
         }
       >
         <p>
-          This permanently removes the environment, its encrypted secrets and dataset contents. Runs already
-          executed keep their encrypted snapshot and are not affected.
+          This permanently removes the environment, its encrypted secrets, dataset contents and environment-owned
+          auth profiles. Runs already executed keep their encrypted snapshot and are not affected.
         </p>
         {error !== null && <FormError>{errorMessage(error)}</FormError>}
+      </Modal>
+
+      <Modal
+        open={profileDialog !== null}
+        onClose={() => setProfileDialog(null)}
+        title={
+          profileDialog?.mode === "edit"
+            ? `Edit ${profileDialog.profile.name}`
+            : "New environment auth profile"
+        }
+        width={760}
+      >
+        {environment && profileDialog && (
+          <AuthProfileEditor
+            key={profileDialog.mode === "new" ? "new-environment-profile" : profileDialog.profile.id}
+            profile={profileDialog.mode === "edit" ? profileDialog.profile : null}
+            owner={{ type: "environment", id: environment.id }}
+            onSaved={handleProfileSaved}
+            onDeleted={handleProfileSaved}
+          />
+        )}
       </Modal>
     </div>
   );

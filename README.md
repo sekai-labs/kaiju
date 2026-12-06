@@ -45,7 +45,7 @@ docker compose up --build
 
 - UI: <http://localhost:8080>
 - API: <http://localhost:4000>
-- MCP console: <http://localhost:8080/mcp-console>
+- MCP console: <http://localhost:8080/settings/mcp> (Settings → MCP)
 - MCP endpoint: `http://localhost:8080/mcp`
 - Sample API: <http://localhost:4100> (also serves `/openapi.json`)
 
@@ -185,13 +185,14 @@ The canonical schema is `packages/schema/src/plan.ts`; JSON Schema is served at
 
 ## MCP
 
-Open **MCP** in the sidebar (direct URL `/mcp-console`). The page shows the same-origin
-endpoint (`window.location.origin + "/mcp"`), copy-ready Claude Code and JSON client config,
-token lifecycle, a searchable catalog of every tool and resource, and **Test connection**,
-which performs an MCP `initialize` handshake with the signed-in session. `/mcp` remains the
-Streamable HTTP transport endpoint.
+Open **Settings → MCP** (direct URL `/settings/mcp`). The page shows the same-origin
+endpoint (`window.location.origin + "/mcp"`), copy-ready client setup for OMP, Antigravity,
+OpenCode, Claude Code, Cursor, VS Code and generic Streamable HTTP clients, token lifecycle,
+a searchable catalog of every tool and resource, and **Test connection**, which performs an
+MCP `initialize` handshake with the signed-in session. `/mcp` remains the Streamable HTTP
+transport endpoint.
 
-Create a token in **MCP → Access tokens** (the default set is `read`, `write`, `run`, `mcp`;
+Create a token in **Settings → MCP → Access tokens** (the default set is `read`, `write`, `run`, `mcp`;
 the transport requires `mcp`), copy it from the one-time dialog, then register the server:
 
 ```bash

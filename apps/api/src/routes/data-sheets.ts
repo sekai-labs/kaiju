@@ -2,14 +2,17 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
-import { parseBody } from "../errors.js";
+import { many, one } from "../db.js";
+import { badRequest, parseBody } from "../errors.js";
 import {
   createDataSheet,
+  dataSheetToSummary,
   deleteDataSheet,
   getDataSheet,
   importCsv,
   listDataSheets,
   updateDataSheet,
+  type DataSheetSummaryRow,
 } from "../services/data-sheets.js";
 
 const cellSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
@@ -33,10 +36,50 @@ const importBodySchema = z.object({
   csv: z.string(),
 });
 
+const sheetListQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
 export async function registerDataSheetRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/data-sheets", { preHandler: authenticate }, async (request) => {
-    const items = await listDataSheets(request.auth!.projectId);
-    return { items };
+    const parsed = sheetListQuerySchema.safeParse(request.query);
+    if (!parsed.success) throw badRequest("Invalid query", parsed.error.issues);
+    const paged = parsed.data.limit !== undefined || parsed.data.offset !== undefined || parsed.data.q !== undefined;
+    if (!paged) {
+      const items = await listDataSheets(request.auth!.projectId);
+      return { items };
+    }
+    const params: unknown[] = [request.auth!.projectId];
+    let filters = "";
+    if (parsed.data.q) {
+      params.push(`%${parsed.data.q}%`);
+      const pattern = `$${params.length}`;
+      filters = ` and (name ilike ${pattern} or description ilike ${pattern})`;
+    }
+    const totalRow = await one<{ count: string }>(
+      `select count(*) as count from data_sheets where project_id = $1 ${filters}`,
+      params,
+    );
+    const limit = parsed.data.limit ?? 25;
+    const offset = parsed.data.offset ?? 0;
+    params.push(limit, offset);
+    const rows = await many<DataSheetSummaryRow>(
+      `select id, project_id, name, description, columns, jsonb_array_length(rows) as row_count,
+              created_at, updated_at
+       from data_sheets
+       where project_id = $1 ${filters}
+       order by name asc, id asc
+       limit $${params.length - 1} offset $${params.length}`,
+      params,
+    );
+    return {
+      items: rows.map(dataSheetToSummary),
+      total: Number(totalRow?.count ?? 0),
+      limit,
+      offset,
+    };
   });
 
   app.post(

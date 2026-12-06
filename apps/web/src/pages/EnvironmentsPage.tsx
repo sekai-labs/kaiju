@@ -2,10 +2,11 @@ import { useState } from "react";
 import { api } from "../api/client";
 import type { EnvironmentDto } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Button, EmptyState, LoadingBlock, Panel, Tabs } from "../components/ui";
+import { Button, EmptyState, Input, LoadingBlock, Panel, Tabs } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { EnvironmentEditor } from "../components/EnvironmentEditor";
 import { AuthProfileEditor } from "../components/AuthProfileEditor";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 import { classNames, shortId } from "../lib/format";
@@ -14,7 +15,17 @@ type TabValue = "environments" | "auth";
 
 export function EnvironmentsPage() {
   const [tab, setTab] = useState<TabValue>("environments");
-  const environments = useResource((signal) => api.listEnvironments(signal), []);
+  const [envQuery, setEnvQuery] = useState("");
+  const debouncedEnvQuery = useDebouncedValue(envQuery);
+  const envPager = usePagination(debouncedEnvQuery);
+  const environments = useResource(
+    (signal) =>
+      api.listEnvironmentsPage(
+        { q: debouncedEnvQuery.trim() || undefined, limit: envPager.limit, offset: envPager.offset },
+        signal,
+      ),
+    [debouncedEnvQuery, envPager.limit, envPager.offset],
+  );
   const profiles = useResource((signal) => api.listAuthProfiles(signal), []);
 
   const [selectedEnvId, setSelectedEnvId] = useState<string | null>(null);
@@ -23,7 +34,8 @@ export function EnvironmentsPage() {
   const [creatingProfile, setCreatingProfile] = useState(false);
 
   const envItems = environments.data?.items ?? [];
-  const profileItems = profiles.data?.items ?? [];
+  const envTotal = environments.data?.total ?? envItems.length;
+  const profileItems = (profiles.data?.items ?? []).filter((profile) => profile.ownerType === "project");
   const selectedEnv = creatingEnv
     ? null
     : envItems.find((item) => item.id === selectedEnvId) ?? envItems[0] ?? null;
@@ -41,6 +53,7 @@ export function EnvironmentsPage() {
     setSelectedEnvId(null);
     setCreatingEnv(false);
     environments.reload();
+    profiles.reload();
   }
 
   return (
@@ -48,7 +61,7 @@ export function EnvironmentsPage() {
       <PageHeader
         title="Environments"
         eyebrow="Targets & identity"
-        description="Base URLs, variables, write-only secrets, datasets and reusable auth profiles for plans to execute against."
+        description="Targets own their profile set: base URLs, variables, write-only secrets, datasets and encrypted auth that stays private unless shared. Plan-local profiles stay inside their plan."
         actions={
           tab === "environments" ? (
             <Button
@@ -64,7 +77,7 @@ export function EnvironmentsPage() {
               icon={<Icon name="plus" size={14} />}
               onClick={() => { setCreatingProfile(true); setSelectedProfileId(null); }}
             >
-              New auth profile
+              New project profile
             </Button>
           )
         }
@@ -72,8 +85,8 @@ export function EnvironmentsPage() {
 
       <Tabs
         tabs={[
-          { value: "environments", label: "Environments", count: envItems.length },
-          { value: "auth", label: "Auth profiles", count: profileItems.length },
+          { value: "environments", label: "Environments", count: envTotal },
+          { value: "auth", label: "Project auth profiles", count: profileItems.length },
         ]}
         value={tab}
         onChange={setTab}
@@ -85,6 +98,14 @@ export function EnvironmentsPage() {
           {environments.error !== null && <ErrorState error={environments.error} onRetry={environments.reload} />}
           <div className="master-detail">
             <Panel title="Targets" bodyClassName="list-panel-body">
+              <div className="mb-2">
+                <Input
+                  value={envQuery}
+                  onChange={(event) => setEnvQuery(event.target.value)}
+                  placeholder="Search environments…"
+                  aria-label="Search environments"
+                />
+              </div>
               {environments.loading && envItems.length === 0 ? (
                 <LoadingBlock rows={5} compact />
               ) : envItems.length === 0 ? (
@@ -123,6 +144,15 @@ export function EnvironmentsPage() {
                   )}
                 </ul>
               )}
+              <Pagination
+                total={envTotal}
+                limit={envPager.limit}
+                offset={envPager.offset}
+                onOffsetChange={envPager.setOffset}
+                onLimitChange={envPager.setLimit}
+                loading={environments.loading}
+                itemLabel="environments"
+              />
             </Panel>
 
             <Panel
@@ -137,6 +167,10 @@ export function EnvironmentsPage() {
                   profiles={profileItems}
                   onSaved={handleEnvSaved}
                   onDeleted={handleEnvDeleted}
+                  onProfilesChanged={() => {
+                    environments.reload();
+                    profiles.reload();
+                  }}
                 />
               ) : (
                 <EmptyState
@@ -152,14 +186,14 @@ export function EnvironmentsPage() {
         <>
           {profiles.error !== null && <ErrorState error={profiles.error} onRetry={profiles.reload} />}
           <div className="master-detail">
-            <Panel title="Profiles" bodyClassName="list-panel-body">
+            <Panel title="Project-wide profiles" bodyClassName="list-panel-body">
               {profiles.loading && profileItems.length === 0 ? (
                 <LoadingBlock rows={5} compact />
               ) : profileItems.length === 0 ? (
                 <EmptyState
-                  title="No auth profiles"
-                  description="Describe a login request and how to apply the extracted token."
-                  action={<Button onClick={() => setCreatingProfile(true)} icon={<Icon name="plus" size={14} />}>New profile</Button>}
+                  title="No project-wide auth profiles"
+                  description="Shared legacy profiles visible to every environment. Environment-owned profiles live inside their environment; plan-local profiles live inside their plan."
+                  action={<Button onClick={() => setCreatingProfile(true)} icon={<Icon name="plus" size={14} />}>New project profile</Button>}
                 />
               ) : (
                 <ul className="entity-list">
@@ -176,6 +210,7 @@ export function EnvironmentsPage() {
                           {profile.config.login?.method ?? "?"} {profile.config.login?.path ?? "?"}
                         </span>
                         <span className="entity-meta">
+                          <span className="badge badge-neutral">project-wide</span>
                           {profile.bodyRedacted && <span className="badge badge-neutral">redacted body</span>}
                           <span>{profile.config.extract?.length ?? 0} extracts</span>
                         </span>
@@ -185,7 +220,7 @@ export function EnvironmentsPage() {
                   {creatingProfile && (
                     <li>
                       <div className="entity-item entity-item-new">
-                        <span className="entity-name">New auth profile</span>
+                        <span className="entity-name">New project auth profile</span>
                         <span className="entity-url muted">not saved</span>
                       </div>
                     </li>
@@ -195,7 +230,7 @@ export function EnvironmentsPage() {
             </Panel>
 
             <Panel
-              title={creatingProfile ? "New auth profile" : selectedProfile ? `Edit ${selectedProfile.name}` : "Auth profile"}
+              title={creatingProfile ? "New project auth profile" : selectedProfile ? `Edit ${selectedProfile.name}` : "Project auth profile"}
               subtitle={selectedProfile ? <span className="mono">{shortId(selectedProfile.id)}</span> : undefined}
               bodyClassName="detail-panel-body"
             >
@@ -216,9 +251,9 @@ export function EnvironmentsPage() {
                 />
               ) : (
                 <EmptyState
-                  title="Select an auth profile"
-                  description="Profiles are attached to environments and applied to steps."
-                  action={<Button onClick={() => setCreatingProfile(true)}>New profile</Button>}
+                  title="Select a project auth profile"
+                  description="Project-wide profiles are visible to every environment. Prefer environment-owned or plan-local profiles for narrower scope."
+                  action={<Button onClick={() => setCreatingProfile(true)}>New project profile</Button>}
                 />
               )}
             </Panel>

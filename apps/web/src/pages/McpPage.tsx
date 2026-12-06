@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type KeyboardEvent } from "react";
 import { api, errorMessage, getToken } from "../api/client";
 import type { ApiTokenDto, CreatedApiToken } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
@@ -7,10 +7,156 @@ import { Badge, Button, Checkbox, Field, FormError, Input, LoadingBlock, Modal, 
 import { Icon } from "../components/Icon";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
-import { formatDateTime } from "../lib/format";
+import { classNames, formatDateTime } from "../lib/format";
 
 const ALL_SCOPES = ["read", "write", "run", "mcp"] as const;
 type TokenScope = (typeof ALL_SCOPES)[number];
+
+const TOKEN_ENV = "KAIJU_MCP_TOKEN";
+
+type ProviderId = "omp" | "antigravity" | "opencode" | "claude" | "cursor" | "vscode" | "generic";
+
+interface ProviderSpec {
+  id: ProviderId;
+  label: string;
+  file: string;
+  hint: string;
+  build: (endpoint: string) => string;
+  caveat?: string;
+  source?: { label: string; href: string };
+}
+
+const prettyJson = (value: unknown) => JSON.stringify(value, null, 2);
+
+const PROVIDERS: ProviderSpec[] = [
+  {
+    id: "omp",
+    label: "OMP",
+    file: ".omp/mcp.json",
+    hint: "Project config. Use ~/.omp/agent/mcp.json for a user-wide server.",
+    build: (endpoint) =>
+      prettyJson({
+        $schema:
+          "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
+        mcpServers: {
+          kaiju: {
+            type: "http",
+            url: endpoint,
+            headers: { Authorization: `Bearer \${${TOKEN_ENV}}` },
+          },
+        },
+      }),
+    source: { label: "OMP MCP docs", href: "https://omp.sh/docs/mcp" },
+  },
+  {
+    id: "antigravity",
+    label: "Agy (Antigravity)",
+    file: "mcp_config.json",
+    hint: "Global ~/.gemini/config/mcp_config.json or workspace .agents/mcp_config.json.",
+    build: (endpoint) =>
+      prettyJson({
+        mcpServers: {
+          kaiju: {
+            serverUrl: endpoint,
+            headers: { Authorization: `Bearer \${${TOKEN_ENV}}` },
+          },
+        },
+      }),
+    caveat:
+      "Remote shape per Antigravity docs. ${KAIJU_MCP_TOKEN} header expansion varies by app version — verify it resolves in your build; if not, use Antigravity's credential prompt or a local, uncommitted value.",
+    source: { label: "Antigravity MCP docs", href: "https://antigravity.google/docs/mcp" },
+  },
+  {
+    id: "opencode",
+    label: "OpenCode",
+    file: "opencode.jsonc",
+    hint: "OpenCode V2 config. Servers live under mcp.servers, not directly under mcp.",
+    build: (endpoint) =>
+      prettyJson({
+        $schema: "https://opencode.ai/config.json",
+        mcp: {
+          servers: {
+            kaiju: {
+              type: "remote",
+              url: endpoint,
+              oauth: false,
+              headers: { Authorization: `Bearer {env:${TOKEN_ENV}}` },
+            },
+          },
+        },
+      }),
+    caveat: "V2 uses {env:NAME} substitution. oauth: false selects bearer-header auth instead of OAuth.",
+    source: { label: "OpenCode MCP docs", href: "https://opencode.ai/docs/mcp-servers" },
+  },
+  {
+    id: "claude",
+    label: "Claude Code",
+    file: "Terminal",
+    hint: "Run from the project root; --scope project writes Claude Code project config.",
+    build: (endpoint) =>
+      `claude mcp add --transport http --scope project kaiju ${endpoint} \\\n  --header 'Authorization: Bearer \${${TOKEN_ENV}}'`,
+    caveat:
+      "Single quotes keep the placeholder literal for Claude Code's ${VAR} expansion, so a real token is not written into project config.",
+    source: { label: "Claude Code MCP docs", href: "https://code.claude.com/docs/en/mcp" },
+  },
+  {
+    id: "cursor",
+    label: "Cursor",
+    file: ".cursor/mcp.json",
+    hint: "Project config. Use ~/.cursor/mcp.json for a global server.",
+    build: (endpoint) =>
+      prettyJson({
+        mcpServers: {
+          kaiju: {
+            url: endpoint,
+            headers: { Authorization: `Bearer \${env:${TOKEN_ENV}}` },
+          },
+        },
+      }),
+    caveat: "Cursor interpolates ${env:NAME} in url and headers.",
+    source: { label: "Cursor MCP docs", href: "https://cursor.com/docs/mcp" },
+  },
+  {
+    id: "vscode",
+    label: "VS Code",
+    file: ".mcp.json",
+    hint: "Workspace-root Copilot config. Older builds use .vscode/mcp.json.",
+    build: (endpoint) =>
+      prettyJson({
+        mcpServers: {
+          kaiju: {
+            type: "http",
+            url: endpoint,
+            headers: { Authorization: `Bearer \${${TOKEN_ENV}}` },
+          },
+        },
+      }),
+    caveat:
+      "Current Copilot portable format uses mcpServers and ${NAME} references. Legacy .vscode/mcp.json uses servers plus ${input:...}.",
+    source: {
+      label: "VS Code MCP config reference",
+      href: "https://code.visualstudio.com/docs/agents/reference/mcp-configuration",
+    },
+  },
+  {
+    id: "generic",
+    label: "Generic remote",
+    file: "client config",
+    hint: "Standard mcpServers entry for any Streamable HTTP MCP client.",
+    build: (endpoint) =>
+      prettyJson({
+        mcpServers: {
+          kaiju: {
+            type: "http",
+            url: endpoint,
+            headers: { Authorization: `Bearer \${${TOKEN_ENV}}` },
+          },
+        },
+      }),
+    caveat:
+      "kaiju is stateless: every request carries the bearer token, and no MCP session is stored server-side.",
+  },
+];
 
 function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
   const [copied, setCopied] = useState(false);
@@ -30,11 +176,46 @@ function CopyButton({ value, label = "Copy" }: { value: string; label?: string }
   );
 }
 
+function ProviderPanel({ spec, endpoint }: { spec: ProviderSpec; endpoint: string }) {
+  const snippet = spec.build(endpoint);
+  return (
+    <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-slate-500">{spec.file}</p>
+          <p className="mt-1 text-xs leading-relaxed text-slate-400">{spec.hint}</p>
+        </div>
+        <CopyButton value={snippet} label="Copy config" />
+      </div>
+      {spec.caveat && (
+        <p className="mt-2 rounded-lg border border-white/5 bg-white/[0.02] px-2.5 py-2 text-[11px] leading-relaxed text-slate-400">
+          {spec.caveat}
+        </p>
+      )}
+      <pre className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
+        {snippet}
+      </pre>
+      {spec.source && (
+        <a
+          className="mt-2 inline-flex items-center gap-1 text-[11px]"
+          href={spec.source.href}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {spec.source.label}
+          <Icon name="external" size={11} />
+        </a>
+      )}
+    </div>
+  );
+}
+
 export function McpPage() {
   const { user } = useAuth();
   const canCreate = user?.role === "admin" || user?.role === "member";
   const info = useResource((signal) => api.getMcpInfo(signal), []);
   const tokens = useResource((signal) => api.listTokens(signal), []);
+  const [provider, setProvider] = useState<ProviderId>("omp");
   const [search, setSearch] = useState("");
   const [name, setName] = useState("mcp-client");
   const [scopes, setScopes] = useState<TokenScope[]>(["read", "write", "run", "mcp"]);
@@ -56,7 +237,9 @@ export function McpPage() {
         .map((group) => ({
           ...group,
           tools: group.tools.filter((tool) =>
-            `${group.label} ${tool.name} ${tool.title} ${tool.description}`.toLowerCase().includes(query),
+            `${group.label} ${group.description} ${tool.name} ${tool.title} ${tool.description}`
+              .toLowerCase()
+              .includes(query),
           ),
         }))
         .filter((group) => group.tools.length > 0),
@@ -66,25 +249,29 @@ export function McpPage() {
     };
   }, [info.data, search]);
 
-  const claudeCommand = `claude mcp add --transport http kaiju ${endpoint} \\\n  --header "Authorization: Bearer <YOUR_TOKEN>"`;
-  const clientConfig = JSON.stringify(
-    {
-      mcpServers: {
-        kaiju: {
-          type: "http",
-          url: endpoint,
-          headers: { Authorization: "Bearer <YOUR_TOKEN>" },
-        },
-      },
-    },
-    null,
-    2,
-  );
+  const totalTools =
+    info.data?.toolCount ?? (info.data?.groups.reduce((total, group) => total + group.tools.length, 0) ?? 0);
+  const visibleTools = visible.groups.reduce((total, group) => total + group.tools.length, 0);
+  const searching = search.trim().length > 0;
+  const visibleResources = visible.resources.length;
 
   function toggleScope(scope: TokenScope, checked: boolean) {
     setScopes((current) =>
       checked ? Array.from(new Set([...current, scope])) : current.filter((candidate) => candidate !== scope),
     );
+  }
+
+  function moveProviderTab(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    let next: number | null = null;
+    if (event.key === "ArrowRight") next = (index + 1) % PROVIDERS.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + PROVIDERS.length) % PROVIDERS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = PROVIDERS.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    const target = PROVIDERS[next];
+    setProvider(target.id);
+    document.getElementById(`mcp-tab-${target.id}`)?.focus();
   }
 
   async function createToken() {
@@ -153,9 +340,9 @@ export function McpPage() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Agent access"
+        eyebrow="Settings · Agent access"
         title="MCP"
-        description="Connect Claude, Cursor or any Streamable HTTP MCP client to kaiju. Tokens are project-scoped and can be revoked at any time."
+        description="Connect OMP, Antigravity, OpenCode, Claude Code, Cursor, VS Code, or any Streamable HTTP MCP client to kaiju. Tokens are project-scoped and can be revoked at any time."
         actions={
           <Button
             variant="primary"
@@ -171,50 +358,32 @@ export function McpPage() {
       {info.error !== null && <ErrorState error={info.error} onRetry={info.reload} />}
       {tokens.error !== null && <ErrorState error={tokens.error} onRetry={tokens.reload} />}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
-        <Panel
-          title="Connection"
-          subtitle="Stateless Streamable HTTP. Every request carries a bearer token; no MCP session is stored."
-        >
-          {info.loading && !info.data ? (
-            <LoadingBlock rows={4} />
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">Endpoint</p>
-                    <p className="mt-1 break-all font-mono text-sm text-slate-100">{endpoint}</p>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <Panel
+            title="Connection"
+            subtitle="Stateless Streamable HTTP. Every request carries a bearer token; no MCP session is stored."
+          >
+            <div className="space-y-3">
+              {info.loading && !info.data ? (
+                <LoadingBlock rows={4} />
+              ) : (
+                <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">Endpoint</p>
+                      <p className="mt-1 break-all font-mono text-sm text-slate-100">{endpoint}</p>
+                    </div>
+                    <CopyButton value={endpoint} label="Copy URL" />
                   </div>
-                  <CopyButton value={endpoint} label="Copy URL" />
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Badge tone="good">Streamable HTTP</Badge>
+                    <Badge tone="neutral">{info.data?.transport ?? "streamable-http"}</Badge>
+                    <Badge tone="info">Bearer token</Badge>
+                    <Badge tone="neutral">stateless</Badge>
+                  </div>
                 </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Badge tone="good">Streamable HTTP</Badge>
-                  <Badge tone="neutral">{info.data?.transport ?? "streamable-http"}</Badge>
-                  <Badge tone="info">Bearer token</Badge>
-                  <Badge tone="neutral">stateless</Badge>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-slate-100">Claude Code</h3>
-                  <CopyButton value={claudeCommand} />
-                </div>
-                <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
-                  {claudeCommand}
-                </pre>
-              </div>
-
-              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h3 className="text-sm font-semibold text-slate-100">Client JSON</h3>
-                  <CopyButton value={clientConfig} />
-                </div>
-                <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
-                  {clientConfig}
-                </pre>
-              </div>
+              )}
 
               {testState !== "idle" && (
                 <div
@@ -228,22 +397,92 @@ export function McpPage() {
                   role="status"
                 >
                   <p className="font-semibold">
-                    {testState === "testing" ? "Testing…" : testState === "ok" ? "MCP handshake succeeded" : "MCP handshake failed"}
+                    {testState === "testing"
+                      ? "Testing…"
+                      : testState === "ok"
+                        ? "MCP handshake succeeded"
+                        : "MCP handshake failed"}
                   </p>
-                  {testDetail && <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[11px] opacity-80">{testDetail}</pre>}
+                  {testDetail && (
+                    <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[11px] opacity-80">
+                      {testDetail}
+                    </pre>
+                  )}
                 </div>
               )}
 
-              {info.data && (
-                <p className="text-xs leading-relaxed text-slate-400">{info.data.instructions}</p>
-              )}
+              {info.data && <p className="text-xs leading-relaxed text-slate-400">{info.data.instructions}</p>}
             </div>
-          )}
-        </Panel>
+          </Panel>
+
+          <Panel
+            title="Client setup"
+            subtitle="Each snippet reads the token from an environment variable. A real token is never inserted into the config."
+          >
+            <div className="rounded-xl border border-amber-500/20 bg-amber-500/[0.04] p-3">
+              <p className="text-xs font-semibold text-amber-200">
+                Token placeholder <code className="font-mono">{TOKEN_ENV}</code>
+              </p>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                Create a token in the Access tokens panel, then set it in the shell or environment that launches your MCP client.
+              </p>
+              <div className="mt-2 grid gap-1.5 md:grid-cols-2">
+                <code className="overflow-x-auto rounded border border-white/5 bg-black/30 px-2 py-1 font-mono text-[10.5px] text-slate-300">
+                  {`export ${TOKEN_ENV}="<paste-token>"`}
+                </code>
+                <code className="overflow-x-auto rounded border border-white/5 bg-black/30 px-2 py-1 font-mono text-[10.5px] text-slate-300">
+                  {`$env:${TOKEN_ENV} = "<paste-token>"`}
+                </code>
+              </div>
+            </div>
+
+            <div
+              className="mt-3 flex gap-1.5 overflow-x-auto pb-1"
+              role="tablist"
+              aria-label="MCP client"
+            >
+              {PROVIDERS.map((candidate, index) => (
+                <button
+                  key={candidate.id}
+                  id={`mcp-tab-${candidate.id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={provider === candidate.id}
+                  aria-controls={`mcp-panel-${candidate.id}`}
+                  tabIndex={provider === candidate.id ? 0 : -1}
+                  onClick={() => setProvider(candidate.id)}
+                  onKeyDown={(event) => moveProviderTab(event, index)}
+                  className={classNames(
+                    "shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    provider === candidate.id
+                      ? "border-amber-400/60 bg-amber-400/10 text-amber-200"
+                      : "border-white/10 bg-white/[0.02] text-slate-400 hover:text-slate-200",
+                  )}
+                >
+                  {candidate.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-3">
+              {PROVIDERS.map((candidate) => (
+                <div
+                  key={candidate.id}
+                  id={`mcp-panel-${candidate.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`mcp-tab-${candidate.id}`}
+                  hidden={provider !== candidate.id}
+                >
+                  <ProviderPanel spec={candidate} endpoint={endpoint} />
+                </div>
+              ))}
+            </div>
+          </Panel>
+        </div>
 
         <Panel
           title="Access tokens"
-          subtitle="Create one token per client. The token value is shown once; revoke a token to disconnect that client."
+          subtitle="Create one token per client. The value is shown once; revoke a token to disconnect that client."
         >
           {canCreate && (
             <div className="mb-4 rounded-xl border border-white/10 bg-slate-950/50 p-4">
@@ -269,7 +508,9 @@ export function McpPage() {
                       />
                     ))}
                   </div>
-                  <p className="field-hint">MCP clients require the mcp scope. Include run to start tests from the client.</p>
+                  <p className="field-hint">
+                    MCP clients require the mcp scope. Include run to start tests from the client.
+                  </p>
                 </div>
                 <Button
                   variant="primary"
@@ -289,117 +530,153 @@ export function McpPage() {
           ) : (tokens.data?.items.length ?? 0) === 0 ? (
             <p className="text-xs text-slate-400">No API tokens yet.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[520px] text-left text-xs">
-                <thead className="text-[11px] uppercase tracking-wide text-slate-500">
-                  <tr>
-                    <th className="px-2 py-2 font-medium">Name</th>
-                    <th className="px-2 py-2 font-medium">Scopes</th>
-                    <th className="px-2 py-2 font-medium">Last used</th>
-                    <th className="px-2 py-2 font-medium">State</th>
-                    <th className="px-2 py-2 font-medium text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/5">
-                  {tokens.data?.items.map((token) => (
-                    <tr key={token.id} className="text-slate-300">
-                      <td className="px-2 py-2">
-                        <p className="font-medium text-slate-100">{token.name}</p>
-                        <p className="font-mono text-[10px] text-slate-500">{token.prefix}…</p>
-                      </td>
-                      <td className="px-2 py-2">
-                        <div className="flex flex-wrap gap-1">
-                          {token.scopes.map((scope) => (
-                            <Badge key={scope} tone={scope === "mcp" ? "info" : "neutral"}>
-                              {scope}
-                            </Badge>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="whitespace-nowrap px-2 py-2 text-slate-400">
-                        {token.lastUsedAt ? formatDateTime(token.lastUsedAt) : "Never"}
-                      </td>
-                      <td className="px-2 py-2">
-                        <Badge tone={token.revokedAt ? "bad" : "good"}>{token.revokedAt ? "revoked" : "active"}</Badge>
-                      </td>
-                      <td className="px-2 py-2 text-right">
-                        {!token.revokedAt && (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => void revokeToken(token)}
-                            loading={revoking === token.id}
-                          >
-                            Revoke
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ul className="space-y-2">
+              {tokens.data?.items.map((token) => (
+                <li key={token.id} className="rounded-lg border border-white/10 bg-slate-950/50 p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-slate-100">{token.name}</p>
+                      <p className="font-mono text-[10px] text-slate-500">{token.prefix}…</p>
+                    </div>
+                    <Badge tone={token.revokedAt ? "bad" : "good"}>{token.revokedAt ? "revoked" : "active"}</Badge>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {token.scopes.map((scope) => (
+                      <Badge key={scope} tone={scope === "mcp" ? "info" : "neutral"}>
+                        {scope}
+                      </Badge>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-[10px] text-slate-500">
+                      {token.lastUsedAt ? `Used ${formatDateTime(token.lastUsedAt)}` : "Never used"}
+                    </span>
+                    {!token.revokedAt && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => void revokeToken(token)}
+                        loading={revoking === token.id}
+                      >
+                        Revoke
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
           )}
         </Panel>
       </div>
 
       <Panel
         title="Capabilities"
-        subtitle={`${info.data?.toolCount ?? 0} tools and ${info.data?.resources.length ?? 0} resources exposed to connected clients.`}
+        subtitle={`${visibleTools} of ${totalTools} tools visible · ${info.data?.groups.length ?? 0} groups · ${
+          info.data?.resources.length ?? 0
+        } resources`}
         actions={
-          <div className="relative">
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Filter tools…"
-              className="w-56 pl-8"
-              aria-label="Filter MCP tools"
-            />
-            <Icon name="search" size={14} className="pointer-events-none absolute left-2.5 top-2 text-slate-500" />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-60">
+              <Icon
+                name="search"
+                size={14}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+              />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={`Search ${totalTools} tools…`}
+                aria-label="Search MCP capabilities"
+                style={{ paddingLeft: 30 }}
+              />
+            </div>
+            {searching && (
+              <Button
+                size="sm"
+                variant="ghost"
+                icon={<Icon name="x" size={13} />}
+                aria-label="Clear capability search"
+                title="Clear search"
+                onClick={() => setSearch("")}
+              />
+            )}
           </div>
         }
       >
         {info.loading && !info.data ? (
           <LoadingBlock rows={6} />
-        ) : visible.groups.length === 0 && visible.resources.length === 0 ? (
-          <p className="text-xs text-slate-400">No capabilities match “{search}”.</p>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3">
-            {visible.groups.map((group) => (
-              <section key={group.id} className="rounded-xl border border-white/10 bg-slate-950/40 p-4">
-                <div className="flex items-baseline justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-slate-100">{group.label}</h3>
-                  <span className="font-mono text-[10px] text-slate-500">{group.tools.length} tools</span>
-                </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-500">{group.description}</p>
-                <ul className="mt-3 space-y-2">
-                  {group.tools.map((tool) => (
-                    <li key={tool.name} className="rounded-lg border border-white/5 bg-black/20 p-2">
-                      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                        <span className="font-mono text-[11px] text-sky-300">{tool.name}</span>
-                        <span className="text-[10px] text-slate-500">{tool.title}</span>
-                      </div>
-                      <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">{tool.description}</p>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ))}
+        ) : visible.groups.length === 0 && visibleResources === 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span>No capabilities match “{search}”.</span>
+            <Button size="sm" variant="ghost" onClick={() => setSearch("")}>
+              Clear search
+            </Button>
           </div>
-        )}
-
-        {visible.resources.length > 0 && (
-          <div className="mt-4 rounded-xl border border-white/10 bg-slate-950/40 p-4">
-            <h3 className="text-sm font-semibold text-slate-100">Resources</h3>
-            <div className="mt-2 grid gap-2 md:grid-cols-2">
-              {visible.resources.map((resource) => (
-                <div key={resource.uri} className="rounded-lg border border-white/5 bg-black/20 p-2">
-                  <p className="font-mono text-[11px] text-amber-300">{resource.uri}</p>
-                  <p className="text-[11px] text-slate-400">{resource.description}</p>
-                </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 gap-2 lg:grid-cols-2 2xl:grid-cols-3">
+              {visible.groups.map((group) => (
+                <details
+                  key={group.id}
+                  open={searching ? true : undefined}
+                  className="group rounded-xl border border-white/10 bg-slate-950/40"
+                >
+                  <summary className="flex cursor-pointer list-none items-start justify-between gap-3 p-3 [&::-webkit-details-marker]:hidden">
+                    <div className="min-w-0">
+                      <div className="flex items-baseline gap-2">
+                        <h3 className="text-sm font-semibold text-slate-100">{group.label}</h3>
+                        <span className="font-mono text-[10px] text-slate-500">{group.tools.length}</span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{group.description}</p>
+                    </div>
+                    <Icon
+                      name="chevronRight"
+                      size={14}
+                      className="mt-1 shrink-0 text-slate-500 transition-transform group-open:rotate-90"
+                    />
+                  </summary>
+                  <ul className="space-y-2 px-3 pb-3">
+                    {group.tools.map((tool) => (
+                      <li key={tool.name} className="rounded-lg border border-white/5 bg-black/20 p-2">
+                        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                          <span className="font-mono text-[11px] text-sky-300">{tool.name}</span>
+                          <span className="text-[10px] text-slate-500">{tool.title}</span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">{tool.description}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               ))}
             </div>
-          </div>
+
+            {visibleResources > 0 && (
+              <details
+                open={searching ? true : undefined}
+                className="group mt-2 rounded-xl border border-white/10 bg-slate-950/40"
+              >
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3 [&::-webkit-details-marker]:hidden">
+                  <div className="flex items-baseline gap-2">
+                    <h3 className="text-sm font-semibold text-slate-100">Resources</h3>
+                    <span className="font-mono text-[10px] text-slate-500">{visibleResources}</span>
+                  </div>
+                  <Icon
+                    name="chevronRight"
+                    size={14}
+                    className="shrink-0 text-slate-500 transition-transform group-open:rotate-90"
+                  />
+                </summary>
+                <div className="grid gap-2 px-3 pb-3 md:grid-cols-2">
+                  {visible.resources.map((resource) => (
+                    <div key={resource.uri} className="rounded-lg border border-white/5 bg-black/20 p-2">
+                      <p className="font-mono text-[11px] text-amber-300">{resource.uri}</p>
+                      <p className="text-[11px] text-slate-400">{resource.description}</p>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+          </>
         )}
       </Panel>
 
@@ -407,15 +684,22 @@ export function McpPage() {
         open={created !== null}
         onClose={() => setCreated(null)}
         title="MCP token created"
-        footer={<Button variant="primary" onClick={() => setCreated(null)}>Done</Button>}
+        footer={
+          <Button variant="primary" onClick={() => setCreated(null)}>
+            Done
+          </Button>
+        }
       >
         {created && (
           <div className="space-y-3">
             <p className="text-sm text-slate-300">
-              Copy this token now. It cannot be shown again. Add it to your MCP client’s Authorization header.
+              Copy this token now. It cannot be shown again. Set it as <code className="font-mono">{TOKEN_ENV}</code> in
+              the environment that launches your MCP client.
             </p>
             <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
-              <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-amber-100">{created.token}</pre>
+              <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs text-amber-100">
+                {created.token}
+              </pre>
             </div>
             <div className="flex items-center gap-2">
               <CopyButton value={created.token} label="Copy token" />

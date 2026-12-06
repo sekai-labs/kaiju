@@ -18,6 +18,7 @@ import {
   Select,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
@@ -33,7 +34,17 @@ const CRON_PRESETS = [
 export function SchedulesPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const schedules = useResource((signal) => api.listSchedules(signal), []);
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q]);
+  const schedules = useResource(
+    (signal) =>
+      api.listSchedulesPage(
+        { q: q || undefined, limit: pagination.limit, offset: pagination.offset },
+        signal,
+      ),
+    [q, pagination.limit, pagination.offset],
+  );
   const plans = useResource((signal) => api.listPlans(signal), []);
   const suites = useResource((signal) => api.listSuites(signal), []);
   const environments = useResource((signal) => api.listEnvironments(signal), []);
@@ -51,6 +62,8 @@ export function SchedulesPage() {
   const [copied, setCopied] = useState(false);
 
   const items = schedules.data?.items ?? [];
+  const total = schedules.data?.total ?? 0;
+  const searching = q.length > 0;
 
   function target(schedule: ScheduleDto): { label: string; to: string } {
     if (schedule.targetType === "plan") {
@@ -154,6 +167,27 @@ export function SchedulesPage() {
         }
       />
 
+      <div className="filter-bar" role="search" aria-label="Schedule filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search schedules</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search schedules…"
+            aria-label="Search schedules"
+          />
+        </label>
+        <div className="filter-spacer" />
+        {schedules.data && (
+          <span className="result-count">
+            {total} schedule{total === 1 ? "" : "s"}
+            {searching ? " matching" : ""}
+          </span>
+        )}
+      </div>
+
       {error !== null && <FormError><strong>Schedule action failed</strong><p>{errorMessage(error)}</p></FormError>}
       {info && <InlineNotice tone="info">{info}</InlineNotice>}
       {schedules.error !== null && <ErrorState error={schedules.error} onRetry={schedules.reload} />}
@@ -164,9 +198,21 @@ export function SchedulesPage() {
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Icon name="clock" size={26} />}
-            title="No schedules yet"
-            description="Create a cron schedule for a plan or suite. Enable it to compute the next run, or trigger it manually at any time."
-            action={<Button variant="primary" onClick={() => setCreateOpen(true)} icon={<Icon name="plus" size={14} />}>New schedule</Button>}
+            title={searching ? "No schedules match this search" : "No schedules yet"}
+            description={
+              searching
+                ? "Try a different schedule name or cron expression, or clear the search to see the full list."
+                : "Create a cron schedule for a plan or suite. Enable it to compute the next run, or trigger it manually at any time."
+            }
+            action={
+              searching ? (
+                <button type="button" className="btn btn-default btn-md" onClick={() => setSearchInput("")}>
+                  Clear search
+                </button>
+              ) : (
+                <Button variant="primary" onClick={() => setCreateOpen(true)} icon={<Icon name="plus" size={14} />}>New schedule</Button>
+              )
+            }
           />
         ) : (
           <div className="table-scroll">
@@ -261,6 +307,17 @@ export function SchedulesPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {total > 0 && (
+          <Pagination
+            total={total}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={schedules.loading}
+            itemLabel="schedules"
+          />
         )}
       </Panel>
 

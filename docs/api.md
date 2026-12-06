@@ -73,14 +73,45 @@ PlanSummary:
   version, hash, plan, createdAt, updatedAt }
 ```
 
+## Paginated table endpoints
+
+Table screens use server-side pagination and search. The common contract is
+`?limit=25&offset=0&q=text` with `{items,total,limit,offset}` in the response. `limit` is capped
+at 100. Requests that omit paging params keep receiving the complete list for editors and
+pickers; only table screens opt into paging.
+
+| Method | Path | Search scope |
+| --- | --- | --- |
+| GET | `/api/plans/page` | plan name and description |
+| GET | `/api/environments` (with paging params) | environment name and base URL |
+| GET | `/api/data-sheets` (with paging params) | sheet name and description |
+| GET | `/api/runs` (with paging params) | plan name, snapshot name, build SHA, status |
+| GET | `/api/campaigns` | campaign name and status |
+| GET | `/api/suites` | suite name |
+| GET | `/api/exports` | export filename and status |
+| GET | `/api/agents` | agent name, region, labels |
+| GET | `/api/schedules` | schedule name and cron |
+| GET | `/api/openapi` | catalog title and URL |
+
+Legacy callers that omit paging params continue to receive `{items}` from the existing routes.
+Unknown query fields are ignored by the schema.
+
 ## Environments & auth profiles
 
 | Method | Path | Notes |
 | --- | --- | --- |
 | GET/POST | `/api/environments` | secrets are write-only; list returns `secretKeys` only |
 | GET/PATCH/DELETE | `/api/environments/:id` | PATCH merges; omitted secrets/datasets are preserved |
-| GET/POST | `/api/auth-profiles` | login body is redacted on read (`bodyRedacted:true`) |
-| GET/PATCH/DELETE | `/api/auth-profiles/:id` | PATCH replaces config when provided |
+| GET/POST | `/api/auth-profiles?environmentId` | login body redacted on read; unscoped list returns project/shared profiles |
+| GET/PATCH/DELETE | `/api/auth-profiles/:id?environmentId` | PATCH replaces config when provided |
+| GET/POST | `/api/plans/:planId/auth-profiles` | plan-local profiles; encrypted configs never enter plan JSON |
+| GET/PATCH/DELETE | `/api/plans/:planId/auth-profiles/:id` | plan-local profile scoped to that plan |
+
+Auth profiles may be project-owned (shared), environment-owned (`ownerType:'environment'`,
+`ownerId`, `shareGlobally`), or plan-local (`ownerType:'plan'`). Private environment profiles
+are visible only when the request supplies that `environmentId`. Plan-local profiles are
+visible only through the plan's own CRUD route and are loaded into runs from that exact plan
+version; they are never selectable from another plan.
 
 Environment body: `{name, baseUrl, variables?, secrets?, authProfileId?, allowedHosts?, timeout?, datasets?:[{name,filename,content}]}`.
 Dataset content max 5 MB each.
@@ -93,10 +124,13 @@ EnvironmentDto:
 ```
 
 Auth selection precedence is `step.authProfile` → suite item `authProfile` → suite `authProfile`
-→ plan `authProfile` → environment default. A suite/item override is materialized as the
-plan-level profile in that item's run snapshot; step profiles still win. A run can pass
-`authProfile` to override the plan-level profile. Referenced profiles are resolved by name
-within the same project and an unknown name rejects run creation with `400`.
+→ plan `authProfile` → environment default. Profile-name lookup is highest-specificity first:
+plan-local profiles, then the selected environment's own profile, then explicitly shared
+profiles, then legacy project profiles. A same-named plan-local profile therefore wins inside
+that plan. A suite/item override is materialized as the plan-level profile in that item's run
+snapshot; step profiles still win. A run can pass `authProfile` to override the plan-level
+profile. Referenced profiles are resolved by name within the same project and plan scope; an
+unknown or inaccessible name rejects run creation with `400`.
 
 ## Runs
 
@@ -174,7 +208,7 @@ Work payload: `{run: RunDto, plan, env:{baseUrl,variables,secrets,auth,datasets}
 | --- | --- |
 | GET/PATCH | `/api/settings` (`killSwitch`, `approvalVuThreshold`, `allowlistEnforced`) |
 | PATCH | `/api/settings/project` (`targetAllowlist`, `maxVus`, `maxDurationSeconds`, `maxRatePerSecond`) |
-| GET | `/api/audit?limit` |
+| GET | `/api/audit?limit&offset&q` | `{items,total,limit,offset}`; search covers action, actor, target and detail |
 | GET | `/api/project` |
 | GET | `/healthz`, `/readyz` |
 
@@ -333,10 +367,10 @@ Resources: `kaiju://schemas/plan`, `kaiju://schemas/environment`,
 `kaiju://schemas/auth-profile`, `kaiju://schemas/suite`, `kaiju://schemas/campaign`, and
 `kaiju://examples/plan`.
 
-The sidebar **MCP** page (`/mcp-console`) renders this catalog and shows the same-origin
+The **Settings → MCP** page (`/settings/mcp`) renders this catalog and shows the same-origin
 endpoint (`window.location.origin + "/mcp"`). It also creates and revokes API tokens and runs
 an `initialize` handshake with the signed-in session (not with a client token). `/mcp` remains
-the transport endpoint; `/mcp-console` is the web page route.
+the transport endpoint; `/settings/mcp` is the web page route.
 
 ```bash
 claude mcp add --transport http kaiju https://kaiju.example.com/mcp \

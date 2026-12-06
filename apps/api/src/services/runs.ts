@@ -227,7 +227,7 @@ export async function createRun(input: CreateRunInput): Promise<RunDto> {
   const authProfileOverride = normalizedProfileName(input.authProfile);
   if (authProfileOverride) plan.authProfile = authProfileOverride;
   const profileNames = collectAuthProfileNames(plan);
-  const environment = await loadEnvSnapshot(input.projectId, input.environmentId, profileNames);
+  const environment = await loadEnvSnapshot(input.projectId, input.environmentId, profileNames, version.plan_id);
   for (const name of profileNames) {
     if (!environment.authProfiles[name]) throw badRequest(`Unknown auth profile "${name}"`);
   }

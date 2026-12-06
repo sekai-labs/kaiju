@@ -31,6 +31,8 @@ import type {
   OpenApiImportResult,
   OpenApiResyncResult,
   OpenApiSource,
+  Paginated,
+  PageParams,
   PlanJson,
   PlanSummary,
   PlanVersion,
@@ -52,6 +54,7 @@ import type {
   SuiteDto,
   SuiteRunDetail,
   TimelinePoint,
+  User,
   ValidationResult,
 } from "./types";
 
@@ -204,6 +207,37 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   return payload as T;
 }
 
+const DEFAULT_PAGE_SIZE = 25;
+
+type PageQuery = PageParams & {
+  planId?: string;
+  campaignId?: string;
+  environmentId?: string;
+  status?: string;
+  action?: string;
+  targetType?: string;
+};
+
+/**
+ * Fetches a server-paginated table page and normalises the envelope so pages
+ * keep working if an older API only returns `{items}` for a request.
+ */
+async function requestPage<T>(path: string, params: PageQuery = {}, signal?: AbortSignal): Promise<Paginated<T>> {
+  const limit = typeof params.limit === "number" && params.limit > 0 ? params.limit : DEFAULT_PAGE_SIZE;
+  const offset = typeof params.offset === "number" && params.offset > 0 ? params.offset : 0;
+  const payload = await request<{ items?: T[]; total?: number; limit?: number; offset?: number }>(path, {
+    query: { ...params, limit, offset },
+    signal,
+  });
+  const items = payload.items ?? [];
+  return {
+    items,
+    total: payload.total ?? items.length,
+    limit: payload.limit ?? limit,
+    offset: payload.offset ?? offset,
+  };
+}
+
 export interface DownloadResult {
   blob: Blob;
   filename: string;
@@ -255,6 +289,32 @@ export function saveBlob(download: DownloadResult): void {
 
 /* ------------------------------- auth ------------------------------------ */
 
+export interface AuthProfileScopeOptions {
+  environmentId?: string;
+  planId?: string;
+}
+
+export interface CreateAuthProfileInput {
+  name: string;
+  config: AuthProfileConfig;
+  /** Defaults to project. */
+  ownerType?: "project" | "environment";
+  ownerId?: string | null;
+  /** Environment profiles only: expose across environments. */
+  shareGlobally?: boolean;
+}
+
+export interface UpdateAuthProfileInput {
+  name?: string;
+  config?: AuthProfileConfig;
+  shareGlobally?: boolean;
+}
+
+export interface PlanAuthProfileInput {
+  name: string;
+  config: AuthProfileConfig;
+}
+
 export const api = {
   login(email: string, password: string): Promise<LoginResponse> {
     return request<LoginResponse>("/api/auth/login", {
@@ -266,6 +326,17 @@ export const api = {
 
   me(signal?: AbortSignal): Promise<MeResponse> {
     return request<MeResponse>("/api/me", { signal });
+  },
+
+  updateProfile(body: { displayName?: string | null; email?: string }): Promise<{ user: User }> {
+    return request<{ user: User }>("/api/me/profile", { method: "PATCH", body });
+  },
+
+  changePassword(body: {
+    currentPassword: string;
+    newPassword: string;
+  }): Promise<{ ok: boolean; sessionsRevoked: boolean }> {
+    return request<{ ok: boolean; sessionsRevoked: boolean }>("/api/me/password", { method: "POST", body });
   },
 
   listPublicProviders(signal?: AbortSignal): Promise<{ items: AuthProviderSummary[] }> {
@@ -292,6 +363,13 @@ export const api = {
 
   listRuns(params: { planId?: string; status?: string; limit?: number; offset?: number } = {}): Promise<RunsPage> {
     return request<RunsPage>("/api/runs", { query: params });
+  },
+
+  listRunsPage(
+    params: { planId?: string; status?: string; q?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<Paginated<RunDto>> {
+    return requestPage<RunDto>("/api/runs", params, signal);
   },
 
   getRun(id: string, signal?: AbortSignal): Promise<RunDetail> {
@@ -365,6 +443,10 @@ export const api = {
     return request<{ items: PlanSummary[] }>("/api/plans", { signal });
   },
 
+  listPlansPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<PlanSummary>> {
+    return requestPage<PlanSummary>("/api/plans/page", params, signal);
+  },
+
   getPlan(id: string, signal?: AbortSignal): Promise<PlanSummary> {
     return request<PlanSummary>(`/api/plans/${id}`, { signal });
   },
@@ -410,6 +492,10 @@ export const api = {
     return request<{ items: EnvironmentDto[] }>("/api/environments", { signal });
   },
 
+  listEnvironmentsPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<EnvironmentDto>> {
+    return requestPage<EnvironmentDto>("/api/environments", params, signal);
+  },
+
   getEnvironment(id: string, signal?: AbortSignal): Promise<EnvironmentDto> {
     return request<EnvironmentDto>(`/api/environments/${id}`, { signal });
   },
@@ -432,6 +518,10 @@ export const api = {
     return request<{ items: DataSheetSummary[] }>("/api/data-sheets", { signal });
   },
 
+  listDataSheetsPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<DataSheetSummary>> {
+    return requestPage<DataSheetSummary>("/api/data-sheets", params, signal);
+  },
+
   getDataSheet(id: string, signal?: AbortSignal): Promise<DataSheetDto> {
     return request<DataSheetDto>(`/api/data-sheets/${id}`, { signal });
   },
@@ -452,26 +542,96 @@ export const api = {
     return request<DataSheetImportResult>("/api/data-sheets/import", { method: "POST", body: { csv } });
   },
 
-  listAuthProfiles(signal?: AbortSignal): Promise<{ items: AuthProfileDto[] }> {
-    return request<{ items: AuthProfileDto[] }>("/api/auth-profiles", { signal });
+  listAuthProfiles(
+    signal?: AbortSignal,
+    scope?: AuthProfileScopeOptions,
+  ): Promise<{ items: AuthProfileDto[] }> {
+    return request<{ items: AuthProfileDto[] }>("/api/auth-profiles", {
+      signal,
+      query: scope
+        ? { environmentId: scope.environmentId, planId: scope.planId }
+        : undefined,
+    });
   },
 
-  createAuthProfile(body: { name: string; config: AuthProfileConfig }): Promise<AuthProfileDto> {
+  listAuthProfilesPage(
+    params: PageParams & { environmentId?: string; planId?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<Paginated<AuthProfileDto>> {
+    return requestPage<AuthProfileDto>("/api/auth-profiles", params, signal);
+  },
+
+  getAuthProfile(
+    id: string,
+    signal?: AbortSignal,
+    scope?: AuthProfileScopeOptions,
+  ): Promise<AuthProfileDto> {
+    return request<AuthProfileDto>(`/api/auth-profiles/${id}`, {
+      signal,
+      query: scope
+        ? { environmentId: scope.environmentId, planId: scope.planId }
+        : undefined,
+    });
+  },
+
+  createAuthProfile(body: CreateAuthProfileInput): Promise<AuthProfileDto> {
     return request<AuthProfileDto>("/api/auth-profiles", { method: "POST", body });
   },
 
-  updateAuthProfile(id: string, body: { name?: string; config?: AuthProfileConfig }): Promise<AuthProfileDto> {
-    return request<AuthProfileDto>(`/api/auth-profiles/${id}`, { method: "PATCH", body });
+  updateAuthProfile(
+    id: string,
+    body: UpdateAuthProfileInput,
+    scope?: AuthProfileScopeOptions,
+  ): Promise<AuthProfileDto> {
+    return request<AuthProfileDto>(`/api/auth-profiles/${id}`, {
+      method: "PATCH",
+      body,
+      query: scope ? { environmentId: scope.environmentId } : undefined,
+    });
   },
 
-  deleteAuthProfile(id: string): Promise<{ ok: boolean }> {
-    return request<{ ok: boolean }>(`/api/auth-profiles/${id}`, { method: "DELETE" });
+  deleteAuthProfile(id: string, scope?: AuthProfileScopeOptions): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/auth-profiles/${id}`, {
+      method: "DELETE",
+      query: scope ? { environmentId: scope.environmentId } : undefined,
+    });
+  },
+
+  listPlanAuthProfiles(planId: string, signal?: AbortSignal): Promise<{ items: AuthProfileDto[] }> {
+    return request<{ items: AuthProfileDto[] }>(`/api/plans/${planId}/auth-profiles`, { signal });
+  },
+
+  getPlanAuthProfile(planId: string, id: string, signal?: AbortSignal): Promise<AuthProfileDto> {
+    return request<AuthProfileDto>(`/api/plans/${planId}/auth-profiles/${id}`, { signal });
+  },
+
+  createPlanAuthProfile(planId: string, body: PlanAuthProfileInput): Promise<AuthProfileDto> {
+    return request<AuthProfileDto>(`/api/plans/${planId}/auth-profiles`, { method: "POST", body });
+  },
+
+  updatePlanAuthProfile(
+    planId: string,
+    id: string,
+    body: { name?: string; config?: AuthProfileConfig },
+  ): Promise<AuthProfileDto> {
+    return request<AuthProfileDto>(`/api/plans/${planId}/auth-profiles/${id}`, {
+      method: "PATCH",
+      body,
+    });
+  },
+
+  deletePlanAuthProfile(planId: string, id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/plans/${planId}/auth-profiles/${id}`, { method: "DELETE" });
   },
 
   /* -------------------------------- exports ----------------------------- */
 
   listExports(signal?: AbortSignal): Promise<{ items: ExportJob[] }> {
     return request<{ items: ExportJob[] }>("/api/exports", { signal });
+  },
+
+  listExportsPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<ExportJob>> {
+    return requestPage<ExportJob>("/api/exports", params, signal);
   },
 
   getExport(id: string, signal?: AbortSignal): Promise<ExportJob> {
@@ -490,6 +650,10 @@ export const api = {
 
   listOpenApiSources(signal?: AbortSignal): Promise<{ items: OpenApiSource[] }> {
     return request<{ items: OpenApiSource[] }>("/api/openapi", { signal });
+  },
+
+  listOpenApiSourcesPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<OpenApiSource>> {
+    return requestPage<OpenApiSource>("/api/openapi", params, signal);
   },
 
   importOpenApi(url: string): Promise<OpenApiImportResult> {
@@ -525,6 +689,10 @@ export const api = {
     return request<{ items: CampaignSummary[] }>("/api/campaigns", { signal });
   },
 
+  listCampaignsPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<CampaignSummary>> {
+    return requestPage<CampaignSummary>("/api/campaigns", params, signal);
+  },
+
   createCampaign(body: CampaignInput): Promise<CampaignDetail> {
     return request<CampaignDetail>("/api/campaigns", { method: "POST", body });
   },
@@ -541,6 +709,10 @@ export const api = {
 
   listSuites(signal?: AbortSignal): Promise<{ items: SuiteDto[] }> {
     return request<{ items: SuiteDto[] }>("/api/suites", { signal });
+  },
+
+  listSuitesPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<SuiteDto>> {
+    return requestPage<SuiteDto>("/api/suites", params, signal);
   },
 
   createSuite(body: SuiteConfig): Promise<SuiteDto> {
@@ -591,6 +763,10 @@ export const api = {
     return request<{ items: ScheduleDto[] }>("/api/schedules", { signal });
   },
 
+  listSchedulesPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<ScheduleDto>> {
+    return requestPage<ScheduleDto>("/api/schedules", params, signal);
+  },
+
   createSchedule(body: ScheduleInput): Promise<ScheduleDto> {
     return request<ScheduleDto>("/api/schedules", { method: "POST", body });
   },
@@ -629,8 +805,19 @@ export const api = {
     return request<{ items: AuditEntry[] }>("/api/audit", { query: { limit }, signal });
   },
 
+  getAuditPage(
+    params: PageParams & { action?: string; targetType?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<Paginated<AuditEntry>> {
+    return requestPage<AuditEntry>("/api/audit", params, signal);
+  },
+
   listAgents(signal?: AbortSignal): Promise<{ items: AgentDto[] }> {
     return request<{ items: AgentDto[] }>("/api/agents", { signal });
+  },
+
+  listAgentsPage(params: PageParams = {}, signal?: AbortSignal): Promise<Paginated<AgentDto>> {
+    return requestPage<AgentDto>("/api/agents", params, signal);
   },
 
   registerAgent(body: {

@@ -8,12 +8,14 @@ This guide covers the running local stack and the normal UI workflows.
 |---|---|
 | Dashboard | http://localhost:8080 |
 | REST API | http://localhost:4000 |
-| MCP console | http://localhost:8080/mcp-console |
+| MCP console | http://localhost:8080/settings/mcp |
 | MCP transport | http://localhost:8080/mcp |
 | Sample API | http://localhost:4100 |
 
-The MCP management page is **MCP** in the sidebar (direct URL `/mcp-console`); `/mcp` is the
-transport endpoint.
+The MCP management page is **Settings → MCP** (direct URL `/settings/mcp`); `/mcp` is the
+transport endpoint. The sidebar groups runs, plans, campaigns and suites under **Operate**;
+import, data and environments under **Build**; agents, schedules and exports under
+**Infrastructure**; and account-wide settings under **Settings**.
 
 ### Web/API topology
 
@@ -205,6 +207,17 @@ inherit the plan profile, which inherits the environment default; `auth: false` 
 auth for a step. Suites set a suite-level profile and optionally override it per item; item and
 suite overrides replace the plan-level profile for that run, while step profiles still win.
 
+Auth profiles have three scopes:
+
+- **Plan-local** — created from **Plan → Plan auth profiles** on a saved plan, encrypted and
+  usable only by that plan. Same-named plan-local profiles take precedence inside that plan.
+- **Environment** — created from the environment editor. Private to that environment unless
+  **Share with project** is enabled.
+- **Project** — legacy/shared profiles available across the project.
+
+The composer shows the visible complete set for the plan. Plan-local profiles never appear in
+another plan, plan JSON, summaries or exports.
+
 Importing writes a new plan version. Re-sync shows added/removed endpoints and warnings for
 removed endpoints still referenced by plan steps.
 
@@ -371,23 +384,25 @@ does not multiply a weighted group's per-endpoint rate.
 
 ## 10. MCP (Claude / other clients)
 
-Open **MCP** in the sidebar, or go directly to `/mcp-console`. The page has three areas:
+Open **Settings → MCP**, or go directly to `/settings/mcp`. The page has three areas:
 
-- **Connection** — the same-origin endpoint (`window.location.origin + "/mcp"`), a copy-ready
-  Claude Code command, and a generic client JSON block.
+- **Connection** — the same-origin endpoint (`window.location.origin + "/mcp"`), provider
+  cards for OMP, Antigravity, OpenCode, Claude Code, Cursor, VS Code and a generic remote
+  client, each with a copy-ready config and token-environment placeholder.
 - **Access tokens** — create a project token, see every project token's prefix, scopes,
   last-used time and state, and revoke it.
 - **Capabilities** — a searchable catalog of all 79 tools in 11 groups plus 6 resources.
+  Groups are collapsed by default; searching expands matching groups.
 
 **Test connection** sends an MCP `initialize` request with your signed-in session. It checks
 the endpoint and gateway, not a token that is only configured in an external client.
 
-The page route is `/mcp-console`; `/mcp` is the transport endpoint, so do not use `/mcp` as a
+The page route is `/settings/mcp`; `/mcp` is the transport endpoint, so do not use `/mcp` as a
 browser page URL.
 
 ### Create a token
 
-1. Open **MCP → Access tokens**.
+1. Open **Settings → MCP → Access tokens**.
 2. Enter a name (for example `claude`) and keep the default scopes `read`, `write`, `run`,
    `mcp`. The transport requires `mcp`; the other scopes record the intended access for the
    client.
@@ -477,13 +492,17 @@ machine-readable output.
 
 ## 12. Guardrails and settings
 
-**Settings** controls:
+**Settings** is split into **Profile**, **Account security**, **Single sign-on**, **Audit logs**,
+**Environments**, **MCP**, and **Guardrails & project**:
 
-- **Kill switch** — blocks new runs immediately.
-- **Approval VU threshold** — non-admin runs above this require approval.
-- **Allowlist enforcement** — when enabled with project hosts, targets must match.
-- Project limits: max VUs, max duration, max RPS.
-- Audit log of administrative actions.
+- **Profile** — display name and account identity.
+- **Account security** — password change with current-password verification.
+- **Single sign-on** — OAuth/OIDC provider management.
+- **Audit logs** — server-paginated, searchable audit history.
+- **Environments** — targets, secrets, datasets and owned auth profiles.
+- **MCP** — client setup, access tokens and the tool catalog.
+- **Guardrails & project** — kill switch, approval threshold, allowlist enforcement, project
+  limits and audit history.
 
 Environment datasets and secrets are encrypted at rest. Project data sheets are stored as
 JSONB in the project database and are readable by any authenticated project member. API

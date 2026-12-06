@@ -93,6 +93,18 @@ async function listAgents(projectId: string): Promise<ReturnType<typeof agentToD
   return rows.map(agentToDto);
 }
 
+const listQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+function hasPagingQuery(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const query = raw as Record<string, unknown>;
+  return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
+
 export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/agents/me", { preHandler: authenticateAgent }, async (request) => {
     const row = await one<AgentRow>(AGENT_SELECT.replace("where a.project_id = $1", "where a.id = $1"), [
@@ -103,7 +115,27 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/agents", { preHandler: authenticate }, async (request) => {
-    return { items: await listAgents(request.auth!.projectId) };
+    const projectId = request.auth!.projectId;
+    if (!hasPagingQuery(request.query)) return { items: await listAgents(projectId) };
+    const query = listQuerySchema.safeParse(request.query);
+    if (!query.success) throw badRequest("Invalid query", query.error.issues);
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const all = await listAgents(projectId);
+    const needle = query.data.q?.toLowerCase();
+    const filtered = needle
+      ? all.filter((agent) =>
+          [agent.name, agent.region, JSON.stringify(agent.labels)]
+            .some((value) => (value ?? "").toLowerCase().includes(needle)),
+        )
+      : all;
+    const sorted = [...filtered].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return {
+      items: sorted.slice(offset, offset + limit),
+      total: sorted.length,
+      limit,
+      offset,
+    };
   });
 
   app.get("/api/agents/stream", { preHandler: authenticate }, async (request, reply) => {

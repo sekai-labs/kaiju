@@ -3,7 +3,8 @@ import { createReadStream } from "node:fs";
 import { z } from "zod";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
-import { parseBody } from "../errors.js";
+import { many, one } from "../db.js";
+import { badRequest, parseBody } from "../errors.js";
 import { enforceRateLimit } from "../services/rate-limit.js";
 import {
   createExport,
@@ -11,6 +12,47 @@ import {
   getExportFile,
   listExports,
 } from "../services/exports.js";
+
+const listQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+function hasPagingQuery(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const query = raw as Record<string, unknown>;
+  return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
+
+interface ExportJobRow {
+  id: string;
+  project_id: string;
+  scope: Record<string, unknown>;
+  format: "xlsx" | "csv" | "json";
+  template: string;
+  status: string;
+  file_path: string | null;
+  filename: string | null;
+  error: string | null;
+  created_at: Date;
+  finished_at: Date | null;
+}
+
+function exportDto(row: ExportJobRow) {
+  return {
+    id: row.id,
+    scope: row.scope,
+    format: row.format,
+    template: row.template,
+    status: row.status,
+    filename: row.filename,
+    error: row.error,
+    createdAt: row.created_at.toISOString(),
+    finishedAt: row.finished_at?.toISOString() ?? null,
+    downloadUrl: row.status === "done" ? `/api/exports/${row.id}/download` : null,
+  };
+}
 
 const exportSchema = z.object({
   scope: z.object({
@@ -31,7 +73,37 @@ const exportSchema = z.object({
 
 export async function registerExportRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/exports", { preHandler: authenticate }, async (request) => {
-    return { items: await listExports(request.auth!.projectId) };
+    const projectId = request.auth!.projectId;
+    if (!hasPagingQuery(request.query)) return { items: await listExports(projectId) };
+    const query = listQuerySchema.safeParse(request.query);
+    if (!query.success) throw badRequest("Invalid query", query.error.issues);
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const params: unknown[] = [projectId];
+    let filters = "";
+    if (query.data.q) {
+      params.push(`%${query.data.q}%`);
+      const pattern = `$${params.length}`;
+      filters += ` and (coalesce(filename, '') ilike ${pattern} or status ilike ${pattern})`;
+    }
+    const totalRow = await one<{ count: string }>(
+      `select count(*) as count from export_jobs where project_id = $1 ${filters}`,
+      params,
+    );
+    params.push(limit, offset);
+    const rows = await many<ExportJobRow>(
+      `select * from export_jobs
+       where project_id = $1 ${filters}
+       order by created_at desc, id desc
+       limit $${params.length - 1} offset $${params.length}`,
+      params,
+    );
+    return {
+      items: rows.map(exportDto),
+      total: Number(totalRow?.count ?? 0),
+      limit,
+      offset,
+    };
   });
 
   app.post(

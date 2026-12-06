@@ -1,16 +1,30 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { SuiteDto } from "../api/types";
 import { useResource } from "../hooks/useResource";
-import { Badge, EmptyState, LoadingBlock, Panel } from "../components/ui";
+import { Badge, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
 export function SuitesPage() {
-  const suites = useResource((signal) => api.listSuites(signal), []);
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q]);
+  const suites = useResource(
+    (signal) =>
+      api.listSuitesPage(
+        { q: q || undefined, limit: pagination.limit, offset: pagination.offset },
+        signal,
+      ),
+    [q, pagination.limit, pagination.offset],
+  );
   const items = suites.data?.items ?? [];
+  const total = suites.data?.total ?? 0;
+  const searching = q.length > 0;
 
   return (
     <div className="page">
@@ -25,17 +39,51 @@ export function SuitesPage() {
           </Link>
         }
       />
+
+      <div className="filter-bar" role="search" aria-label="Suite filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search suites</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search suites…"
+            aria-label="Search suites"
+          />
+        </label>
+        <div className="filter-spacer" />
+        {suites.data && (
+          <span className="result-count">
+            {total} suite{total === 1 ? "" : "s"}
+            {searching ? " matching" : ""}
+          </span>
+        )}
+      </div>
+
       {suites.error !== null && <ErrorState error={suites.error} onRetry={suites.reload} />}
 
       <Panel className="table-panel" bodyClassName="table-panel-body">
-        {suites.loading && items.length === 0 ? (
+        {suites.loading && !suites.data ? (
           <LoadingBlock rows={5} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Icon name="layers" size={26} />}
-            title="No suites yet"
-            description="A suite runs several plan versions in order (or all at once) and tracks each item as a normal run."
-            action={<Link to="/suites/new" className="btn btn-primary btn-md">Create a suite</Link>}
+            title={searching ? "No suites match this search" : "No suites yet"}
+            description={
+              searching
+                ? "Try a different suite name or clear the search to see the full list."
+                : "A suite runs several plan versions in order (or all at once) and tracks each item as a normal run."
+            }
+            action={
+              searching ? (
+                <button type="button" className="btn btn-default btn-md" onClick={() => setSearchInput("")}>
+                  Clear search
+                </button>
+              ) : (
+                <Link to="/suites/new" className="btn btn-primary btn-md">Create a suite</Link>
+              )
+            }
           />
         ) : (
           <div className="table-scroll">
@@ -72,6 +120,17 @@ export function SuitesPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {total > 0 && (
+          <Pagination
+            total={total}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={suites.loading}
+            itemLabel="suites"
+          />
         )}
       </Panel>
     </div>

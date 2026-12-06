@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { AgentDto } from "../api/types";
@@ -16,6 +16,7 @@ import {
   type BadgeTone,
 } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, formatInt, formatRelative } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
@@ -36,7 +37,17 @@ function runTone(status: string): BadgeTone {
 }
 
 export function AgentsPage() {
-  const agents = useResource((signal) => api.listAgents(signal), []);
+  const [searchInput, setSearchInput] = useState("");
+  const q = useDebouncedValue(searchInput.trim());
+  const pagination = usePagination([q]);
+  const agents = useResource(
+    (signal) =>
+      api.listAgentsPage(
+        { q: q || undefined, limit: pagination.limit, offset: pagination.offset },
+        signal,
+      ),
+    [q, pagination.limit, pagination.offset],
+  );
   const [live, setLive] = useState<AgentDto[] | null>(null);
   const [streamError, setStreamError] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
@@ -129,9 +140,25 @@ export function AgentsPage() {
     return () => controller.abort();
   }, []);
 
-  const items = live ?? agents.data?.items ?? [];
-  const busy = items.filter((agent) => agent.status === "busy").length;
-  const online = items.filter((agent) => agent.status !== "offline").length;
+  const liveIds = useMemo(() => (live ? live.map((agent) => agent.id).sort().join("|") : null), [live]);
+  useEffect(() => {
+    if (liveIds !== null) agents.reload();
+    // Refresh the current page when agents join or leave the fleet.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveIds]);
+
+  const pageItems = agents.data?.items ?? [];
+  const total = agents.data?.total ?? 0;
+  const liveById = useMemo(() => new Map((live ?? []).map((agent) => [agent.id, agent])), [live]);
+  const items = useMemo(
+    () => pageItems.map((agent) => liveById.get(agent.id) ?? agent),
+    [pageItems, liveById],
+  );
+  const fleet = live ?? pageItems;
+  const registered = live ? live.length : total;
+  const busy = fleet.filter((agent) => agent.status === "busy").length;
+  const online = fleet.filter((agent) => agent.status !== "offline").length;
+  const searching = q.length > 0;
 
   return (
     <div className="page">
@@ -151,6 +178,27 @@ export function AgentsPage() {
         }
       />
 
+      <div className="filter-bar" role="search" aria-label="Agent filters">
+        <label className="search-field">
+          <Icon name="search" size={14} />
+          <span className="sr-only">Search agents</span>
+          <Input
+            type="search"
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search agents…"
+            aria-label="Search agents"
+          />
+        </label>
+        <div className="filter-spacer" />
+        {agents.data && (
+          <span className="result-count">
+            {total} agent{total === 1 ? "" : "s"}
+            {searching ? " matching" : ""}
+          </span>
+        )}
+      </div>
+
       {agents.error !== null && <ErrorState error={agents.error} onRetry={agents.reload} />}
       {streamError && (
         <p className="page-footnote">
@@ -161,7 +209,7 @@ export function AgentsPage() {
       <div className="agent-stats">
         <div className="agent-stat">
           <span className="label">Registered</span>
-          <strong>{formatInt(items.length)}</strong>
+          <strong>{formatInt(registered)}</strong>
         </div>
         <div className="agent-stat">
           <span className="label">Reporting</span>
@@ -174,13 +222,24 @@ export function AgentsPage() {
       </div>
 
       <Panel className="table-panel" bodyClassName="table-panel-body">
-        {agents.loading && live === null && items.length === 0 ? (
+        {agents.loading && !agents.data ? (
           <LoadingBlock rows={6} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={<Icon name="agents" size={26} />}
-            title="No agents registered"
-            description="Start an agent with its token. It registers, then polls the orchestration API for queued runs and streams status as work completes."
+            title={searching ? "No agents match this search" : "No agents registered"}
+            description={
+              searching
+                ? "Try a different agent name, region or label, or clear the search to see the full fleet."
+                : "Start an agent with its token. It registers, then polls the orchestration API for queued runs and streams status as work completes."
+            }
+            action={
+              searching ? (
+                <button type="button" className="btn btn-default btn-md" onClick={() => setSearchInput("")}>
+                  Clear search
+                </button>
+              ) : undefined
+            }
           />
         ) : (
           <div className="table-scroll">
@@ -267,6 +326,17 @@ export function AgentsPage() {
               </tbody>
             </table>
           </div>
+        )}
+        {total > 0 && (
+          <Pagination
+            total={total}
+            limit={pagination.limit}
+            offset={pagination.offset}
+            onOffsetChange={pagination.setOffset}
+            onLimitChange={pagination.setLimit}
+            loading={agents.loading}
+            itemLabel="agents"
+          />
         )}
       </Panel>
       <p className="page-footnote">

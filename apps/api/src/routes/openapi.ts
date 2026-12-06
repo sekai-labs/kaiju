@@ -35,6 +35,18 @@ interface SourceRow {
   created_at: Date;
 }
 
+const listQuerySchema = z.object({
+  q: z.string().trim().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+function hasPagingQuery(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const query = raw as Record<string, unknown>;
+  return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
+
 function sourceDto(row: SourceRow, includeCatalog: boolean) {
   return {
     id: row.id,
@@ -106,11 +118,43 @@ async function plansUsingEndpoints(
 
 export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/openapi", { preHandler: authenticate }, async (request) => {
-    const rows = await many<SourceRow>(
-      "select * from openapi_sources where project_id = $1 order by created_at desc",
-      [request.auth!.projectId],
+    const projectId = request.auth!.projectId;
+    if (!hasPagingQuery(request.query)) {
+      const rows = await many<SourceRow>(
+        "select * from openapi_sources where project_id = $1 order by created_at desc",
+        [projectId],
+      );
+      return { items: rows.map((row) => sourceDto(row, false)) };
+    }
+    const query = listQuerySchema.safeParse(request.query);
+    if (!query.success) throw badRequest("Invalid query", query.error.issues);
+    const limit = query.data.limit ?? 25;
+    const offset = query.data.offset ?? 0;
+    const params: unknown[] = [projectId];
+    let filters = "";
+    if (query.data.q) {
+      params.push(`%${query.data.q}%`);
+      const pattern = `$${params.length}`;
+      filters += ` and (coalesce(title, '') ilike ${pattern} or url ilike ${pattern} or status ilike ${pattern})`;
+    }
+    const totalRow = await one<{ count: string }>(
+      `select count(*) as count from openapi_sources where project_id = $1 ${filters}`,
+      params,
     );
-    return { items: rows.map((row) => sourceDto(row, false)) };
+    params.push(limit, offset);
+    const rows = await many<SourceRow>(
+      `select * from openapi_sources
+       where project_id = $1 ${filters}
+       order by created_at desc, id desc
+       limit $${params.length - 1} offset $${params.length}`,
+      params,
+    );
+    return {
+      items: rows.map((row) => sourceDto(row, false)),
+      total: Number(totalRow?.count ?? 0),
+      limit,
+      offset,
+    };
   });
 
   app.post(
