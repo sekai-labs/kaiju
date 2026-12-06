@@ -756,4 +756,75 @@ describe("API integration", () => {
     expect(due?.last_run_id).toBeTruthy();
     expect(due?.next_run_at.getTime()).toBeGreaterThan(Date.now());
   });
+
+  it("paginates and searches table endpoints without truncating reference lists", async () => {
+    const suffix = randomUUID().slice(0, 8);
+    const environmentName = `Page env ${suffix}`;
+    const environment = await app.inject({
+      method: "POST",
+      url: "/api/environments",
+      headers: auth(),
+      payload: { name: environmentName, baseUrl: "http://localhost:4100" },
+    });
+    expect(environment.statusCode).toBe(201);
+
+    const sheetName = `Page sheet ${suffix}`;
+    const sheet = await app.inject({
+      method: "POST",
+      url: "/api/data-sheets",
+      headers: auth(),
+      payload: { name: sheetName, columns: ["id"], rows: [{ id: "1" }, { id: "2" }] },
+    });
+    expect(sheet.statusCode).toBe(201);
+
+    const plans = await app.inject({
+      method: "GET",
+      url: "/api/plans/page?limit=1&offset=0&q=Integration",
+      headers: auth(),
+    });
+    expect(plans.statusCode).toBe(200);
+    expect(plans.json()).toMatchObject({ limit: 1, offset: 0 });
+    expect(plans.json().items).toHaveLength(1);
+    expect(plans.json().total).toBeGreaterThanOrEqual(1);
+
+    const completePlans = await app.inject({ method: "GET", url: "/api/plans", headers: auth() });
+    expect(completePlans.statusCode).toBe(200);
+    expect(completePlans.json().total).toBeUndefined();
+    expect(completePlans.json().items.length).toBeGreaterThan(1);
+
+    const environments = await app.inject({
+      method: "GET",
+      url: `/api/environments?limit=1&offset=0&q=${encodeURIComponent(suffix)}`,
+      headers: auth(),
+    });
+    expect(environments.statusCode).toBe(200);
+    expect(environments.json()).toMatchObject({ total: 1, limit: 1, offset: 0 });
+    expect(environments.json().items[0].name).toBe(environmentName);
+
+    const sheets = await app.inject({
+      method: "GET",
+      url: `/api/data-sheets?limit=1&offset=0&q=${encodeURIComponent(suffix)}`,
+      headers: auth(),
+    });
+    expect(sheets.statusCode).toBe(200);
+    expect(sheets.json()).toMatchObject({ total: 1, limit: 1, offset: 0 });
+    expect(sheets.json().items[0].name).toBe(sheetName);
+
+    const audit = await app.inject({
+      method: "GET",
+      url: `/api/audit?limit=2&offset=0&q=${encodeURIComponent(suffix)}`,
+      headers: auth(),
+    });
+    expect(audit.statusCode).toBe(200);
+    expect(audit.json()).toMatchObject({ limit: 2, offset: 0 });
+    expect(audit.json().total).toBeGreaterThanOrEqual(2);
+    expect(audit.json().items).toHaveLength(2);
+
+    const invalid = await app.inject({
+      method: "GET",
+      url: "/api/plans/page?limit=101",
+      headers: auth(),
+    });
+    expect(invalid.statusCode).toBe(400);
+  });
 });

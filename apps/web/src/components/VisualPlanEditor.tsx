@@ -113,7 +113,8 @@ function ReorderHandle({
       closeRef.current(false);
       buttonRef.current?.focus();
     }
-    function onViewportChange() {
+    function onViewportChange(event: Event) {
+      if (event.type === "scroll" && event.target instanceof Node && menuRef.current?.contains(event.target)) return;
       closeRef.current(false);
     }
     document.addEventListener("pointerdown", close, true);

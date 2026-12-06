@@ -8,7 +8,6 @@ import { RunDetailPage } from "./pages/RunDetailPage";
 import { PlansPage } from "./pages/PlansPage";
 import { EnvironmentsPage } from "./pages/EnvironmentsPage";
 import { DataPage } from "./pages/DataPage";
-import { SettingsPage } from "./pages/SettingsPage";
 import { AgentsPage } from "./pages/AgentsPage";
 import { CampaignsPage } from "./pages/CampaignsPage";
 import { CampaignCreatePage } from "./pages/CampaignCreatePage";
@@ -20,9 +19,10 @@ import { SuiteRunDetailPage } from "./pages/SuiteRunDetailPage";
 import { ImportPage } from "./pages/ImportPage";
 import { ExportsPage } from "./pages/ExportsPage";
 import { SchedulesPage } from "./pages/SchedulesPage";
-import { McpPage } from "./pages/McpPage";
 
 const PlanEditorPage = lazy(async () => ({ default: (await import("./pages/PlanEditorPage")).PlanEditorPage }));
+const SettingsPage = lazy(async () => ({ default: (await import("./pages/SettingsPage")).SettingsPage }));
+const McpPage = lazy(async () => ({ default: (await import("./pages/McpPage")).McpPage }));
 
 function Splash() {
   return (
@@ -67,7 +67,7 @@ export default function App() {
   }, []);
 
   return (
-    <Suspense fallback={<div className="p-8 text-sm text-slate-400">Loading editor…</div>}>
+    <Suspense fallback={<div className="p-8 text-sm text-slate-400">Loading…</div>}>
       <Routes>
       <Route path="/login" element={<LoginRoute />} />
       <Route element={<RequireAuth />}>

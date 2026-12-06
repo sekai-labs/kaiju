@@ -110,8 +110,8 @@ Unknown query fields are ignored by the schema.
 Auth profiles may be project-owned (shared), environment-owned (`ownerType:'environment'`,
 `ownerId`, `shareGlobally`), or plan-local (`ownerType:'plan'`). Private environment profiles
 are visible only when the request supplies that `environmentId`. Plan-local profiles are
-visible only through the plan's own CRUD route and are loaded into runs from that exact plan
-version; they are never selectable from another plan.
+visible only through the plan's own CRUD route and are snapshotted into a run at creation;
+they are never selectable from another plan.
 
 Environment body: `{name, baseUrl, variables?, secrets?, authProfileId?, allowedHosts?, timeout?, datasets?:[{name,filename,content}]}`.
 Dataset content max 5 MB each.
