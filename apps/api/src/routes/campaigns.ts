@@ -2,7 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { CampaignSchema } from "@kaiju/schema";
 import { authenticate, requireRole } from "../auth.js";
-import { badRequest, parseBody } from "../errors.js";
+import { one } from "../db.js";
+import { badRequest, notFound, parseBody } from "../errors.js";
 import {
   createCampaign,
   getCampaignDetail,
@@ -72,5 +73,15 @@ export async function registerCampaignRoutes(app: FastifyInstance): Promise<void
   app.post("/api/campaigns/:id/stop", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request) => {
     const { id } = request.params as { id: string };
     return stopCampaign(request.auth!.projectId, id);
+  });
+
+  app.delete("/api/campaigns/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
+    const { id } = request.params as { id: string };
+    const row = await one(
+      "delete from campaigns where id = $1 and project_id = $2 returning id",
+      [id, request.auth!.projectId],
+    );
+    if (!row) throw notFound("Campaign not found");
+    return { ok: true };
   });
 }

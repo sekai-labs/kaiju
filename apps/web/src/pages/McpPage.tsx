@@ -229,6 +229,7 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<unknown>(null);
   const [created, setCreated] = useState<CreatedApiToken | null>(null);
+  const [lastCreated, setLastCreated] = useState<CreatedApiToken | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   const [testState, setTestState] = useState<"idle" | "testing" | "ok" | "failed">("idle");
   const [testDetail, setTestDetail] = useState("");
@@ -293,6 +294,23 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
     try {
       const token = await api.createToken({ name: name.trim(), scopes });
       setCreated(token);
+      setLastCreated(token);
+      // Show the new row immediately; the refetch below replaces it with the
+      // server row (same id) once it lands.
+      tokens.setData((current) => ({
+        items: [
+          {
+            id: token.id,
+            name: token.name,
+            prefix: token.token.slice(0, 12),
+            scopes: token.scopes,
+            createdAt: token.createdAt,
+            lastUsedAt: null,
+            revokedAt: null,
+          },
+          ...(current?.items ?? []).filter((item) => item.id !== token.id),
+        ],
+      }));
       setName("mcp-client");
       tokens.reload();
     } catch (cause) {
@@ -530,6 +548,36 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
           title="Access tokens"
           subtitle="Create one token per client. The value is shown once; revoke a token to disconnect that client."
         >
+          {lastCreated && (
+            <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-amber-100">Just created: {lastCreated.name}</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                    Copy it now — the value is dropped when you leave this page.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1">
+                  <CopyButton value={lastCreated.token} label="Copy token" />
+                  <Button size="sm" variant="ghost" onClick={() => setLastCreated(null)}>
+                    Dismiss
+                  </Button>
+                </div>
+              </div>
+              <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-black/40 p-2 font-mono text-[11px] text-amber-100">
+                {lastCreated.token}
+              </pre>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <code className="min-w-0 overflow-x-auto whitespace-pre rounded border border-white/5 bg-black/30 px-2 py-1 font-mono text-[10.5px] text-slate-300">
+                  {`export ${TOKEN_ENV}="${lastCreated.token}"`}
+                </code>
+                <CopyButton
+                  value={`export ${TOKEN_ENV}="${lastCreated.token}"`}
+                  label="Copy export"
+                />
+              </div>
+            </div>
+          )}
           {canCreate && (
             <div className="mb-4 rounded-xl border border-white/10 bg-slate-950/50 p-4">
               <FormError>{createError ? <p>{errorMessage(createError)}</p> : null}</FormError>

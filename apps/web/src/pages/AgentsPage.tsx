@@ -17,6 +17,8 @@ import {
 } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { CopyButton } from "../components/CopyButton";
+import { DeleteModal } from "../components/DeleteModal";
+import { useAuth } from "../auth/AuthContext";
 import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, formatInt, formatRelative } from "../lib/format";
 import { buildAgentScripts, resolveHostUrl } from "../lib/setup";
@@ -39,9 +41,13 @@ function runTone(status: string): BadgeTone {
 }
 
 export function AgentsPage() {
+  const { user } = useAuth();
   const [searchInput, setSearchInput] = useState("");
   const q = useDebouncedValue(searchInput.trim());
   const pagination = usePagination([q]);
+  const [deleting, setDeleting] = useState<AgentDto | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const agents = useResource(
     (signal) =>
       api.listAgentsPage(
@@ -140,6 +146,21 @@ export function AgentsPage() {
       setCopied(true);
     } catch {
       setCopied(false);
+    }
+  }
+
+  async function removeAgent() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await api.deleteAgent(deleting.id);
+      setDeleting(null);
+      agents.reload();
+    } catch (cause) {
+      setDeleteError(cause);
+    } finally {
+      setDeleteBusy(false);
     }
   }
 
@@ -272,6 +293,7 @@ export function AgentsPage() {
                   <th scope="col" className="num">Max VUs</th>
                   <th scope="col">Heartbeat</th>
                   <th scope="col">Labels</th>
+                  <th scope="col" aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -335,6 +357,21 @@ export function AgentsPage() {
                             </span>
                           ))}
                         </div>
+                      )}
+                    </td>
+                    <td className="cell-action">
+                      {user?.role === "admin" && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          aria-label={`Delete agent ${agent.name}`}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleting(agent);
+                          }}
+                        >
+                          <Icon name="trash" size={14} />
+                        </button>
                       )}
                     </td>
                   </tr>
@@ -486,6 +523,17 @@ export function AgentsPage() {
           </div>
         )}
       </Modal>
+
+      <DeleteModal
+        open={deleting !== null}
+        title={`Delete ${deleting?.name ?? "agent"}?`}
+        description="This revokes the agent token immediately. Runs the agent already claimed are left to time out; their results are kept."
+        confirmLabel="Delete agent"
+        busy={deleteBusy}
+        error={deleteError}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => void removeAgent()}
+      />
     </div>
   );
 }

@@ -2,7 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { SuiteSchema } from "@kaiju/schema";
 import { authenticate, requireRole } from "../auth.js";
-import { badRequest, parseBody } from "../errors.js";
+import { badRequest, notFound, parseBody } from "../errors.js";
+import { withTransaction } from "../db.js";
 import {
   createSuite,
   getSuite,
@@ -81,6 +82,26 @@ export async function registerSuiteRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/suite-runs/:id", { preHandler: authenticate }, async (request) => {
     const { id } = request.params as { id: string };
     return getSuiteRun(request.auth!.projectId, id);
+  });
+
+  app.delete("/api/suites/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
+    const { id } = request.params as { id: string };
+    const projectId = request.auth!.projectId;
+    const deleted = await withTransaction(async (client) => {
+      // runs.suite_id has no foreign key; clear it so history does not point at
+      // a deleted suite. suite_runs and their runs cascade / null out.
+      await client.query("update runs set suite_id = null where project_id = $1 and suite_id = $2", [
+        projectId,
+        id,
+      ]);
+      const row = await client.query(
+        "delete from suites where id = $1 and project_id = $2 returning id",
+        [id, projectId],
+      );
+      return row.rowCount !== 0;
+    });
+    if (!deleted) throw notFound("Suite not found");
+    return { ok: true };
   });
 
   app.post("/api/suite-runs/:id/stop", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request) => {

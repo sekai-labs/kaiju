@@ -5,6 +5,8 @@ import type { CampaignSummary } from "../api/types";
 import { useResource } from "../hooks/useResource";
 import { Badge, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { DeleteModal } from "../components/DeleteModal";
+import { useAuth } from "../auth/AuthContext";
 import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
@@ -19,9 +21,13 @@ function campaignTone(status: string): "good" | "bad" | "info" | "warn" | "neutr
 }
 
 export function CampaignsPage() {
+  const { user } = useAuth();
   const [searchInput, setSearchInput] = useState("");
   const q = useDebouncedValue(searchInput.trim());
   const pagination = usePagination([q]);
+  const [deleting, setDeleting] = useState<CampaignSummary | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const campaigns = useResource(
     (signal) =>
       api.listCampaignsPage(
@@ -33,6 +39,21 @@ export function CampaignsPage() {
   const items = campaigns.data?.items ?? [];
   const total = campaigns.data?.total ?? 0;
   const searching = q.length > 0;
+
+  async function removeCampaign() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await api.deleteCampaign(deleting.id);
+      setDeleting(null);
+      campaigns.reload();
+    } catch (cause) {
+      setDeleteError(cause);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
 
   return (
     <div className="page">
@@ -125,9 +146,24 @@ export function CampaignsPage() {
                     <td className="num mono">{campaign.completedCount}/{campaign.runCount}</td>
                     <td className="mono">{formatDateTime(campaign.createdAt)}</td>
                     <td className="cell-action">
-                      <Link to={`/campaigns/${campaign.id}`} className="icon-btn" aria-label={`Open campaign ${campaign.name}`}>
-                        <Icon name="chevronRight" size={15} />
-                      </Link>
+                      <div className="row-actions">
+                        {user?.role === "admin" && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Delete campaign ${campaign.name}`}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleting(campaign);
+                            }}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        )}
+                        <Link to={`/campaigns/${campaign.id}`} className="icon-btn" aria-label={`Open campaign ${campaign.name}`}>
+                          <Icon name="chevronRight" size={15} />
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -147,6 +183,17 @@ export function CampaignsPage() {
           />
         )}
       </Panel>
+
+      <DeleteModal
+        open={deleting !== null}
+        title={`Delete ${deleting?.name ?? "campaign"}?`}
+        description="This deletes the campaign matrix. Runs already created by it remain as normal runs and are no longer linked to the campaign."
+        confirmLabel="Delete campaign"
+        busy={deleteBusy}
+        error={deleteError}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => void removeCampaign()}
+      />
     </div>
   );
 }

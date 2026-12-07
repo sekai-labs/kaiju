@@ -211,6 +211,16 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  app.delete("/api/agents/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
+    const { id } = request.params as { id: string };
+    const row = await one(
+      "delete from agents where id = $1 and project_id = $2 returning id",
+      [id, request.auth!.projectId],
+    );
+    if (!row) throw notFound("Agent not found");
+    return { ok: true };
+  });
+
   app.post("/api/agents/heartbeat", { preHandler: authenticateAgent }, async (request) => {
     const body = parseBody(heartbeatSchema, request.body ?? {});
     await one(

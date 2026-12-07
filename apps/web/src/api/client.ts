@@ -499,8 +499,8 @@ export const api = {
     return request<PlanSummary>(`/api/plans/${id}`, { method: "PATCH", body });
   },
 
-  deletePlan(id: string): Promise<{ ok: boolean }> {
-    return request<{ ok: boolean }>(`/api/plans/${id}`, { method: "DELETE" });
+  deletePlan(id: string): Promise<{ ok: boolean; deletedRuns?: number }> {
+    return request<{ ok: boolean; deletedRuns?: number }>(`/api/plans/${id}`, { method: "DELETE" });
   },
 
   listPlanVersions(id: string, signal?: AbortSignal): Promise<{ items: PlanVersion[] }> {
@@ -745,6 +745,10 @@ export const api = {
     return request<CampaignDetail>(`/api/campaigns/${id}/stop`, { method: "POST" });
   },
 
+  deleteCampaign(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/campaigns/${id}`, { method: "DELETE" });
+  },
+
   /* -------------------------------- suites ------------------------------ */
 
   listSuites(signal?: AbortSignal): Promise<{ items: SuiteDto[] }> {
@@ -777,6 +781,10 @@ export const api = {
 
   stopSuiteRun(id: string): Promise<SuiteRunDetail> {
     return request<SuiteRunDetail>(`/api/suite-runs/${id}/stop`, { method: "POST" });
+  },
+
+  deleteSuite(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/suites/${id}`, { method: "DELETE" });
   },
 
   /* ------------------------------- MCP --------------------------------- */
@@ -909,6 +917,10 @@ export const api = {
       method: "POST",
       body,
     });
+  },
+
+  deleteAgent(id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/agents/${id}`, { method: "DELETE" });
   },
 
   /**

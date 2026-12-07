@@ -340,11 +340,25 @@ export async function registerPlanRoutes(app: FastifyInstance): Promise<void> {
 
   app.delete("/api/plans/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
     const { id } = request.params as { id: string };
-    const row = await one(
-      "delete from plans where id = $1 and project_id = $2 returning id",
-      [id, request.auth!.projectId],
-    );
-    if (!row) throw notFound("Plan not found");
-    return { ok: true };
+    const projectId = request.auth!.projectId;
+    const result = await withTransaction(async (client) => {
+      const exists = await client.query("select id from plans where id = $1 and project_id = $2", [
+        id,
+        projectId,
+      ]);
+      if (exists.rowCount === 0) return null;
+      // runs.plan_version_id is ON DELETE RESTRICT, so remove this plan's run
+      // history first; versions and their campaigns cascade from the plan.
+      const runs = await client.query(
+        `delete from runs
+         where project_id = $1
+           and (plan_id = $2 or plan_version_id in (select id from plan_versions where plan_id = $2))`,
+        [projectId, id],
+      );
+      await client.query("delete from plans where id = $1", [id]);
+      return { deletedRuns: runs.rowCount ?? 0 };
+    });
+    if (!result) throw notFound("Plan not found");
+    return { ok: true, deletedRuns: result.deletedRuns };
   });
 }

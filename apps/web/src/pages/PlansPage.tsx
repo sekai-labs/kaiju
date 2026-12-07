@@ -5,6 +5,8 @@ import type { PlanSummary } from "../api/types";
 import { useResource } from "../hooks/useResource";
 import { Badge, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { DeleteModal } from "../components/DeleteModal";
+import { useAuth } from "../auth/AuthContext";
 import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortHash, shortId } from "../lib/format";
 import { stepCount } from "../lib/plan";
@@ -12,9 +14,13 @@ import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
 export function PlansPage() {
+  const { user } = useAuth();
   const [searchInput, setSearchInput] = useState("");
   const q = useDebouncedValue(searchInput.trim());
   const pagination = usePagination([q]);
+  const [deleting, setDeleting] = useState<PlanSummary | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const plans = useResource(
     (signal) =>
       api.listPlansPage(
@@ -26,6 +32,21 @@ export function PlansPage() {
   const items = plans.data?.items ?? [];
   const total = plans.data?.total ?? 0;
   const searching = q.length > 0;
+
+  async function removePlan() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await api.deletePlan(deleting.id);
+      setDeleting(null);
+      plans.reload();
+    } catch (cause) {
+      setDeleteError(cause);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
 
   return (
     <div className="page">
@@ -130,9 +151,24 @@ export function PlansPage() {
                     </td>
                     <td className="mono">{formatDateTime(plan.updatedAt)}</td>
                     <td className="cell-action">
-                      <Link to={`/plans/${plan.id}`} className="icon-btn" aria-label={`Open plan ${plan.name}`}>
-                        <Icon name="chevronRight" size={15} />
-                      </Link>
+                      <div className="row-actions">
+                        {user?.role === "admin" && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Delete plan ${plan.name}`}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleting(plan);
+                            }}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        )}
+                        <Link to={`/plans/${plan.id}`} className="icon-btn" aria-label={`Open plan ${plan.name}`}>
+                          <Icon name="chevronRight" size={15} />
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -155,6 +191,17 @@ export function PlansPage() {
       <p className="page-footnote">
         <Icon name="shield" size={13} /> Saving a changed plan appends an immutable version. Existing runs keep the version they executed.
       </p>
+
+      <DeleteModal
+        open={deleting !== null}
+        title={`Delete ${deleting?.name ?? "plan"}?`}
+        description="This permanently deletes the plan, its versions, every run created from it, and campaigns built on those versions. This cannot be undone."
+        confirmLabel="Delete plan"
+        busy={deleteBusy}
+        error={deleteError}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => void removePlan()}
+      />
     </div>
   );
 }

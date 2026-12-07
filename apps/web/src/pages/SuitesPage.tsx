@@ -5,15 +5,21 @@ import type { SuiteDto } from "../api/types";
 import { useResource } from "../hooks/useResource";
 import { Badge, EmptyState, Input, LoadingBlock, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
+import { DeleteModal } from "../components/DeleteModal";
+import { useAuth } from "../auth/AuthContext";
 import { Pagination, useDebouncedValue, usePagination } from "../components/Pagination";
 import { formatDateTime, shortId } from "../lib/format";
 import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 
 export function SuitesPage() {
+  const { user } = useAuth();
   const [searchInput, setSearchInput] = useState("");
   const q = useDebouncedValue(searchInput.trim());
   const pagination = usePagination([q]);
+  const [deleting, setDeleting] = useState<SuiteDto | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const suites = useResource(
     (signal) =>
       api.listSuitesPage(
@@ -25,6 +31,21 @@ export function SuitesPage() {
   const items = suites.data?.items ?? [];
   const total = suites.data?.total ?? 0;
   const searching = q.length > 0;
+
+  async function removeSuite() {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await api.deleteSuite(deleting.id);
+      setDeleting(null);
+      suites.reload();
+    } catch (cause) {
+      setDeleteError(cause);
+    } finally {
+      setDeleteBusy(false);
+    }
+  }
 
   return (
     <div className="page">
@@ -111,9 +132,24 @@ export function SuitesPage() {
                     <td>{suite.config.continueOnFailure ? "yes" : "no"}</td>
                     <td className="mono">{formatDateTime(suite.updatedAt)}</td>
                     <td className="cell-action">
-                      <Link to={`/suites/${suite.id}`} className="icon-btn" aria-label={`Open suite ${suite.name}`}>
-                        <Icon name="chevronRight" size={15} />
-                      </Link>
+                      <div className="row-actions">
+                        {user?.role === "admin" && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Delete suite ${suite.name}`}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleting(suite);
+                            }}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        )}
+                        <Link to={`/suites/${suite.id}`} className="icon-btn" aria-label={`Open suite ${suite.name}`}>
+                          <Icon name="chevronRight" size={15} />
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -133,6 +169,17 @@ export function SuitesPage() {
           />
         )}
       </Panel>
+
+      <DeleteModal
+        open={deleting !== null}
+        title={`Delete ${deleting?.name ?? "suite"}?`}
+        description="This deletes the suite and its suite-run history. Runs already executed remain as normal runs but are no longer linked to a suite."
+        confirmLabel="Delete suite"
+        busy={deleteBusy}
+        error={deleteError}
+        onCancel={() => setDeleting(null)}
+        onConfirm={() => void removeSuite()}
+      />
     </div>
   );
 }
