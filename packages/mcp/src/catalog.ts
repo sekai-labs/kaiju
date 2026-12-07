@@ -57,6 +57,7 @@ export const MCP_TOOL_GROUPS: McpToolGroup[] = [
       { name: "list_annotations", title: "List annotations", description: "List run annotations." },
       { name: "annotate_run", title: "Annotate run", description: "Attach a timestamped note to a run." },
       { name: "stop_run", title: "Stop run", description: "Request cancellation of a run." },
+      { name: "delete_run", title: "Delete run", description: "Delete a non-running run and its metrics/logs (admin)." },
       { name: "compare_runs", title: "Compare runs", description: "Compare a run against a baseline." },
       { name: "export_run", title: "Export run", description: "Queue an Excel, CSV or JSON export." },
       { name: "list_exports", title: "List exports", description: "List export jobs and download URLs." },

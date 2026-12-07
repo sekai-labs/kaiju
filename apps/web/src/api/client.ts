@@ -451,6 +451,10 @@ export const api = {
     return request<RunDto>(`/api/runs/${id}/stop`, { method: "POST" });
   },
 
+  deleteRun(id: string): Promise<{ ok: boolean; id: string }> {
+    return request<{ ok: boolean; id: string }>(`/api/runs/${id}`, { method: "DELETE" });
+  },
+
   approveRun(id: string): Promise<RunDto> {
     return request<RunDto>(`/api/runs/${id}/approve`, { method: "POST" });
   },

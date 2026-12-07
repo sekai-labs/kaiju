@@ -363,6 +363,16 @@ export function createKaijuMcpServer(config: KaijuMcpConfig): McpServer {
   );
 
   server.registerTool(
+    "delete_run",
+    {
+      title: "Delete run",
+      description: "Delete a non-running run and its metrics, logs, and error samples. Requires an admin token.",
+      inputSchema: { runId: z.string().uuid() },
+    },
+    async ({ runId }) => guarded(() => client.delete(`/api/runs/${runId}`)),
+  );
+
+  server.registerTool(
     "get_run_status_full",
     {
       title: "Get run detail",

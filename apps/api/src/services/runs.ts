@@ -772,4 +772,28 @@ export async function getRunSummaryForExport(
   return { run, summary };
 }
 
+export async function deleteRun(
+  projectId: string,
+  runId: string,
+  userId?: string | null,
+): Promise<{ ok: true; id: string }> {
+  await withTransaction(async (client) => {
+    const existing = await client.query<{ id: string; status: string }>(
+      "select id, status from runs where id = $1 and project_id = $2",
+      [runId, projectId],
+    );
+    if (existing.rowCount === 0) throw notFound("Run not found");
+    if (existing.rows[0].status === "running") {
+      throw badRequest("Cannot delete a running run; cancel it first");
+    }
+    await client.query(
+      "update plans set pinned_baseline_run_id = null where project_id = $1 and pinned_baseline_run_id = $2",
+      [projectId, runId],
+    );
+    await client.query("delete from runs where id = $1 and project_id = $2", [runId, projectId]);
+  });
+  await audit(projectId, userId ?? null, "run.delete", { runId });
+  return { ok: true, id: runId };
+}
+
 export { environmentToDto };

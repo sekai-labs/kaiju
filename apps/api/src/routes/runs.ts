@@ -21,6 +21,7 @@ import {
   attachRunShards,
   completeRun,
   createRun,
+  deleteRun,
   getRunDetail,
   listRuns,
   loadRunShards,
@@ -470,6 +471,11 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     return {
       items: rows.map((row) => ({ ts: row.ts.toISOString(), level: row.level, message: row.message })),
     };
+  });
+
+  app.delete("/api/runs/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
+    const { id } = request.params as { id: string };
+    return deleteRun(request.auth!.projectId, id, request.auth!.userId);
   });
 
   app.get("/api/runs/:id/stream", { preHandler: authenticate }, async (request, reply) => {

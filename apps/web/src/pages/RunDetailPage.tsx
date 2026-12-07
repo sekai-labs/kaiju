@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api/client";
 import type { Annotation, RunDetail, SloResult, StepRow, TimelinePoint, Verdict } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
@@ -39,6 +39,7 @@ interface RunBundle {
 
 export function RunDetailPage() {
   const { runId = "" } = useParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const bundle = useResource<RunBundle>(async (signal) => {
     const [detail, timeline, steps] = await Promise.all([
@@ -60,6 +61,9 @@ export function RunDetailPage() {
   const [approving, setApproving] = useState(false);
   const [approvalError, setApprovalError] = useState<unknown>(null);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<unknown>(null);
   const [liveAt, setLiveAt] = useState<string | null>(null);
   const [liveDisconnected, setLiveDisconnected] = useState(false);
   const setBundle = bundle.setData;
@@ -171,6 +175,20 @@ export function RunDetailPage() {
       setStopError(cause);
     } finally {
       setStopping(false);
+    }
+  }
+
+  async function deleteRun() {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deleteRun(runId);
+      setDeleteOpen(false);
+      navigate("/runs");
+    } catch (cause) {
+      setDeleteError(cause);
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -307,6 +325,11 @@ export function RunDetailPage() {
             {active && (
               <Button variant="danger" icon={<Icon name="stop" size={14} />} onClick={() => setStopOpen(true)}>
                 Stop run
+              </Button>
+            )}
+            {user?.role === "admin" && run.status !== "running" && (
+              <Button variant="ghost" icon={<Icon name="trash" size={14} />} onClick={() => setDeleteOpen(true)}>
+                Delete
               </Button>
             )}
           </>
@@ -606,6 +629,25 @@ export function RunDetailPage() {
           Recorded metrics stay available.
         </p>
         {stopError !== null && <FormError>{errorMessage(stopError)}</FormError>}
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title={`Delete run ${shortId(run.id)}?`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)}>Cancel</Button>
+            <Button variant="danger" loading={deleting} onClick={deleteRun} icon={<Icon name="trash" size={14} />}>
+              Delete run
+            </Button>
+          </>
+        }
+      >
+        <p>
+          Deleting removes this run and all of its recorded metrics, logs, and error samples. This cannot be undone.
+        </p>
+        {deleteError !== null && <FormError>{errorMessage(deleteError)}</FormError>}
       </Modal>
     </div>
   );

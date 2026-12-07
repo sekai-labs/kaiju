@@ -20,13 +20,20 @@ interface LoadedRunner {
   runner: Record<string, (...args: unknown[]) => unknown>;
   httpCalls: HttpCall[];
   batchCalls: HttpCall[][];
+  metricAdds: Array<{ name: string; value: number; tags?: Record<string, string> }>;
   sleeps: number[];
   scenario: { name?: string; iterationInTest?: number };
   cleanup: () => void;
 }
 
 class FakeMetric {
-  add(): void {}
+  constructor(
+    private readonly name: string,
+    private readonly sink?: Array<{ name: string; value: number; tags?: Record<string, string> }>,
+  ) {}
+  add(value: number, tags?: Record<string, string>): void {
+    this.sink?.push({ name: this.name, value, tags });
+  }
 }
 
 function loginToken(url: string): string {
@@ -64,6 +71,7 @@ function loadRunner(plan: Plan, env: Record<string, string> = {}): LoadedRunner 
 
   const httpCalls: HttpCall[] = [];
   const batchCalls: HttpCall[][] = [];
+  const metricAdds: Array<{ name: string; value: number; tags?: Record<string, string> }> = [];
   const sleeps: number[] = [];
   const scenario: { name?: string; iterationInTest?: number } = {};
   const record = (call: HttpCall): HttpCall => {
@@ -99,7 +107,12 @@ function loadRunner(plan: Plan, env: Record<string, string> = {}): LoadedRunner 
     if (request === "k6/execution") return { scenario };
     if (request === "k6/data") return { SharedArray: class { constructor(_name: string, factory: () => unknown) { factory(); } } };
     if (request === "k6/encoding") return { b64decode: (value: string) => Buffer.from(value, "base64").toString("utf8") };
-    if (request === "k6/metrics") return { Trend: FakeMetric, Rate: FakeMetric, Counter: FakeMetric };
+    if (request === "k6/metrics") {
+      const Metric = class extends FakeMetric {
+        constructor(name: string) { super(name, metricAdds); }
+      };
+      return { Trend: Metric, Rate: Metric, Counter: Metric };
+    }
     return originalLoad.call(NodeModule, request, ...rest);
   };
 
@@ -112,6 +125,7 @@ function loadRunner(plan: Plan, env: Record<string, string> = {}): LoadedRunner 
       runner,
       httpCalls,
       batchCalls,
+      metricAdds,
       sleeps,
       scenario,
       cleanup: () => {
@@ -413,6 +427,85 @@ describe("runner named auth profiles", () => {
       "http://test/cleanup",
     ]);
     expect(harness.httpCalls[1]?.params.headers?.Authorization).toBe("Bearer bob-token");
+  });
+
+  it("logs in once per profile in setup and shares tokens across VU executions", () => {
+    const plan = makePlan(
+      {
+        steps: [
+          { id: "alice-step-1", method: "GET", path: "/alice-1" },
+          { id: "alice-step-2", method: "GET", path: "/alice-2" },
+          { id: "bob-step", method: "GET", path: "/bob", authProfile: "bob" },
+        ],
+      },
+      { authProfile: "alice" },
+    );
+    const harness = run(plan, { KAIJU_AUTH_PROFILES: JSON.stringify(profiles) });
+    const data = harness.runner.setup() as { vars: Record<string, string>; authStates: Record<string, unknown> };
+    expect(harness.httpCalls.map((call) => call.url)).toEqual([
+      "http://test/login/alice",
+      "http://test/login/bob",
+    ]);
+
+    // Simulate two separate VUs executing with setup data.
+    harness.httpCalls.length = 0;
+    const vu2 = run(plan, { KAIJU_AUTH_PROFILES: JSON.stringify(profiles) });
+    harness.runner.exec0(data);
+    vu2.runner.exec0(data);
+
+    expect(harness.httpCalls.map((call) => call.url)).toEqual([
+      "http://test/alice-1",
+      "http://test/alice-2",
+      "http://test/bob",
+    ]);
+    expect(vu2.httpCalls.map((call) => call.url)).toEqual([
+      "http://test/alice-1",
+      "http://test/alice-2",
+      "http://test/bob",
+    ]);
+    expect(vu2.httpCalls[0]?.params.headers?.Authorization).toBe("Bearer alice-token");
+    expect(vu2.httpCalls[2]?.params.headers?.Authorization).toBe("Bearer bob-token");
+  });
+
+  it("does not retry login in VUs when shared setup login failed", () => {
+    loginStatus = 429;
+    const plan = makePlan(
+      {
+        steps: [
+          { id: "s1", method: "GET", path: "/a" },
+          { id: "s2", method: "GET", path: "/b" },
+        ],
+      },
+      { authProfile: "alice" },
+    );
+    const harness = run(plan, { KAIJU_AUTH_PROFILES: JSON.stringify(profiles) });
+    const data = harness.runner.setup();
+    expect(harness.httpCalls.map((call) => call.url)).toEqual(["http://test/login/alice"]);
+
+    harness.httpCalls.length = 0;
+    harness.runner.exec0(data);
+    expect(harness.httpCalls).toEqual([]);
+
+    const authErrorSamples = harness.metricAdds.filter((m) => m.name === "kaiju_error_sample" && m.tags?.step_id === "__auth");
+    expect(authErrorSamples).toHaveLength(1);
+    expect(authErrorSamples[0]?.tags).toMatchObject({
+      step_id: "__auth",
+      status: "429",
+      error_category: "4xx",
+      endpoint: "AUTH /login/alice",
+    });
+  });
+
+  it("substitutes variables in defaults.headers", () => {
+    const plan = makePlan(
+      { steps: [{ id: "s1", method: "GET", path: "/me", auth: false }] },
+      { defaults: { headers: { Authorization: "Bearer {{apiToken}}" } } },
+    );
+    const harness = run(plan, {
+      KAIJU_ENV: JSON.stringify({ baseUrl: "http://test", variables: {}, secrets: { apiToken: "secret-123" } }),
+    });
+    harness.runner.exec0();
+    expect(harness.httpCalls[0]?.params.headers?.Authorization).toBe("Bearer secret-123");
   });
 });
 

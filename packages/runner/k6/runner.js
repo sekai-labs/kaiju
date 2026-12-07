@@ -83,13 +83,71 @@ if (__ENV.KAIJU_DATASETS) {
 
 /** Per-profile login state, keyed by profile name, so profiles never share a token. */
 const authStates = {};
+let authHydrated = false;
 let iteration = 0;
 
 function authStateFor(name) {
   if (!authStates[name]) {
-    authStates[name] = { token: null, extractVars: {}, expiresAt: 0, loginIteration: 0 };
+    authStates[name] = { token: null, extractVars: {}, expiresAt: 0, loginIteration: 0, failed: false };
   }
   return authStates[name];
+}
+
+function hydrateAuthStates(data) {
+  if (authHydrated || !data || !data.authStates) return;
+  authHydrated = true;
+  Object.keys(data.authStates).forEach(function (name) {
+    authStates[name] = Object.assign(
+      { token: null, extractVars: {}, expiresAt: 0, loginIteration: 0, failed: false },
+      data.authStates[name],
+    );
+  });
+}
+
+function collectGroupAuthProfiles() {
+  const seen = {};
+  const names = [];
+  (BUILT.groups || []).forEach(function (group) {
+    (group.steps || []).forEach(function (step) {
+      if (!step || !step.auth) return;
+      const name = authProfileName(step);
+      if (!name || seen[name] || !authConfigFor(name)) return;
+      seen[name] = true;
+      names.push(name);
+    });
+  });
+  return names;
+}
+
+function hasUnboundTemplateVar(value, vars) {
+  if (typeof value === "string") {
+    const matches = value.match(/\{\{([^}]+)\}\}/g);
+    if (!matches) return false;
+    for (let i = 0; i < matches.length; i += 1) {
+      const key = matches[i].slice(2, -2).trim();
+      if (!Object.prototype.hasOwnProperty.call(vars, key)) return true;
+    }
+    return false;
+  }
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      if (hasUnboundTemplateVar(value[i], vars)) return true;
+    }
+    return false;
+  }
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (hasUnboundTemplateVar(value[keys[i]], vars)) return true;
+    }
+  }
+  return false;
+}
+
+function isPerVuAuthProfile(config, vars) {
+  if (!config || !config.login) return false;
+  if (Object.keys(DATASETS).length === 0) return false;
+  return hasUnboundTemplateVar(config.login, vars);
 }
 
 /** Resolve step > plan > environment default profile name. */
@@ -279,9 +337,25 @@ function login(name, config, state, vars) {
   });
   metrics.authLogin.add(failed ? 1 : 0, { step_id: "__auth", phase: "test", auth_profile: name });
   if (failed) {
+    const errorText = String(response.error || "");
+    const timedOut = response.error_code === 1050 || /timeout/i.test(errorText);
+    const status = response.status || 0;
+    metrics.errorSample.add(1, {
+      step_id: "__auth",
+      group: "__auth",
+      phase: "test",
+      status: String(status),
+      error_category: errorCategory(status, response.error_code, timedOut, false),
+      error_code: String(response.error_code || ""),
+      method: config.login.method,
+      endpoint: "AUTH " + config.login.path,
+      snippet: String(response.body || errorText).replace(/\s+/g, " ").slice(0, 2000),
+    });
     state.token = null;
+    state.failed = true;
     return false;
   }
+  state.failed = false;
   Object.assign(state.extractVars, extracted);
   const firstVar = (config.extract && config.extract[0] && config.extract[0].var) || "token";
   state.token = extracted[firstVar] !== undefined ? extracted[firstVar] : null;
@@ -297,6 +371,7 @@ function ensureAuth(vars, step) {
   const config = authConfigFor(name);
   if (!config) return true;
   const state = authStateFor(name);
+  if (state.failed) return false;
   const refreshEvery = config.refreshEveryIterations || 0;
   const skewMs = (config.refreshSkewSeconds || 0) * 1000;
   const expired = state.expiresAt > 0 && Date.now() + skewMs >= state.expiresAt;
@@ -368,14 +443,19 @@ function expectedStatus(step, response) {
   return response.status >= 200 && response.status < 400;
 }
 
+function mergeSubstitutedHeaders(target, source, vars) {
+  if (!source) return;
+  Object.keys(source).forEach(function (key) {
+    target[key] = planLib.substitute(source[key], vars);
+  });
+}
+
 function buildStepRequest(step, group, phase, vars) {
   const authOk = ensureAuth(vars, step);
   const authProfile = step.auth ? authProfileName(step) : null;
-  const headers = Object.assign({}, PLAN.defaults.headers || {});
-  const stepHeaders = step.headers || {};
-  Object.keys(stepHeaders).forEach(function (key) {
-    headers[key] = planLib.substitute(stepHeaders[key], vars);
-  });
+  const headers = {};
+  mergeSubstitutedHeaders(headers, PLAN.defaults.headers, vars);
+  mergeSubstitutedHeaders(headers, step.headers, vars);
   const contentType = contentTypeFor(step);
   if (contentType && !headerValue(headers, "content-type")) headers["Content-Type"] = contentType;
 
@@ -565,14 +645,16 @@ function executeGroup(group, phase) {
   executeSequential(group.steps, group, phase, vars);
 }
 
-function runGroup(index) {
+function runGroup(index, data) {
+  hydrateAuthStates(data);
   iteration += 1;
   const group = BUILT.groups[index];
   if (!group) return;
   executeGroup(group, "test");
 }
 
-function runWarmup() {
+function runWarmup(data) {
+  hydrateAuthStates(data);
   iteration += 1;
   const group = BUILT.groups.filter(function (candidate) { return candidate.warmup; })[0];
   if (!group) return;
@@ -588,7 +670,8 @@ function currentScenarioName() {
 }
 
 /** One iteration for a per-endpoint-rate scenario: execute its mapped step. */
-function runEndpointStep() {
+function runEndpointStep(data) {
+  hydrateAuthStates(data);
   iteration += 1;
   const scenarioName = currentScenarioName();
   const entry = scenarioName ? BUILT.endpointScenarios[scenarioName] : null;
@@ -616,50 +699,57 @@ function standaloneGroup(id, name) {
 exports.setup = function () {
   iteration += 1;
   const vars = baseVars();
+  collectGroupAuthProfiles().forEach(function (name) {
+    const config = authConfigFor(name);
+    if (!config || isPerVuAuthProfile(config, vars)) return;
+    const state = authStateFor(name);
+    login(name, config, state, Object.assign({}, vars));
+  });
   executeSequential(BUILT.setupSteps || [], standaloneGroup("setup", "Setup"), "warmup", vars);
-  return { vars: vars };
+  return { vars: vars, authStates: authStates };
 };
 
 exports.teardown = function (data) {
+  hydrateAuthStates(data);
   iteration += 1;
   const vars = Object.assign(baseVars(), data && data.vars ? data.vars : {});
   executeSequential(BUILT.teardownSteps || [], standaloneGroup("teardown", "Teardown"), "warmup", vars);
   return { vars: vars };
 };
 
-exports.execWarmup = function () { runWarmup(); };
-exports.execStep = function () { runEndpointStep(); };
-exports.exec0 = function () { runGroup(0); };
-exports.exec1 = function () { runGroup(1); };
-exports.exec2 = function () { runGroup(2); };
-exports.exec3 = function () { runGroup(3); };
-exports.exec4 = function () { runGroup(4); };
-exports.exec5 = function () { runGroup(5); };
-exports.exec6 = function () { runGroup(6); };
-exports.exec7 = function () { runGroup(7); };
-exports.exec8 = function () { runGroup(8); };
-exports.exec9 = function () { runGroup(9); };
-exports.exec10 = function () { runGroup(10); };
-exports.exec11 = function () { runGroup(11); };
-exports.exec12 = function () { runGroup(12); };
-exports.exec13 = function () { runGroup(13); };
-exports.exec14 = function () { runGroup(14); };
-exports.exec15 = function () { runGroup(15); };
-exports.exec16 = function () { runGroup(16); };
-exports.exec17 = function () { runGroup(17); };
-exports.exec18 = function () { runGroup(18); };
-exports.exec19 = function () { runGroup(19); };
-exports.exec20 = function () { runGroup(20); };
-exports.exec21 = function () { runGroup(21); };
-exports.exec22 = function () { runGroup(22); };
-exports.exec23 = function () { runGroup(23); };
-exports.exec24 = function () { runGroup(24); };
-exports.exec25 = function () { runGroup(25); };
-exports.exec26 = function () { runGroup(26); };
-exports.exec27 = function () { runGroup(27); };
-exports.exec28 = function () { runGroup(28); };
-exports.exec29 = function () { runGroup(29); };
-exports.exec30 = function () { runGroup(30); };
-exports.exec31 = function () { runGroup(31); };
+exports.execWarmup = function (data) { runWarmup(data); };
+exports.execStep = function (data) { runEndpointStep(data); };
+exports.exec0 = function (data) { runGroup(0, data); };
+exports.exec1 = function (data) { runGroup(1, data); };
+exports.exec2 = function (data) { runGroup(2, data); };
+exports.exec3 = function (data) { runGroup(3, data); };
+exports.exec4 = function (data) { runGroup(4, data); };
+exports.exec5 = function (data) { runGroup(5, data); };
+exports.exec6 = function (data) { runGroup(6, data); };
+exports.exec7 = function (data) { runGroup(7, data); };
+exports.exec8 = function (data) { runGroup(8, data); };
+exports.exec9 = function (data) { runGroup(9, data); };
+exports.exec10 = function (data) { runGroup(10, data); };
+exports.exec11 = function (data) { runGroup(11, data); };
+exports.exec12 = function (data) { runGroup(12, data); };
+exports.exec13 = function (data) { runGroup(13, data); };
+exports.exec14 = function (data) { runGroup(14, data); };
+exports.exec15 = function (data) { runGroup(15, data); };
+exports.exec16 = function (data) { runGroup(16, data); };
+exports.exec17 = function (data) { runGroup(17, data); };
+exports.exec18 = function (data) { runGroup(18, data); };
+exports.exec19 = function (data) { runGroup(19, data); };
+exports.exec20 = function (data) { runGroup(20, data); };
+exports.exec21 = function (data) { runGroup(21, data); };
+exports.exec22 = function (data) { runGroup(22, data); };
+exports.exec23 = function (data) { runGroup(23, data); };
+exports.exec24 = function (data) { runGroup(24, data); };
+exports.exec25 = function (data) { runGroup(25, data); };
+exports.exec26 = function (data) { runGroup(26, data); };
+exports.exec27 = function (data) { runGroup(27, data); };
+exports.exec28 = function (data) { runGroup(28, data); };
+exports.exec29 = function (data) { runGroup(29, data); };
+exports.exec30 = function (data) { runGroup(30, data); };
+exports.exec31 = function (data) { runGroup(31, data); };
 
 exports.options = options;
