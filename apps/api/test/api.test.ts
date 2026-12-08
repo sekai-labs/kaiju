@@ -969,12 +969,13 @@ describe("API integration", () => {
       expect(statuses.filter((status) => status === 200)).toHaveLength(1);
       expect(statuses.filter((status) => status !== 200).every((status) => [400, 403].includes(status))).toBe(true);
       const admins = await one<{ count: string }>(
-        "select count(*) as count from users where project_id = $1 and role = 'admin'",
+        "select count(*) as count from project_memberships where project_id = $1 and role = 'admin'",
         [projectId],
       );
       expect(Number(admins?.count)).toBe(1);
     } finally {
       await one("update users set role = 'admin' where id = $1", [userId]);
+      await one("update project_memberships set role = 'admin' where project_id = $1 and user_id = $2", [projectId, userId]);
       if (otherId) await one("delete from users where id = $1", [otherId]);
     }
   });
@@ -1003,6 +1004,7 @@ describe("API integration", () => {
       left = await createAdmin("left");
       right = await createAdmin("right");
       await one("update users set role = 'member' where id = $1", [userId]);
+      await one("update project_memberships set role = 'member' where project_id = $1 and user_id = $2", [projectId, userId]);
 
       const [first, second] = await Promise.all([
         app.inject({
@@ -1020,7 +1022,7 @@ describe("API integration", () => {
       expect(statuses.filter((status) => status === 204)).toHaveLength(1);
       expect(statuses.filter((status) => status !== 204).every((status) => [400, 401, 403].includes(status))).toBe(true);
       const admins = await one<{ count: string }>(
-        "select count(*) as count from users where project_id = $1 and role = 'admin'",
+        "select count(*) as count from project_memberships where project_id = $1 and role = 'admin'",
         [projectId],
       );
       expect(Number(admins?.count)).toBe(1);
@@ -1028,6 +1030,7 @@ describe("API integration", () => {
       const ids = [left?.id, right?.id].filter((id): id is string => Boolean(id));
       if (ids.length > 0) await one("delete from users where id = any($1::uuid[])", [ids]);
       await one("update users set role = 'admin' where id = $1", [userId]);
+      await one("update project_memberships set role = 'admin' where project_id = $1 and user_id = $2", [projectId, userId]);
     }
   });
 });

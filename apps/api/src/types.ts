@@ -61,6 +61,7 @@ export interface RunRow {
   cancel_requested: boolean;
   generator_limited: boolean;
   approval_required: boolean;
+  approved_by: string | null;
   approved_at: Date | null;
   suite_run_id: string | null;
   suite_item_index: number | null;
@@ -98,6 +99,7 @@ export interface RunDto {
   environmentName: string | null;
   campaignId: string | null;
   suiteId: string | null;
+  parentRunId: string | null;
   mode: string;
   cell: Record<string, unknown> | null;
   overrides: Record<string, unknown>;
@@ -111,6 +113,7 @@ export interface RunDto {
   cancelRequested: boolean;
   generatorLimited: boolean;
   approvalRequired: boolean;
+  approvedBy: string | null;
   approvedAt: string | null;
   suiteRunId: string | null;
   suiteItemIndex: number | null;
@@ -222,6 +225,7 @@ export function runToDto(row: RunRow): RunDto {
     environmentName: row.environment_name ?? null,
     campaignId: row.campaign_id,
     suiteId: row.suite_id,
+    parentRunId: row.parent_run_id,
     mode: row.mode,
     cell: row.cell,
     overrides: row.overrides,
@@ -235,6 +239,7 @@ export function runToDto(row: RunRow): RunDto {
     cancelRequested: row.cancel_requested,
     generatorLimited: row.generator_limited,
     approvalRequired: row.approval_required,
+    approvedBy: row.approved_by ?? null,
     approvedAt: row.approved_at?.toISOString() ?? null,
     suiteRunId: row.suite_run_id,
     suiteItemIndex: row.suite_item_index,

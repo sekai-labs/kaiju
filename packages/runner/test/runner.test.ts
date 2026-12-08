@@ -392,6 +392,49 @@ describe("metric aggregation and summaries", () => {
     expect(summary.generatorEvidence.some((line) => /Dropped/.test(line))).toBe(true);
   });
 
+  it("ignores a single CPU spike when the target rate was sustained", () => {
+    const plan = setup().plan;
+    const aggregator = new MetricsAggregator("run-cpu-spike");
+    const start = "2026-12-04T12:10:00.000Z";
+    for (let i = 0; i < 50; i += 1) addRequest(aggregator, { time: start, duration: 30 });
+    const windows = aggregator.flushAll(Date.parse(start) + 5_000);
+    const samples = [1.4, 1.6, 100].map((cpuPercent) => ({
+      ts: start,
+      cpuPercent,
+      memoryBytes: 43 * 1024 * 1024,
+      netRxBytes: 0,
+      netTxBytes: 0,
+    }));
+    const summary = summarizeWindows(plan, "run-cpu-spike", windows, {
+      requestTimeoutMs: 10_000,
+      agentSamples: samples,
+    });
+    expect(summary.overall.rps).toBe(10);
+    expect(summary.generatorLimited).toBe(false);
+    expect(summary.generatorEvidence.some((line) => /p95/.test(line))).toBe(true);
+  });
+
+  it("flags sustained CPU saturation only when throughput misses the target", () => {
+    const plan = setup().plan;
+    const aggregator = new MetricsAggregator("run-cpu-saturated");
+    const start = "2026-12-04T12:20:00.000Z";
+    for (let i = 0; i < 10; i += 1) addRequest(aggregator, { time: start, duration: 30 });
+    const windows = aggregator.flushAll(Date.parse(start) + 5_000);
+    const samples = [95, 96, 97].map((cpuPercent) => ({
+      ts: start,
+      cpuPercent,
+      memoryBytes: 43 * 1024 * 1024,
+      netRxBytes: 0,
+      netTxBytes: 0,
+    }));
+    const summary = summarizeWindows(plan, "run-cpu-saturated", windows, {
+      requestTimeoutMs: 10_000,
+      agentSamples: samples,
+    });
+    expect(summary.overall.rps).toBe(2);
+    expect(summary.generatorLimited).toBe(true);
+  });
+
   it("counts blocked auth requests as failed requests", () => {
     const plan = setup().plan;
     const aggregator = new MetricsAggregator("run-auth-blocked");

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { authenticate, authenticateAny, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one, query } from "../db.js";
-import { badRequest, notFound, parseBody } from "../errors.js";
+import { badRequest, forbidden, notFound, parseBody } from "../errors.js";
 import { ingestAgentSamples, ingestBatch } from "../ingest.js";
 import { enforceRateLimit } from "../services/rate-limit.js";
 import {
@@ -89,6 +89,18 @@ function hasPagingQuery(raw: unknown): boolean {
   if (!raw || typeof raw !== "object") return false;
   const query = raw as Record<string, unknown>;
   return query.limit !== undefined || query.offset !== undefined || query.q !== undefined;
+}
+
+const FINISHED_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
+
+async function assertAgentAssignedToRun(run: RunRow, agentId: string | null): Promise<void> {
+  if (!agentId) return;
+  if (run.agent_id === agentId) return;
+  const shard = await one<{ id: string }>(
+    "select id from run_shards where run_id = $1 and agent_id = $2 limit 1",
+    [run.id, agentId],
+  );
+  if (!shard) throw forbidden("Agent is not assigned to this run");
 }
 
 export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
@@ -191,7 +203,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     let summary = await getStoredSummary(id);
     if (!summary && run.summary_computed_at) summary = await computeAndStoreSummary(id);
     if (!summary) {
-      const active = run.status === "queued" || run.status === "running";
+      const active = run.status === "pending" || run.status === "queued" || run.status === "running";
       summary = active ? await computeLiveSummary(id) : await computeAndStoreSummary(id);
     }
     return summary;
@@ -292,10 +304,11 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       request.auth!.projectId,
     ]);
     if (!run) throw notFound("Run not found");
-    if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+    if (FINISHED_RUN_STATUSES.has(run.status)) {
       throw badRequest("Run is already finished");
     }
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
+    await assertAgentAssignedToRun(run, agentId);
     const inserted = await ingestBatch(id, agentId, request.body);
     return { accepted: inserted };
   });
@@ -307,7 +320,11 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       request.auth!.projectId,
     ]);
     if (!run) throw notFound("Run not found");
+    if (FINISHED_RUN_STATUSES.has(run.status)) {
+      throw badRequest("Run is already finished");
+    }
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
+    await assertAgentAssignedToRun(run, agentId);
     const inserted = await ingestAgentSamples(id, agentId, request.body);
     return { accepted: inserted };
   });
@@ -376,7 +393,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     { preHandler: [authenticate, requireRole("admin")] },
     async (request) => {
       const rows = await many<RunRow>(
-        "select * from runs where project_id = $1 and status = 'pending' order by created_at desc limit 200",
+        "select * from runs where project_id = $1 and status = 'pending' and approval_required = true order by created_at desc limit 200",
         [request.auth!.projectId],
       );
       const shards = await loadRunShards(rows.map((row) => row.id));
@@ -447,13 +464,22 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/runs/:id/logs", { preHandler: authenticateAny }, async (request) => {
     const { id } = request.params as { id: string };
-    await getRunRow(id, request.auth!.projectId);
+    const run = await getRunRow(id, request.auth!.projectId);
+    const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
+    await assertAgentAssignedToRun(run, agentId);
     const body = parseBody(logBatchSchema, request.body);
-    for (const entry of body.logs) {
-      const ts = entry.ts ? new Date(entry.ts) : new Date();
+    if (body.logs.length > 0) {
+      const timestamps = body.logs.map((entry) => {
+        const ts = entry.ts ? new Date(entry.ts) : new Date();
+        return Number.isNaN(ts.getTime()) ? new Date() : ts;
+      });
+      const levels = body.logs.map((entry) => entry.level);
+      const messages = body.logs.map((entry) => entry.message);
       await query(
-        `insert into run_logs (run_id, ts, level, message) values ($1,$2,$3,$4)`,
-        [id, Number.isNaN(ts.getTime()) ? new Date() : ts, entry.level, entry.message],
+        `insert into run_logs (run_id, ts, level, message)
+         select $1, t, l, m
+         from unnest($2::timestamptz[], $3::text[], $4::text[]) as u(t, l, m)`,
+        [id, timestamps, levels, messages],
       );
     }
     return { accepted: body.logs.length };

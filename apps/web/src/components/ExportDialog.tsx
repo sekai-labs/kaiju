@@ -12,6 +12,14 @@ const FORMATS: Array<{ value: ExportFormat; label: string }> = [
   { value: "json", label: "JSON (.json)" },
 ];
 
+const TEMPLATES = [
+  { value: "benchmark", label: "Benchmark (summary + charts)" },
+  { value: "detailed", label: "Detailed (stage & endpoint breakdown)" },
+  { value: "classic", label: "Classic (compact)" },
+] as const;
+
+type ExportTemplate = (typeof TEMPLATES)[number]["value"];
+
 const STATUS_TONE: Record<ExportJob["status"], "neutral" | "warn" | "info" | "good" | "bad"> = {
   queued: "warn",
   running: "info",
@@ -33,6 +41,7 @@ export function ExportDialog({
   onCreated?: (job: ExportJob) => void;
 }) {
   const [format, setFormat] = useState<ExportFormat>("xlsx");
+  const [template, setTemplate] = useState<ExportTemplate>("benchmark");
   const [includeRaw, setIncludeRaw] = useState(false);
   const [job, setJob] = useState<ExportJob | null>(null);
   const [creating, setCreating] = useState(false);
@@ -46,6 +55,7 @@ export function ExportDialog({
     setError(null);
     setInfo(null);
     setFormat("xlsx");
+    setTemplate("benchmark");
     setIncludeRaw(false);
   }, [open]);
 
@@ -66,7 +76,12 @@ export function ExportDialog({
     setError(null);
     setInfo(null);
     try {
-      const created = await api.createExport({ scope, format, includeRaw });
+      const created = await api.createExport({
+        scope,
+        format,
+        ...(format === "xlsx" ? { template } : {}),
+        includeRaw,
+      });
       setJob(created);
       onCreated?.(created);
     } catch (cause) {
@@ -145,6 +160,13 @@ export function ExportDialog({
             {FORMATS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </Select>
         </Field>
+        {format === "xlsx" && (
+          <Field label="Workbook template" htmlFor="export-template">
+            <Select id="export-template" value={template} onChange={(event) => setTemplate(event.target.value as ExportTemplate)} disabled={Boolean(job)}>
+              {TEMPLATES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </Select>
+          </Field>
+        )}
         <div className="field checkbox-field">
           <span className="field-label">Raw samples</span>
           <Checkbox

@@ -32,6 +32,8 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
   const token = bearerToken(request);
   if (!token) throw unauthorized();
   if (token.startsWith("agent_")) throw unauthorized("Agent tokens cannot access this endpoint");
+  const requestedProjectId =
+    typeof request.headers["x-project-id"] === "string" ? request.headers["x-project-id"].trim() || null : null;
 
   if (token.startsWith("kaiju_")) {
     const row = await one<{
@@ -49,11 +51,29 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
       [hashToken(token)],
     );
     if (!row || (row.user_id && !row.owner_id)) throw unauthorized("Invalid API token");
+    let effectiveProjectId = row.project_id;
+    let effectiveRole = row.role ?? "member";
+    if (requestedProjectId && requestedProjectId !== row.project_id) {
+      if (!row.user_id) throw forbidden("Token is scoped to a single project");
+      const membership = await one<{ role: string }>(
+        "select role from project_memberships where project_id = $1 and user_id = $2",
+        [requestedProjectId, row.user_id],
+      );
+      if (!membership) throw forbidden("User is not a member of the requested project");
+      effectiveProjectId = requestedProjectId;
+      effectiveRole = membership.role;
+    } else if (row.user_id) {
+      const membership = await one<{ role: string }>(
+        "select role from project_memberships where project_id = $1 and user_id = $2",
+        [effectiveProjectId, row.user_id],
+      );
+      if (membership) effectiveRole = membership.role;
+    }
     request.auth = {
       kind: "token",
       userId: row.user_id,
-      projectId: row.project_id,
-      role: row.role ?? "member",
+      projectId: effectiveProjectId,
+      role: effectiveRole,
       email: row.email ?? undefined,
       scopes: row.scopes,
       tokenId: row.id,
@@ -64,15 +84,25 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
 
   const payload = verifyJwt(token);
   if (!payload || payload.purpose === "totp") throw unauthorized("Invalid or expired token");
-  const user = await one<{ role: string; email: string }>(
-    "select role, email from users where id = $1 and project_id = $2",
-    [payload.sub, payload.projectId],
+  const targetProjectId = requestedProjectId ?? payload.projectId;
+  let user = await one<{ role: string; email: string }>(
+    `select pm.role, u.email
+     from project_memberships pm
+     join users u on u.id = pm.user_id
+     where pm.user_id = $1 and pm.project_id = $2`,
+    [payload.sub, targetProjectId],
   );
+  if (!user && !requestedProjectId) {
+    user = await one<{ role: string; email: string }>(
+      "select role, email from users where id = $1 and project_id = $2",
+      [payload.sub, targetProjectId],
+    );
+  }
   if (!user) throw unauthorized("User no longer exists in this project");
   request.auth = {
     kind: "user",
     userId: payload.sub,
-    projectId: payload.projectId,
+    projectId: targetProjectId,
     role: user.role,
     email: user.email,
     scopes: ["read", "write", "run", "mcp"],

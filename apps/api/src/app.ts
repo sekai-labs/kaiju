@@ -20,6 +20,7 @@ import { registerExportRoutes } from "./routes/exports.js";
 import { registerMcpRoutes } from "./routes/mcp.js";
 import { registerScheduleRoutes } from "./routes/schedules.js";
 import { registerAdminRoutes } from "./routes/admin.js";
+import { registerProjectRoutes } from "./routes/projects.js";
 import { registerOrchestration } from "./services/orchestrator.js";
 
 export interface BuildAppOptions {
@@ -95,6 +96,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   await registerMcpRoutes(app);
   await registerScheduleRoutes(app);
   await registerAdminRoutes(app);
+  await registerProjectRoutes(app);
   registerOrchestration();
 
   const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));

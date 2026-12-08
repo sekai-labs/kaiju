@@ -91,6 +91,7 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
   const logger = withRedaction(ctx.logger, redact);
   const controller = new AbortController();
   let cancelled = false;
+  let externalTerminal = false;
   let cancelReason: string | null = null;
   let stopped = false;
 
@@ -130,6 +131,7 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
           controller.abort();
         }
       } else if (status.status === "completed" || status.status === "failed") {
+        externalTerminal = true;
         controller.abort();
       }
     } catch (error) {
@@ -206,6 +208,7 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
       executionSegmentSequence: work.executionSegmentSequence,
       onBatch,
       onLog,
+      onProcess: (pid) => sampler.setK6Pid(pid),
       signal: controller.signal,
       keepTemp: false,
     });
@@ -228,6 +231,12 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
     } catch (error) {
       logger.warn(`Release failed: ${errorMessage(error)}`);
     }
+    if (files) await removeRunFiles(files.tempDir);
+    setState("online");
+    return;
+  }
+
+  if (externalTerminal) {
     if (files) await removeRunFiles(files.tempDir);
     setState("online");
     return;
@@ -290,7 +299,9 @@ export async function runAgent(
   logger: AgentLogger = consoleLogger,
 ): Promise<void> {
   const resolved = parseAgentConfig(config);
-  const baseLogger = withRedaction(logger, createRedactor([resolved.token]));
+  const extraTokens = [resolved.token];
+  let activeRedact = createRedactor(extraTokens);
+  let baseLogger = withRedaction(logger, activeRedact);
   const client = new AgentHttpClient({
     serverUrl: resolved.serverUrl,
     token: resolved.token,
@@ -307,6 +318,9 @@ export async function runAgent(
       maxVus: resolved.maxVus,
       version: resolved.version,
     });
+    extraTokens.push(registration.token);
+    activeRedact = createRedactor(extraTokens);
+    baseLogger = withRedaction(logger, activeRedact);
     client.setToken(registration.token);
     agentId = registration.agentId;
     baseLogger.info(`Registered agent "${resolved.name}"`, { agentId });
@@ -346,6 +360,13 @@ export async function runAgent(
     state,
   };
 
+  let stopping = false;
+  const onSignal = (): void => {
+    stopping = true;
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
   try {
     if (resolved.once) {
       const work = await claimWork(client, baseLogger);
@@ -357,7 +378,7 @@ export async function runAgent(
       return;
     }
 
-    for (;;) {
+    while (!stopping) {
       let work: RunWorkPayload | null = null;
       try {
         work = await claimWork(client, baseLogger);
@@ -366,9 +387,11 @@ export async function runAgent(
         baseLogger.warn(`Claim failed: ${errorMessage(error)}`);
       }
       if (work) await executeWork(work, ctx);
-      else await sleep(resolved.pollMs);
+      else if (!stopping) await sleep(resolved.pollMs);
     }
   } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
     clearInterval(heartbeatTimer);
     state.status = "offline";
     await sendHeartbeat("offline");

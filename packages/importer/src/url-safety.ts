@@ -238,9 +238,18 @@ export async function validateTarget(
     throw new ImportError(`Refusing to fetch from blocked metadata host ${hostname}`);
   }
 
-  if (allowPrivateHosts) return { url };
-
   const family = isIP(hostname);
+  if (allowPrivateHosts) {
+    if (family !== 0) return { url, addresses: [{ address: hostname, family: family as 4 | 6 }] };
+    const addresses = await resolveHost(hostname);
+    for (const record of addresses) {
+      if (isAlwaysBlockedAddress(record.address)) {
+        throw new ImportError(`Refusing to fetch from blocked metadata address ${record.address}`);
+      }
+    }
+    return { url, addresses };
+  }
+
   if (family !== 0) {
     assertPublicAddress(hostname);
     return { url, addresses: [{ address: hostname, family: family as 4 | 6 }] };

@@ -212,7 +212,13 @@ export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<
     if (!sheetFile) throw new Error(`xlsx is missing ${sheetPath}`);
     let sheetXml = await sheetFile.async("string");
     if (!sheetXml.includes("<drawing ")) {
-      sheetXml = sheetXml.replace("</worksheet>", `<drawing r:id="${relId}"/></worksheet>`);
+      const drawingTag = `<drawing r:id="${relId}"/>`;
+      const beforeTag = sheetXml.includes("<tableParts")
+        ? "<tableParts"
+        : sheetXml.includes("<extLst")
+          ? "<extLst"
+          : "</worksheet>";
+      sheetXml = sheetXml.replace(beforeTag, `${drawingTag}${beforeTag}`);
       zip.file(sheetPath, sheetXml);
     }
   }

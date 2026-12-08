@@ -34,6 +34,20 @@ export interface ProjectSummary {
   slug: string;
 }
 
+export interface ProjectItem extends ProjectSummary {
+  role: "admin" | "member" | "viewer" | string;
+  publicUrl?: string | null;
+  createdAt?: string;
+}
+
+export interface ProjectMemberDto {
+  userId: string;
+  email: string;
+  displayName: string | null;
+  role: "admin" | "member" | "viewer" | string;
+  createdAt: string;
+}
+
 /** Project settings that shape generated setup configs. */
 export interface ProjectConfig extends ProjectSummary {
   publicUrl: string | null;

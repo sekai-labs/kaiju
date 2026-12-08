@@ -360,7 +360,8 @@ export async function registerScheduleRoutes(app: FastifyInstance): Promise<void
       return { error: { code: "unauthorized", message: "Invalid webhook secret" } };
     }
     enforceRateLimit(row.project_id, "webhook", 60, 60_000, row.id);
-    const body = (request.body ?? {}) as { buildSha?: string };
+    const webhookBodySchema = z.object({ buildSha: z.string().min(1).max(120).optional() });
+    const body = parseBody(webhookBodySchema, request.body ?? {});
     const result = await triggerSchedule(row, null, "webhook", body.buildSha ?? null);
     await one("update schedules set last_run_at = now(), last_run_id = $2 where id = $1", [id, result.runId]);
     await audit({

@@ -770,7 +770,8 @@ function buildDetailedComparisonSheet(
   });
   const lastStageRow = row - 1;
 
-  const endpointHeader = 40;
+  const chartAnchorRow = Math.max(18, lastStageRow + 2);
+  const endpointHeader = Math.max(40, chartAnchorRow + 18);
   sectionCell(worksheet, endpointHeader - 1, "ENDPOINT COMPARISON ACROSS STAGES", 18);
   headerCells(worksheet, endpointHeader, [
     "VU",
@@ -857,7 +858,7 @@ function buildDetailedComparisonSheet(
         stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "G", "Timeouts", (plan) => plan.timeouts),
       ],
       anchorCol: 0,
-      anchorRow: 18,
+      anchorRow: chartAnchorRow,
       xTitle: "Stage",
       yTitle: "Count",
     },
@@ -870,7 +871,7 @@ function buildDetailedComparisonSheet(
         stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "K", "Peak p99 ms", (plan) => plan.peakP99),
       ],
       anchorCol: 8,
-      anchorRow: 18,
+      anchorRow: chartAnchorRow,
       xTitle: "Stage",
       yTitle: "Latency (ms)",
     },

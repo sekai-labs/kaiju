@@ -203,7 +203,12 @@ export async function fetchSpecText(rawUrl: string, options: ResolvedImportOptio
       throw new ImportError(`Too many redirects (maximum ${options.maxRedirects})`);
     }
 
-    const next = new URL(response.location, target.url);
+    let next: URL;
+    try {
+      next = new URL(response.location, target.url);
+    } catch {
+      throw new ImportError(`Invalid redirect Location header: ${response.location}`);
+    }
     if (target.url.protocol === "https:" && next.protocol === "http:") {
       throw new ImportError("Refusing redirect from https to http (protocol downgrade)");
     }

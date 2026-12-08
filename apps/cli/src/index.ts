@@ -32,6 +32,8 @@ interface LocalEnvironment {
   datasets: Array<{ name: string; path: string }>;
 }
 
+const BOOLEAN_FLAGS = new Set(["no-warmup", "dry-run", "verbose", "help", "version", "once"]);
+
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags = new Map<string, FlagValue>();
@@ -54,7 +56,7 @@ function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     const next = argv[index + 1];
-    if (next !== undefined && !next.startsWith("--")) {
+    if (!BOOLEAN_FLAGS.has(withoutPrefix) && next !== undefined && !next.startsWith("--")) {
       setFlag(withoutPrefix, next);
       index += 1;
     } else {
@@ -86,7 +88,11 @@ async function loadEnvironment(path: string | undefined): Promise<LocalEnvironme
   const base: LocalEnvironment = { variables: {}, secrets: {}, auth: null, datasets: [] };
   if (!path) return base;
   const absolute = resolve(path);
-  const raw = JSON.parse(await readFile(absolute, "utf8")) as Record<string, unknown>;
+  const parsed: unknown = JSON.parse(await readFile(absolute, "utf8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Environment file ${absolute} must contain a JSON object`);
+  }
+  const raw = parsed as Record<string, unknown>;
   const directory = dirname(absolute);
   const environment: LocalEnvironment = {
     baseUrl: typeof raw.baseUrl === "string" ? raw.baseUrl : undefined,
@@ -255,6 +261,12 @@ async function commandRun(args: ParsedArgs): Promise<number> {
   if (timeout) plan = { ...plan, timeout };
   const vus = flagString(args, "vus");
   const rps = flagString(args, "rps");
+  if (vus !== undefined && (!Number.isFinite(Number(vus)) || Number(vus) <= 0)) {
+    throw new Error(`--vus must be a positive number, got "${vus}"`);
+  }
+  if (rps !== undefined && (!Number.isFinite(Number(rps)) || Number(rps) <= 0)) {
+    throw new Error(`--rps must be a positive number, got "${rps}"`);
+  }
   if (vus || rps) {
     plan = applyOverrides(plan, {
       vus: vus ? Number(vus) : undefined,

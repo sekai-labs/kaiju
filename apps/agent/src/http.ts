@@ -87,7 +87,7 @@ export class AgentHttpClient {
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
-  private readonly redact: Redactor;
+  private redact: Redactor;
 
   constructor(options: AgentHttpClientOptions) {
     this.serverUrl = options.serverUrl.replace(/\/+$/, "");
@@ -110,6 +110,7 @@ export class AgentHttpClient {
 
   setToken(token: string): void {
     this.token = token;
+    this.redact = createRedactor([token]);
   }
 
   async request<T>(
@@ -163,6 +164,7 @@ export class AgentHttpClient {
 
       if (response.status === 429) {
         if (attempt < this.maxRetries) {
+          await response.body?.cancel().catch(() => {});
           const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
           await this.sleep(this.capDelay(retryAfter ?? this.backoff(attempt)));
           continue;
@@ -172,6 +174,7 @@ export class AgentHttpClient {
 
       if (response.status >= 500) {
         if (attempt < this.maxRetries) {
+          await response.body?.cancel().catch(() => {});
           const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
           await this.sleep(this.capDelay(retryAfter ?? this.backoff(attempt)));
           continue;

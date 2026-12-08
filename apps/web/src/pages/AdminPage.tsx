@@ -30,17 +30,18 @@ import { PageHeader } from "./PageHeader";
 import { ErrorState } from "./ErrorState";
 import { classNames, formatDateTime, formatInt } from "../lib/format";
 
-type AdminSection = "overview" | "users" | "sso" | "config";
+type AdminSection = "overview" | "users" | "team" | "sso" | "config";
 
 const SECTIONS: Array<{ id: AdminSection; label: string; icon: "grid" | "agents" | "shield" | "settings" }> = [
   { id: "overview", label: "Overview", icon: "grid" },
   { id: "users", label: "Users", icon: "agents" },
+  { id: "team", label: "Team", icon: "agents" },
   { id: "sso", label: "Single sign-on", icon: "shield" },
   { id: "config", label: "Root config", icon: "settings" },
 ];
 
 function isAdminSection(value: string | null): value is AdminSection {
-  return value === "overview" || value === "users" || value === "sso" || value === "config";
+  return value === "overview" || value === "users" || value === "team" || value === "sso" || value === "config";
 }
 
 export function AdminPage() {
@@ -68,6 +69,13 @@ export function AdminPage() {
   );
   const providers = useResource((signal) => api.listAuthProviders(signal), []);
   const settings = useResource((signal) => api.getSettings(signal), []);
+  const teamMembers = useResource(
+    (signal) => (project?.id ? api.listProjectMembers(project.id, signal) : Promise.resolve({ items: [] })),
+    [project?.id],
+  );
+  const [memberEmail, setMemberEmail] = useState("");
+  const [memberRole, setMemberRole] = useState<"admin" | "member" | "viewer">("member");
+  const [teamBusy, setTeamBusy] = useState(false);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [email, setEmail] = useState("");
@@ -622,6 +630,143 @@ export function AdminPage() {
                 loading={users.loading}
                 itemLabel="users"
               />
+            </Panel>
+          )}
+
+          {section === "team" && (
+            <Panel
+              title={`Team · ${project?.name ?? "Project"}`}
+              subtitle="Add existing Kaiju users to this project team, adjust their project role, or remove access."
+            >
+              {teamMembers.error !== null && <ErrorState error={teamMembers.error} onRetry={teamMembers.reload} />}
+              <form
+                className="mb-4 flex flex-wrap items-end gap-2 border-b border-[var(--line)] pb-4"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  if (!project?.id || !memberEmail.trim()) return;
+                  setTeamBusy(true);
+                  setActionError(null);
+                  setInfo("");
+                  try {
+                    await api.addProjectMember(project.id, { email: memberEmail.trim(), role: memberRole });
+                    setMemberEmail("");
+                    setInfo("Member added to project team.");
+                    teamMembers.reload();
+                  } catch (err) {
+                    setActionError(err);
+                  } finally {
+                    setTeamBusy(false);
+                  }
+                }}
+              >
+                <div className="min-w-[240px] flex-1">
+                  <Field label="User email">
+                    <Input
+                      type="email"
+                      value={memberEmail}
+                      onChange={(event) => setMemberEmail(event.target.value)}
+                      placeholder="teammate@example.com"
+                      required
+                    />
+                  </Field>
+                </div>
+                <div className="w-36">
+                  <Field label="Role">
+                    <Select
+                      value={memberRole}
+                      onChange={(event) => setMemberRole(event.target.value as "admin" | "member" | "viewer")}
+                    >
+                      <option value="admin">admin</option>
+                      <option value="member">member</option>
+                      <option value="viewer">viewer</option>
+                    </Select>
+                  </Field>
+                </div>
+                <Button type="submit" variant="primary" loading={teamBusy} disabled={!memberEmail.trim()} icon={<Icon name="plus" size={14} />}>
+                  Add to team
+                </Button>
+              </form>
+
+              {teamMembers.loading && !teamMembers.data ? (
+                <LoadingBlock rows={4} compact />
+              ) : !teamMembers.data || teamMembers.data.items.length === 0 ? (
+                <EmptyState
+                  icon={<Icon name="agents" size={24} />}
+                  title="No team members"
+                  description="Add an existing user by email above to grant them access to this project."
+                />
+              ) : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Email</th>
+                        <th>Display name</th>
+                        <th>Role</th>
+                        <th>Added</th>
+                        <th />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {teamMembers.data.items.map((member) => (
+                        <tr key={member.userId}>
+                          <td className="mono">{member.email}</td>
+                          <td>{member.displayName ?? "—"}</td>
+                          <td>
+                            <Select
+                              value={member.role}
+                              disabled={teamBusy}
+                              aria-label={`Role for ${member.email}`}
+                              onChange={async (event) => {
+                                if (!project?.id) return;
+                                const nextRole = event.target.value as "admin" | "member" | "viewer";
+                                setTeamBusy(true);
+                                setActionError(null);
+                                try {
+                                  await api.updateProjectMember(project.id, member.userId, nextRole);
+                                  teamMembers.reload();
+                                } catch (err) {
+                                  setActionError(err);
+                                } finally {
+                                  setTeamBusy(false);
+                                }
+                              }}
+                            >
+                              <option value="admin">admin</option>
+                              <option value="member">member</option>
+                              <option value="viewer">viewer</option>
+                            </Select>
+                          </td>
+                          <td className="muted mono">{formatDateTime(member.createdAt)}</td>
+                          <td className="text-right">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={teamBusy}
+                              icon={<Icon name="trash" size={13} />}
+                              onClick={async () => {
+                                if (!project?.id) return;
+                                setTeamBusy(true);
+                                setActionError(null);
+                                try {
+                                  await api.removeProjectMember(project.id, member.userId);
+                                  teamMembers.reload();
+                                } catch (err) {
+                                  setActionError(err);
+                                } finally {
+                                  setTeamBusy(false);
+                                }
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </Panel>
           )}
 

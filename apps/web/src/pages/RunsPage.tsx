@@ -97,6 +97,7 @@ export function RunsPage() {
     setPlan("");
     setStatus("");
     setSearchInput("");
+    setSelected(new Set());
   }
 
   function toggleAll(checked: boolean) {

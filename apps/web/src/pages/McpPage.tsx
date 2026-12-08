@@ -323,9 +323,12 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
   async function revokeToken(token: ApiTokenDto) {
     if (!window.confirm(`Revoke "${token.name}"? MCP clients using it will stop working immediately.`)) return;
     setRevoking(token.id);
+    setCreateError(null);
     try {
       await api.revokeToken(token.id);
       tokens.reload();
+    } catch (cause) {
+      setCreateError(cause);
     } finally {
       setRevoking(null);
     }

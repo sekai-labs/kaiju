@@ -32,7 +32,7 @@ function normalizeServerUrl(raw: string): string {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new AgentConfigError("serverUrl must use http or https");
   }
-  return raw.replace(/\/+$/, "");
+  return raw.trim().replace(/\/+$/, "");
 }
 
 /**

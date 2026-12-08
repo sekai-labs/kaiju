@@ -131,9 +131,10 @@ export class MetricsAggregator {
 
     const metric = point.metric;
     const value = Number(point.data.value);
+    if (!Number.isFinite(value)) return;
 
     if (metric === "kaiju_error_sample") {
-      this.recordError(start, phase, groupId, stepId, tags);
+      this.recordError(start, timeMs, phase, groupId, stepId, tags);
       return;
     }
 
@@ -233,7 +234,7 @@ export class MetricsAggregator {
   }
 
   private stepAcc(window: WindowAcc, groupId: string, stepId: string): ScopeAcc {
-    const key = `${groupId}:${stepId}`;
+    const key = `${groupId}\0${stepId}`;
     let acc = window.steps.get(key);
     if (!acc) {
       acc = emptyAcc();
@@ -245,6 +246,7 @@ export class MetricsAggregator {
 
   private recordError(
     start: number,
+    timeMs: number,
     phase: Phase,
     groupId: string | null,
     stepId: string | null,
@@ -253,7 +255,7 @@ export class MetricsAggregator {
     if (this.errorCount >= MAX_ERROR_SAMPLES) return;
     const status = Number(tag(tags, "status") ?? 0);
     const sample: ErrorSample = {
-      ts: new Date(start + Math.floor(Math.random() * WINDOW_MS)).toISOString(),
+      ts: new Date(timeMs).toISOString(),
       phase,
       groupId,
       stepId,
@@ -284,7 +286,7 @@ export class MetricsAggregator {
     if (vusSum > 0) window.overall.vus = vusSum;
     const steps: ScopeStats[] = [];
     for (const [compound, acc] of window.steps) {
-      const separator = compound.indexOf(":");
+      const separator = compound.indexOf("\0");
       const groupId = compound.slice(0, separator);
       const stepId = compound.slice(separator + 1);
       const resolvedGroup = groupId === "__none" ? null : groupId;

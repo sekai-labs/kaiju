@@ -40,7 +40,9 @@ import type {
   PlanSummary,
   PlanVersion,
   ProjectConfig,
+  ProjectItem,
   ProjectLimits,
+  ProjectMemberDto,
   RunComparison,
   RunDetail,
   RunDto,
@@ -474,11 +476,51 @@ export const api = {
   createRun(body: {
     planVersionId: string;
     environmentId?: string | null;
+    authProfile?: string | null;
+    mode?: string;
+    distribution?: {
+      mode: "single" | "all" | "agents";
+      agentIds?: string[];
+      labels?: Record<string, string>;
+      shards?: number;
+    };
     overrides?: Record<string, unknown>;
     buildSha?: string | null;
     labels?: Record<string, unknown>;
   }): Promise<RunDto> {
     return request<RunDto>("/api/runs", { method: "POST", body });
+  },
+
+  getRunLogs(
+    id: string,
+    limit = 500,
+    signal?: AbortSignal,
+  ): Promise<{ items: Array<{ ts: string; level: string; message: string }> }> {
+    return request<{ items: Array<{ ts: string; level: string; message: string }> }>(`/api/runs/${id}/logs`, {
+      query: { limit },
+      signal,
+    });
+  },
+
+  getAgentSamples(
+    id: string,
+    limit = 200,
+    signal?: AbortSignal,
+  ): Promise<{
+    items: Array<{
+      ts: string;
+      agentId: string | null;
+      cpuPercent: number | null;
+      memoryBytes: number | null;
+      netRxBytes: number | null;
+      netTxBytes: number | null;
+    }>;
+  }> {
+    return request(`/api/runs/${id}/agent-samples`, { query: { limit }, signal });
+  },
+
+  getApprovals(signal?: AbortSignal): Promise<{ items: RunDto[] }> {
+    return request<{ items: RunDto[] }>("/api/approvals", { signal });
   },
 
   /* -------------------------------- plans ------------------------------- */
@@ -682,7 +724,12 @@ export const api = {
     return request<ExportJob>(`/api/exports/${id}`, { signal });
   },
 
-  createExport(body: { scope: ExportScope; format: ExportFormat; includeRaw?: boolean }): Promise<ExportJob> {
+  createExport(body: {
+    scope: ExportScope;
+    format: ExportFormat;
+    template?: "benchmark" | "detailed" | "classic";
+    includeRaw?: boolean;
+  }): Promise<ExportJob> {
     return request<ExportJob>("/api/exports", { method: "POST", body });
   },
 
@@ -799,6 +846,46 @@ export const api = {
 
   getProject(signal?: AbortSignal): Promise<ProjectConfig> {
     return request<ProjectConfig>("/api/project", { signal });
+  },
+
+  listProjects(signal?: AbortSignal): Promise<{ items: ProjectItem[] }> {
+    return request<{ items: ProjectItem[] }>("/api/projects", { signal });
+  },
+
+  createProject(body: { name: string; slug?: string }): Promise<{ project: ProjectItem }> {
+    return request<{ project: ProjectItem }>("/api/projects", { method: "POST", body });
+  },
+
+  switchProject(id: string): Promise<{ token: string; project: ProjectItem }> {
+    return request<{ token: string; project: ProjectItem }>(`/api/projects/${id}/switch`, { method: "POST", body: {} });
+  },
+
+  listProjectMembers(projectId: string, signal?: AbortSignal): Promise<{ items: ProjectMemberDto[] }> {
+    return request<{ items: ProjectMemberDto[] }>(`/api/projects/${projectId}/members`, { signal });
+  },
+
+  addProjectMember(
+    projectId: string,
+    body: { email?: string; userId?: string; role: "admin" | "member" | "viewer" },
+  ): Promise<ProjectMemberDto> {
+    return request<ProjectMemberDto>(`/api/projects/${projectId}/members`, { method: "POST", body });
+  },
+
+  updateProjectMember(
+    projectId: string,
+    userId: string,
+    role: "admin" | "member" | "viewer",
+  ): Promise<ProjectMemberDto> {
+    return request<ProjectMemberDto>(`/api/projects/${projectId}/members/${userId}`, {
+      method: "PATCH",
+      body: { role },
+    });
+  },
+
+  removeProjectMember(projectId: string, userId: string): Promise<{ ok: boolean; userId: string }> {
+    return request<{ ok: boolean; userId: string }>(`/api/projects/${projectId}/members/${userId}`, {
+      method: "DELETE",
+    });
   },
 
   listTokens(signal?: AbortSignal): Promise<{ items: ApiTokenDto[] }> {
@@ -923,6 +1010,18 @@ export const api = {
     });
   },
 
+  updateAgent(
+    id: string,
+    body: {
+      region?: string | null;
+      labels?: Record<string, unknown>;
+      maxVus?: number;
+      status?: "online" | "offline" | "disabled";
+    },
+  ): Promise<AgentDto> {
+    return request<AgentDto>(`/api/agents/${id}`, { method: "PATCH", body });
+  },
+
   deleteAgent(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/api/agents/${id}`, { method: "DELETE" });
   },
@@ -948,6 +1047,10 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}`, Accept: "text/event-stream" } : { Accept: "text/event-stream" },
       signal,
     });
+    if (response.status === 401) {
+      unauthorizedHandler?.();
+      throw new ApiError(401, "unauthorized", "Authentication required.");
+    }
     if (!response.ok || !response.body) {
       throw new ApiError(response.status, "stream_failed", "Could not open the run stream.");
     }
@@ -994,6 +1097,10 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}`, Accept: "text/event-stream" } : { Accept: "text/event-stream" },
       signal,
     });
+    if (response.status === 401) {
+      unauthorizedHandler?.();
+      throw new ApiError(401, "unauthorized", "Authentication required.");
+    }
     if (!response.ok || !response.body) {
       throw new ApiError(response.status, "stream_failed", "Could not open the agent stream.");
     }

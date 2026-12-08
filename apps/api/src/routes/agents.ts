@@ -22,6 +22,13 @@ const heartbeatSchema = z.object({
   labels: z.record(z.unknown()).optional(),
 });
 
+const updateAgentSchema = z.object({
+  region: z.string().max(100).nullable().optional(),
+  labels: z.record(z.unknown()).optional(),
+  maxVus: z.number().int().min(1).max(100_000).optional(),
+  status: z.enum(["online", "offline", "disabled"]).optional(),
+});
+
 interface AgentActivity {
   currentRun: { id: string; planName: string | null; status: string; startedAt: string | null } | null;
   lastRun: { id: string; planName: string | null; status: string; endedAt: string | null } | null;
@@ -209,6 +216,33 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
       token,
       note: "Store this agent token now; it cannot be shown again.",
     };
+  });
+
+  app.patch("/api/agents/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
+    const { id } = request.params as { id: string };
+    const body = parseBody(updateAgentSchema, request.body);
+    const updated = await one<{ id: string }>(
+      `update agents set
+         region = case when $3 then $4 else region end,
+         labels = coalesce($5, labels),
+         max_vus = coalesce($6, max_vus),
+         status = coalesce($7, status)
+       where id = $1 and project_id = $2
+       returning id`,
+      [
+        id,
+        request.auth!.projectId,
+        body.region !== undefined,
+        body.region ?? null,
+        body.labels ? JSON.stringify(body.labels) : null,
+        body.maxVus ?? null,
+        body.status ?? null,
+      ],
+    );
+    if (!updated) throw notFound("Agent not found");
+    const row = await one<AgentRow>(AGENT_SELECT.replace("where a.project_id = $1", "where a.id = $1"), [id]);
+    if (!row) throw notFound("Agent not found");
+    return agentToDto(row);
   });
 
   app.delete("/api/agents/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {

@@ -117,6 +117,14 @@ function tokenPathInSchema(schema: unknown, prefix: string, depth: number): stri
     const found = tokenPathInSchema(nested, `${prefix}.${wrapper}`, depth + 1);
     if (found) return found;
   }
+  for (const combiner of ["allOf", "oneOf", "anyOf"] as const) {
+    const variants = schema[combiner];
+    if (!Array.isArray(variants)) continue;
+    for (const variant of variants) {
+      const found = tokenPathInSchema(variant, prefix, depth + 1);
+      if (found) return found;
+    }
+  }
   return undefined;
 }
 
@@ -146,7 +154,7 @@ function buildLogin(login: OpenApiEndpoint, variables: Record<string, string>): 
         variables[parameter.name] !== undefined
           ? `{{${parameter.name}}}`
           : parameter.example !== undefined
-            ? String(parameter.example)
+            ? encodeURIComponent(String(parameter.example))
             : `{{${parameter.name}}}`;
       queryPairs.push(`${encodeURIComponent(parameter.name)}=${value}`);
     }

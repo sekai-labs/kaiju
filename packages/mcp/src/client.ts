@@ -48,8 +48,12 @@ export class KaijuClient {
       }
       if (!response.ok) {
         const error = (payload as { error?: { code?: string; message?: string; details?: unknown } })?.error;
+        const fallbackMessage =
+          typeof payload === "string" && payload.trim()
+            ? payload.trim().slice(0, 300)
+            : `kaiju API returned ${response.status}`;
         throw new KaijuApiError(
-          error?.message ?? `kaiju API returned ${response.status}`,
+          error?.message ?? fallbackMessage,
           response.status,
           error?.code ?? "api_error",
           error?.details,

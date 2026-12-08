@@ -90,6 +90,9 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
       secrets: options.secrets ?? {},
     }),
   };
+  delete env.KAIJU_AGENT_TOKEN;
+  delete env.KAIJU_JWT_SECRET;
+  delete env.KAIJU_SECRET;
   if (options.auth) env.KAIJU_AUTH = JSON.stringify(options.auth);
   if (options.authProfiles && Object.keys(options.authProfiles).length > 0) {
     env.KAIJU_AUTH_PROFILES = JSON.stringify(options.authProfiles);
@@ -132,17 +135,38 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
   });
   options.onProcess?.(child.pid);
 
+  const MAX_LOG_BUFFER = 512 * 1024;
   let stdout = "";
   let stderr = "";
+  let stdoutRemainder = "";
+  let stderrRemainder = "";
+  const appendCapped = (current: string, chunk: string): string => {
+    const next = current + chunk;
+    return next.length > MAX_LOG_BUFFER ? next.slice(next.length - MAX_LOG_BUFFER) : next;
+  };
+  const emitLines = (
+    remainder: string,
+    chunk: string,
+    streamName: "stdout" | "stderr",
+  ): string => {
+    const combined = remainder + chunk;
+    const lines = combined.split("\n");
+    const nextRemainder = lines.pop() ?? "";
+    for (const line of lines) {
+      const trimmed = line.replace(/\r$/, "");
+      if (trimmed) options.onLog?.(trimmed, streamName);
+    }
+    return nextRemainder;
+  };
   child.stdout?.on("data", (chunk: Buffer) => {
     const text = chunk.toString();
-    stdout += text;
-    for (const line of text.split("\n")) if (line) options.onLog?.(line, "stdout");
+    stdout = appendCapped(stdout, text);
+    stdoutRemainder = emitLines(stdoutRemainder, text, "stdout");
   });
   child.stderr?.on("data", (chunk: Buffer) => {
     const text = chunk.toString();
-    stderr += text;
-    for (const line of text.split("\n")) if (line) options.onLog?.(line, "stderr");
+    stderr = appendCapped(stderr, text);
+    stderrRemainder = emitLines(stderrRemainder, text, "stderr");
   });
 
   let heartbeat: NodeJS.Timeout | null = setInterval(() => {
@@ -171,16 +195,20 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
     exit.resolve(127);
   });
   child.on("close", (code) => exit.resolve(code ?? 1));
-  const exitCode: number = await exit.promise;
-
-  if (heartbeat) {
-    clearInterval(heartbeat);
-    heartbeat = null;
+  let exitCode = 1;
+  try {
+    exitCode = await exit.promise;
+  } finally {
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    clearTimeout(watchdog);
+    options.signal?.removeEventListener("abort", abort);
+    if (stdoutRemainder.trim()) options.onLog?.(stdoutRemainder.trim(), "stdout");
+    if (stderrRemainder.trim()) options.onLog?.(stderrRemainder.trim(), "stderr");
+    await stream.stop().catch(() => {});
   }
-  clearTimeout(watchdog);
-  options.signal?.removeEventListener("abort", abort);
-
-  await stream.stop();
   for (const batch of aggregator.flushAll()) {
     allWindows.push(batch);
     options.onBatch?.(batch);

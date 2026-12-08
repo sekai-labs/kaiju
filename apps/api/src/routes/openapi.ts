@@ -170,19 +170,40 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
         throw badRequest(error instanceof Error ? error.message : "Failed to import OpenAPI document");
       }
       const hash = hashCatalog(catalog);
-      const row = await one<SourceRow>(
-        `insert into openapi_sources (project_id, url, title, spec_version, spec_hash, catalog, status, fetched_at, created_by)
-         values ($1,$2,$3,$4,$5,$6,'ok',now(),$7) returning *`,
-        [
-          request.auth!.projectId,
-          body.url,
-          catalog.title,
-          catalog.specVersion,
-          hash,
-          JSON.stringify(catalog),
-          request.auth!.userId,
-        ],
-      );
+      let row: SourceRow | null = null;
+      if (body.sourceId) {
+        row = await one<SourceRow>(
+          `update openapi_sources
+           set url = $3, title = $4, spec_version = $5, spec_hash = $6, catalog = $7,
+               status = 'ok', error = null, fetched_at = now()
+           where id = $1 and project_id = $2
+           returning *`,
+          [
+            body.sourceId,
+            request.auth!.projectId,
+            body.url,
+            catalog.title,
+            catalog.specVersion,
+            hash,
+            JSON.stringify(catalog),
+          ],
+        );
+        if (!row) throw notFound("OpenAPI source not found");
+      } else {
+        row = await one<SourceRow>(
+          `insert into openapi_sources (project_id, url, title, spec_version, spec_hash, catalog, status, fetched_at, created_by)
+           values ($1,$2,$3,$4,$5,$6,'ok',now(),$7) returning *`,
+          [
+            request.auth!.projectId,
+            body.url,
+            catalog.title,
+            catalog.specVersion,
+            hash,
+            JSON.stringify(catalog),
+            request.auth!.userId,
+          ],
+        );
+      }
       if (!row) throw new Error("Failed to store OpenAPI catalog");
       await audit({
         projectId: request.auth!.projectId,

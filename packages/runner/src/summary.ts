@@ -127,7 +127,7 @@ function toScopeSummary(
     p90,
     p95,
     p99,
-    avg: merged.requests > 0 ? merged.durationSum / merged.requests : null,
+    avg: merged.timingCount > 0 ? merged.durationSum / merged.timingCount : null,
     min: Number.isFinite(merged.durationMin) ? merged.durationMin : 0,
     max: merged.durationMax,
     histogram,
@@ -317,10 +317,12 @@ export function summarizeWindows(
   let firstStart = Number.POSITIVE_INFINITY;
   let lastEnd = 0;
   for (const window of testWindows) {
-    firstStart = Math.min(firstStart, Date.parse(window.windowStart));
-    lastEnd = Math.max(lastEnd, Date.parse(window.windowEnd));
+    const startMs = Date.parse(window.windowStart);
+    const endMs = Date.parse(window.windowEnd);
+    if (Number.isFinite(startMs)) firstStart = Math.min(firstStart, startMs);
+    if (Number.isFinite(endMs)) lastEnd = Math.max(lastEnd, endMs);
   }
-  const durationSeconds = lastEnd > firstStart ? (lastEnd - firstStart) / 1000 : 0;
+  const durationSeconds = Number.isFinite(firstStart) && lastEnd > firstStart ? (lastEnd - firstStart) / 1000 : 0;
   const requestTimeoutMs = options.requestTimeoutMs ?? durationToMs(plan.requestTimeout);
 
   const groupWindows = new Map<string, ScopeStats[]>();
@@ -371,8 +373,16 @@ export function summarizeWindows(
     if (cpu.length > 0) {
       const average = cpu.reduce((sum, value) => sum + value, 0) / cpu.length;
       const max = Math.max(...cpu);
-      evidence.push(`Agent CPU average ${average.toFixed(1)}%, peak ${max.toFixed(1)}%.`);
-      if (max > 85) generatorLimited = true;
+      const sorted = [...cpu].sort((a, b) => a - b);
+      const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? max;
+      evidence.push(
+        `Agent CPU average ${average.toFixed(1)}%, p95 ${p95.toFixed(1)}%, peak ${max.toFixed(1)}% of limit.`,
+      );
+      // A single startup/GC spike must not flag the run. Only sustained CPU
+      // near the configured ceiling, combined with a throughput shortfall,
+      // indicates that the generator is the bottleneck.
+      const shortfall = target !== null && overall.rps < target * 0.95;
+      if (shortfall && p95 > 90) generatorLimited = true;
     }
     const memory = samples.map((sample) => sample.memoryBytes).filter((value): value is number => value !== null);
     if (memory.length > 0) {

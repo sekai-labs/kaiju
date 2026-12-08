@@ -969,6 +969,78 @@ export function createKaijuMcpServer(config: KaijuMcpConfig): McpServer {
   );
 
   server.registerTool(
+    "list_projects",
+    { title: "List projects", description: "List all projects the current user belongs to.", inputSchema: {} },
+    async () => guarded(() => client.get("/api/projects")),
+  );
+
+  server.registerTool(
+    "create_project",
+    {
+      title: "Create project",
+      description: "Create a new project and add the caller as project admin.",
+      inputSchema: {
+        name: z.string().min(1).max(200),
+        slug: z.string().min(1).max(80).optional(),
+      },
+    },
+    async (input) => guarded(() => client.post("/api/projects", input)),
+  );
+
+  server.registerTool(
+    "list_project_members",
+    {
+      title: "List project members",
+      description: "List team members and their roles for a project.",
+      inputSchema: { projectId: z.string().uuid() },
+    },
+    async ({ projectId }) => guarded(() => client.get(`/api/projects/${projectId}/members`)),
+  );
+
+  server.registerTool(
+    "add_project_member",
+    {
+      title: "Add project member",
+      description: "Add an existing user (by email or userId) to a project team. Requires project admin.",
+      inputSchema: {
+        projectId: z.string().uuid(),
+        email: z.string().email().optional(),
+        userId: z.string().uuid().optional(),
+        role: z.enum(["admin", "member", "viewer"]).default("member"),
+      },
+    },
+    async ({ projectId, ...body }) => guarded(() => client.post(`/api/projects/${projectId}/members`, body)),
+  );
+
+  server.registerTool(
+    "update_project_member",
+    {
+      title: "Update project member",
+      description: "Change a team member's role in a project. Requires project admin.",
+      inputSchema: {
+        projectId: z.string().uuid(),
+        userId: z.string().uuid(),
+        role: z.enum(["admin", "member", "viewer"]),
+      },
+    },
+    async ({ projectId, userId, role }) =>
+      guarded(() => client.patch(`/api/projects/${projectId}/members/${userId}`, { role })),
+  );
+
+  server.registerTool(
+    "remove_project_member",
+    {
+      title: "Remove project member",
+      description: "Remove a user from a project team. Requires project admin.",
+      inputSchema: {
+        projectId: z.string().uuid(),
+        userId: z.string().uuid(),
+      },
+    },
+    async ({ projectId, userId }) => guarded(() => client.delete(`/api/projects/${projectId}/members/${userId}`)),
+  );
+
+  server.registerTool(
     "get_settings",
     { title: "Get settings", description: "Fetch guardrails and project limits.", inputSchema: {} },
     async () => guarded(() => client.get("/api/settings")),

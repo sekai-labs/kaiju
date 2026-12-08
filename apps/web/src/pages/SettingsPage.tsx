@@ -247,6 +247,7 @@ export function SettingsPage() {
       });
       setProfileName(result.user.displayName ?? "");
       setProfileEmail(result.user.email);
+      await refreshUser();
       setProfileInfo("Profile saved.");
     } catch (cause) {
       setProfileError(cause);

@@ -15,7 +15,7 @@ import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from "../totp.js"
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one } from "../db.js";
-import { badRequest, conflict, notFound, parseBody, unauthorized } from "../errors.js";
+import { badRequest, conflict, forbidden, notFound, parseBody, unauthorized } from "../errors.js";
 import { registerOAuthRoutes } from "./oauth.js";
 
 const registerSchema = z.object({
@@ -99,6 +99,10 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       ],
     );
     if (!user) throw new Error("Failed to create user");
+    await one(
+      "insert into project_memberships (project_id, user_id, role) values ($1, $2, $3) on conflict do nothing",
+      [project.id, user.id, user.role],
+    );
     const token = signJwt({ sub: user.id, projectId: project.id, role: user.role, email: user.email });
     reply.code(201);
     return { user: userDto(user), token };
@@ -188,9 +192,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     if (!user) throw notFound("User not found");
     const project = await one<{ id: string; name: string; slug: string }>(
       "select id, name, slug from projects where id = $1",
-      [user.project_id],
+      [request.auth.projectId],
     );
-    return { user: userDto(user), project };
+    return { user: { ...userDto(user), role: request.auth.role }, project };
   });
 
   app.patch("/api/me/profile", { preHandler: authenticate }, async (request) => {
@@ -409,6 +413,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/tokens", { preHandler: authenticate }, async (request) => {
     const rows = await many<{
       id: string;
+      user_id: string | null;
       name: string;
       token_prefix: string;
       scopes: string[];
@@ -416,12 +421,13 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       last_used_at: Date | null;
       revoked_at: Date | null;
     }>(
-      "select id, name, token_prefix, scopes, created_at, last_used_at, revoked_at from api_tokens where project_id = $1 order by created_at desc",
+      "select id, user_id, name, token_prefix, scopes, created_at, last_used_at, revoked_at from api_tokens where project_id = $1 order by created_at desc",
       [request.auth!.projectId],
     );
     return {
       items: rows.map((row) => ({
         id: row.id,
+        userId: row.user_id,
         name: row.name,
         prefix: row.token_prefix,
         scopes: row.scopes,
@@ -458,13 +464,20 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
-  app.delete("/api/tokens/:id", { preHandler: authenticate }, async (request) => {
+  app.delete("/api/tokens/:id", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request) => {
     const { id } = request.params as { id: string };
-    const result = await one(
+    const existing = await one<{ id: string; user_id: string | null }>(
+      "select id, user_id from api_tokens where id = $1 and project_id = $2",
+      [id, request.auth!.projectId],
+    );
+    if (!existing) throw notFound("Token not found");
+    if (request.auth!.role !== "admin" && existing.user_id !== request.auth!.userId) {
+      throw forbidden("Only admins or the token creator can revoke this token");
+    }
+    await one(
       "update api_tokens set revoked_at = now() where id = $1 and project_id = $2 returning id",
       [id, request.auth!.projectId],
     );
-    if (!result) throw notFound("Token not found");
     return { ok: true };
   });
 

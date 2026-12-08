@@ -64,7 +64,7 @@ function userDto(row: AdminUserRow) {
 
 async function countAdmins(projectId: string, client: Sql): Promise<number> {
   const row = await one<{ count: string }>(
-    "select count(*) as count from users where project_id = $1 and role = 'admin'",
+    "select count(*) as count from project_memberships where project_id = $1 and role = 'admin'",
     [projectId],
     client,
   );
@@ -89,7 +89,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         agents_online: string;
       }>(
         `select
-           (select count(*) from users where project_id = $1) as users,
+           (select count(*) from project_memberships where project_id = $1) as users,
            (select count(*) from auth_providers where project_id = $1) as providers,
            (select count(*) from plans where project_id = $1) as plans,
            (select count(*) from runs where project_id = $1) as runs,
@@ -122,43 +122,48 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       }
       if (!paged) {
         const rows = await many<AdminUserRow>(
-          `select u.id, u.email, u.display_name, u.role, u.created_at, u.last_login_at,
+          `select u.id, u.email, u.display_name, pm.role, u.created_at, u.last_login_at,
                   u.totp_enabled, (u.password_hash like 'sso:%') as sso_only,
                   coalesce(
                     json_agg(json_build_object('id', ap.id, 'name', ap.name, 'type', ap.type) order by ap.name)
                     filter (where ap.id is not null),
                     '[]'::json
                   ) as providers
-           from users u
+           from project_memberships pm
+           join users u on u.id = pm.user_id
            left join user_identities ui on ui.user_id = u.id
            left join auth_providers ap on ap.id = ui.provider_id
-           where u.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}
-           group by u.id
+           where pm.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}
+           group by u.id, pm.role
            order by u.created_at asc, u.email asc`,
           params,
         );
         return { items: rows.map(userDto) };
       }
       const totalRow = await one<{ count: string }>(
-        `select count(*) as count from users where project_id = $1 ${filters}`,
+        `select count(*) as count
+         from project_memberships pm
+         join users u on u.id = pm.user_id
+         where pm.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}`,
         params,
       );
       const limit = parsed.data.limit ?? 25;
       const offset = parsed.data.offset ?? 0;
       params.push(limit, offset);
       const rows = await many<AdminUserRow>(
-        `select u.id, u.email, u.display_name, u.role, u.created_at, u.last_login_at,
+        `select u.id, u.email, u.display_name, pm.role, u.created_at, u.last_login_at,
                 u.totp_enabled, (u.password_hash like 'sso:%') as sso_only,
                 coalesce(
                   json_agg(json_build_object('id', ap.id, 'name', ap.name, 'type', ap.type) order by ap.name)
                   filter (where ap.id is not null),
                   '[]'::json
                 ) as providers
-         from users u
+         from project_memberships pm
+         join users u on u.id = pm.user_id
          left join user_identities ui on ui.user_id = u.id
          left join auth_providers ap on ap.id = ui.provider_id
-         where u.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}
-         group by u.id
+         where pm.project_id = $1 ${filters.replace(/\b(email|display_name)\b/g, "u.$1")}
+         group by u.id, pm.role
          order by u.created_at asc, u.email asc
          limit $${params.length - 1} offset $${params.length}`,
         params,
@@ -212,6 +217,11 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
             client,
           );
           if (!row) throw badRequest("Could not create user");
+          await query(
+            "insert into project_memberships (project_id, user_id, role) values ($1, $2, $3) on conflict do nothing",
+            [projectId, row.id, body.role],
+            client,
+          );
 
           if (provider && body.subject) {
             await query(
@@ -256,8 +266,11 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       const row = await withTransaction(async (client) => {
         await lockAdminUsers(projectId, client);
         const current = await one<AdminUserRow>(
-          `select id, email, display_name, role, created_at, last_login_at
-           from users where id = $1 and project_id = $2`,
+          `select u.id, u.email, u.display_name, pm.role, u.created_at, u.last_login_at,
+                  u.totp_enabled, (u.password_hash like 'sso:%') as sso_only
+           from project_memberships pm
+           join users u on u.id = pm.user_id
+           where pm.user_id = $1 and pm.project_id = $2`,
           [id, projectId],
           client,
         );
@@ -267,12 +280,27 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
           if (current.role === "admin" && body.role !== "admin" && (await countAdmins(projectId, client)) <= 1) {
             throw badRequest("The project must keep at least one admin");
           }
+          await query(
+            "update project_memberships set role = $3 where project_id = $1 and user_id = $2",
+            [projectId, id, body.role],
+            client,
+          );
+          await query(
+            "update users set role = $3 where id = $1 and project_id = $2",
+            [id, projectId, body.role],
+            client,
+          );
+        }
+        if (body.displayName !== undefined) {
+          await query("update users set display_name = $2 where id = $1", [id, body.displayName], client);
         }
         const updated = await one<AdminUserRow>(
-          `update users set display_name = coalesce($3, display_name), role = coalesce($4, role)
-           where id = $1 and project_id = $2
-           returning id, email, display_name, role, created_at, last_login_at`,
-          [id, projectId, body.displayName ?? null, body.role ?? null],
+          `select u.id, u.email, u.display_name, pm.role, u.created_at, u.last_login_at,
+                  u.totp_enabled, (u.password_hash like 'sso:%') as sso_only
+           from project_memberships pm
+           join users u on u.id = pm.user_id
+           where pm.user_id = $1 and pm.project_id = $2`,
+          [id, projectId],
           client,
         );
         if (!updated) throw notFound("User not found");
@@ -300,8 +328,10 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       const current = await withTransaction(async (client) => {
         await lockAdminUsers(projectId, client);
         const existing = await one<AdminUserRow>(
-          `select id, email, display_name, role, created_at, last_login_at
-           from users where id = $1 and project_id = $2`,
+          `select u.id, u.email, u.display_name, pm.role, u.created_at, u.last_login_at
+           from project_memberships pm
+           join users u on u.id = pm.user_id
+           where pm.user_id = $1 and pm.project_id = $2`,
           [id, projectId],
           client,
         );
@@ -309,12 +339,25 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         if (existing.role === "admin" && (await countAdmins(projectId, client)) <= 1) {
           throw badRequest("The project must keep at least one admin");
         }
-        const deleted = await one<{ id: string }>(
-          "delete from users where id = $1 and project_id = $2 returning id",
-          [id, projectId],
+        await query(
+          "delete from project_memberships where project_id = $1 and user_id = $2",
+          [projectId, id],
           client,
         );
-        if (!deleted) throw notFound("User not found");
+        const remaining = await one<{ project_id: string; role: string }>(
+          "select project_id, role from project_memberships where user_id = $1 order by created_at asc limit 1",
+          [id],
+          client,
+        );
+        if (!remaining) {
+          await query("delete from users where id = $1", [id], client);
+        } else {
+          await query(
+            "update users set project_id = $2, role = $3 where id = $1 and project_id = $4",
+            [id, remaining.project_id, remaining.role, projectId],
+            client,
+          );
+        }
         return existing;
       });
       await audit({

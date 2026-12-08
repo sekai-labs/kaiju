@@ -32,6 +32,7 @@ export function enforceRateLimit(
   bucket.timestamps.push(now);
   if (buckets.size > 10_000) {
     for (const [candidate, value] of buckets) {
+      value.timestamps = value.timestamps.filter((timestamp) => now - timestamp < windowMs);
       if (value.timestamps.length === 0) buckets.delete(candidate);
     }
   }

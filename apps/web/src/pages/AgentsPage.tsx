@@ -361,17 +361,32 @@ export function AgentsPage() {
                     </td>
                     <td className="cell-action">
                       {user?.role === "admin" && (
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          aria-label={`Delete agent ${agent.name}`}
-                          onClick={() => {
-                            setDeleteError(null);
-                            setDeleting(agent);
-                          }}
-                        >
-                          <Icon name="trash" size={14} />
-                        </button>
+                        <div className="row-actions">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              void api
+                                .updateAgent(agent.id, {
+                                  status: agent.status === "disabled" ? "offline" : "disabled",
+                                })
+                                .then(() => agents.reload());
+                            }}
+                          >
+                            {agent.status === "disabled" ? "Enable" : "Disable"}
+                          </Button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Delete agent ${agent.name}`}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleting(agent);
+                            }}
+                          >
+                            <Icon name="trash" size={14} />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>

@@ -11,7 +11,7 @@ import { TopOffenders } from "../components/TopOffenders";
 import { AnnotationsPanel } from "../components/AnnotationsPanel";
 import { ExportDialog } from "../components/ExportDialog";
 import { ApprovalBadge, GeneratorBadge, StatusBadge, VerdictBadge } from "../components/StatusBadges";
-import { Button, EmptyState, FormError, LoadingBlock, Modal, Panel } from "../components/ui";
+import { Badge, Button, EmptyState, FormError, LoadingBlock, Modal, Panel } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { buildTimelineOption } from "../lib/charts";
 import {
@@ -50,6 +50,8 @@ export function RunDetailPage() {
     return { detail, timeline: timeline.items, steps: steps.items };
   }, [runId]);
   const errors = useResource((signal) => api.getErrors(runId, { limit: 500 }, signal), [runId]);
+  const logs = useResource((signal) => api.getRunLogs(runId, 500, signal), [runId]);
+  const agentSamples = useResource((signal) => api.getAgentSamples(runId, 200, signal), [runId]);
 
   const [range, setRange] = useState<TimelineRange | null>(null);
   const [chartReset, setChartReset] = useState(0);
@@ -82,10 +84,11 @@ export function RunDetailPage() {
     if (data) setAnnotations(data.detail.annotations);
   }, [data]);
 
+  const runStatus = data?.detail.run.status;
+  const isRunActive = Boolean(runStatus && runStatus !== "completed" && runStatus !== "failed" && runStatus !== "cancelled");
+
   useEffect(() => {
-    if (!runId) return;
-    const status = data?.detail.run.status;
-    if (!status || status === "completed" || status === "failed" || status === "cancelled") return;
+    if (!runId || !isRunActive) return;
     const controller = new AbortController();
     streamAbort.current?.abort();
     streamAbort.current = controller;
@@ -142,7 +145,7 @@ export function RunDetailPage() {
       cancelled = true;
       controller.abort();
     };
-  }, [runId, data?.detail.run.status, setBundle]);
+  }, [runId, isRunActive, setBundle]);
 
   const timelineOption = useMemo(() => buildTimelineOption(timeline), [timeline]);
   const activeRange = range && !range.full ? range : null;
@@ -586,6 +589,63 @@ export function RunDetailPage() {
         defaultTs={run.startedAt}
         onAdded={(annotation) => setAnnotations((current) => [...current, annotation])}
       />
+
+      {((agentSamples.data?.items.length ?? 0) > 0 || (logs.data?.items.length ?? 0) > 0) && (
+        <div className="run-detail-grid">
+          {(agentSamples.data?.items.length ?? 0) > 0 && (
+            <Panel title="Agent resource telemetry">
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th className="num">CPU %</th>
+                      <th className="num">Memory MB</th>
+                      <th className="num">Net RX KB</th>
+                      <th className="num">Net TX KB</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {agentSamples.data!.items.slice(-20).map((sample, index) => (
+                      <tr key={`${sample.ts}-${index}`}>
+                        <td className="mono">{formatTime(sample.ts)}</td>
+                        <td className="num">{sample.cpuPercent !== null ? sample.cpuPercent.toFixed(1) : "—"}</td>
+                        <td className="num">{sample.memoryBytes !== null ? (sample.memoryBytes / (1024 * 1024)).toFixed(1) : "—"}</td>
+                        <td className="num">{sample.netRxBytes !== null ? (sample.netRxBytes / 1024).toFixed(1) : "—"}</td>
+                        <td className="num">{sample.netTxBytes !== null ? (sample.netTxBytes / 1024).toFixed(1) : "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
+          )}
+          {(logs.data?.items.length ?? 0) > 0 && (
+            <Panel title={`Execution logs (${logs.data!.items.length})`}>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Level</th>
+                      <th>Message</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {logs.data!.items.slice(-100).map((entry, index) => (
+                      <tr key={`${entry.ts}-${index}`}>
+                        <td className="mono">{formatTime(entry.ts)}</td>
+                        <td><Badge tone={entry.level === "error" ? "bad" : entry.level === "warn" ? "warn" : "neutral"}>{entry.level}</Badge></td>
+                        <td className="mono">{entry.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Panel>
+          )}
+        </div>
+      )}
 
       <ExportDialog
         open={exportOpen}

@@ -306,6 +306,11 @@ async function ensureProject(): Promise<{ projectId: string; userId: string }> {
     [project.id, ADMIN_EMAIL, hashPassword(ADMIN_PASSWORD)],
   );
   if (!user) throw new Error("Failed to seed admin user");
+  await query(
+    `insert into project_memberships (project_id, user_id, role) values ($1, $2, 'admin')
+     on conflict (project_id, user_id) do nothing`,
+    [project.id, user.id],
+  );
   return { projectId: project.id, userId: user.id };
 }
 

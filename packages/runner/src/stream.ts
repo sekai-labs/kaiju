@@ -21,7 +21,7 @@ export class K6JsonStream {
   start(intervalMs = 250): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      void this.drain();
+      void this.drain().catch(() => {});
     }, intervalMs);
     this.timer.unref?.();
   }

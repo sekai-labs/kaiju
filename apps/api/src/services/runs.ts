@@ -475,20 +475,27 @@ export async function claimNextRun(projectId: string, agentId: string): Promise<
     return { run, shard };
   }
 
-  const run = await one<RunRow>(
-    `update runs set status = 'running', agent_id = $2,
-            started_at = coalesce(started_at, now()), updated_at = now()
-     where id = (
-       select id from runs
+  const run = await withTransaction(async (client) => {
+    const candidates = await client.query<RunRow>(
+      `select * from runs
        where project_id = $1 and status = 'queued' and cancel_requested = false
          and coalesce(distribution->>'mode', 'single') = 'single'
        order by created_at asc
-       limit 1
-       for update skip locked
-     )
-     returning *`,
-    [projectId, agentId],
-  );
+       limit 20
+       for update skip locked`,
+      [projectId],
+    );
+    const match = candidates.rows.find((candidate) => planVuDemand(candidate.plan_snapshot) <= agent.max_vus);
+    if (!match) return null;
+    const claimed = await client.query<RunRow>(
+      `update runs set status = 'running', agent_id = $2,
+              started_at = coalesce(started_at, now()), updated_at = now()
+       where id = $1
+       returning *`,
+      [match.id, agentId],
+    );
+    return claimed.rows[0] ?? null;
+  });
   return run ? { run, shard: null } : null;
 }
 
@@ -737,7 +744,7 @@ export async function getRunDetail(
   const run = await getRunRow(runId, projectId);
   await attachRunShards(run);
   let summary = await getStoredSummary(runId);
-  if (!summary && run.status !== "queued" && run.status !== "running") {
+  if (!summary && run.status !== "pending" && run.status !== "queued" && run.status !== "running") {
     summary = await computeAndStoreSummary(runId);
   }
   const comparison = summary ? await getComparison(runId, projectId, options.baselineRunId) : null;
@@ -792,7 +799,14 @@ export async function deleteRun(
     );
     await client.query("delete from runs where id = $1 and project_id = $2", [runId, projectId]);
   });
-  await audit(projectId, userId ?? null, "run.delete", { runId });
+  await audit({
+    projectId,
+    userId: userId ?? null,
+    action: "run.delete",
+    targetType: "run",
+    targetId: runId,
+    detail: { runId },
+  });
   return { ok: true, id: runId };
 }
 

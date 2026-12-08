@@ -656,6 +656,11 @@ async function resolveUser(provider: ProviderRow, profile: OAuthProfile): Promis
         client,
       );
       if (!user) throw new Error("Failed to create SSO user");
+      await query(
+        "insert into project_memberships (project_id, user_id, role) values ($1, $2, $3) on conflict do nothing",
+        [provider.project_id, user.id, user.role],
+        client,
+      );
     }
 
     await query(
