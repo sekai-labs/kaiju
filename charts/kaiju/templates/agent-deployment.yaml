@@ -1,0 +1,47 @@
+{{- if .Values.agent.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kaiju.fullname" . }}-agent
+  labels:
+    {{- include "kaiju.componentLabels" (dict "context" . "component" "agent") | nindent 4 }}
+spec:
+  replicas: {{ .Values.agent.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "kaiju.componentSelectorLabels" (dict "context" . "component" "agent") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kaiju.componentSelectorLabels" (dict "context" . "component" "agent") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "kaiju.serviceAccountName" . }}
+      containers:
+        - name: agent
+          image: "{{ .Values.agent.image.repository }}:{{ .Values.agent.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.agent.image.pullPolicy }}
+          env:
+            - name: KAIJU_SERVER_URL
+              value: {{ printf "http://%s-api:%v" (include "kaiju.fullname" .) .Values.api.service.port | quote }}
+            - name: KAIJU_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaiju.secretName" . }}
+                  key: KAIJU_SEED_AGENT_TOKEN
+            - name: KAIJU_AGENT_NAME
+              value: {{ .Values.agent.name | quote }}
+            - name: KAIJU_AGENT_REGION
+              value: {{ .Values.agent.region | quote }}
+            - name: KAIJU_AGENT_MAX_VUS
+              value: {{ .Values.agent.maxVus | quote }}
+            - name: KAIJU_AGENT_LABELS
+              value: {{ .Values.agent.labels | quote }}
+          {{- with .Values.agent.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

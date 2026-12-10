@@ -1,0 +1,68 @@
+name: Release Helm chart
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "charts/kaiju/**"
+      - ".github/workflows/helm-release.yml"
+  workflow_dispatch:
+    inputs:
+      push:
+        description: "Push packaged chart to GHCR OCI"
+        type: boolean
+        default: true
+
+concurrency:
+  group: helm-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  helm:
+    name: Lint, package, and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint and render chart
+        run: |
+          helm lint --strict charts/kaiju
+          helm template kaiju charts/kaiju > /dev/null
+
+      - name: Set lowercase OCI registry path
+        id: oci
+        run: echo "repo=oci://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts" >> "$GITHUB_OUTPUT"
+
+      - name: Package chart
+        run: |
+          mkdir -p dist
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+            helm package charts/kaiju --version "$VERSION" --app-version "$VERSION" -d dist
+          else
+            helm package charts/kaiju -d dist
+          fi
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push)
+        env:
+          HELM_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$HELM_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push chart to GHCR OCI
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push)
+        run: |
+          for tgz in dist/*.tgz; do
+            helm push "$tgz" "${{ steps.oci.outputs.repo }}"
+          done

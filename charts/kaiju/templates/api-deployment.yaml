@@ -1,0 +1,118 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kaiju.fullname" . }}-api
+  labels:
+    {{- include "kaiju.componentLabels" (dict "context" . "component" "api") | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "kaiju.componentSelectorLabels" (dict "context" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kaiju.componentSelectorLabels" (dict "context" . "component" "api") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "kaiju.serviceAccountName" . }}
+      containers:
+        - name: api
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 4000
+              protocol: TCP
+          env:
+            - name: NODE_ENV
+              value: "production"
+            - name: PORT
+              value: "4000"
+            - name: KAIJU_IN_DOCKER
+              value: "1"
+            - name: KAIJU_API_DOCS
+              value: "0"
+            - name: KAIJU_AUTO_MIGRATE
+              value: "1"
+            - name: KAIJU_DATA_DIR
+              value: "/data"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaiju.secretName" . }}
+                  key: POSTGRES_PASSWORD
+            - name: DATABASE_URL
+              value: {{ include "kaiju.databaseUrl" . | quote }}
+            - name: KAIJU_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaiju.secretName" . }}
+                  key: KAIJU_JWT_SECRET
+            - name: KAIJU_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaiju.secretName" . }}
+                  key: KAIJU_SECRET
+            - name: KAIJU_SEED_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaiju.secretName" . }}
+                  key: KAIJU_SEED_PASSWORD
+            - name: KAIJU_SEED_AGENT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kaiju.secretName" . }}
+                  key: KAIJU_SEED_AGENT_TOKEN
+            - name: KAIJU_PUBLIC_URL
+              value: {{ .Values.api.env.publicUrl | quote }}
+            - name: KAIJU_CORS_ORIGIN
+              value: {{ .Values.api.env.corsOrigin | default .Values.api.env.publicUrl | quote }}
+            - name: KAIJU_TRUST_PROXY_HOPS
+              value: {{ .Values.api.env.trustedProxyHops | quote }}
+            - name: KAIJU_TRUSTED_PROXIES
+              value: {{ .Values.api.env.trustedProxies | quote }}
+            - name: KAIJU_REDIS_URL
+              value: {{ include "kaiju.redisUrl" . | quote }}
+            - name: KAIJU_RATE_LIMIT_FAIL_CLOSED
+              value: {{ .Values.api.env.rateLimitFailClosed | quote }}
+            - name: KAIJU_WEBHOOK_ALLOW_LEGACY_SECRET
+              value: {{ .Values.api.env.webhookAllowLegacySecret | quote }}
+            - name: KAIJU_ALLOW_PRIVATE_IMPORT
+              value: {{ .Values.api.env.allowPrivateImport | quote }}
+            - name: KAIJU_ALLOW_REGISTRATION
+              value: {{ .Values.api.env.allowRegistration | quote }}
+            - name: KAIJU_AGENT_IMAGE
+              value: {{ .Values.api.env.agentImage | quote }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- with .Values.api.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: data
+          {{- if .Values.api.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "kaiju.fullname" . }}-api-data
+          {{- else }}
+          emptyDir: {}
+          {{- end }}

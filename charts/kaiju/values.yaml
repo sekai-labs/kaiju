@@ -1,0 +1,151 @@
+nameOverride: ""
+fullnameOverride: ""
+imagePullSecrets: []
+
+serviceAccount:
+  # Specifies whether a ServiceAccount should be created
+  create: true
+  # Automatically mount a ServiceAccount's API credentials?
+  automount: true
+  # Annotations to add to the service account
+  annotations: {}
+  # The name of the service account to use. If not set and create is true, a name is generated using the fullname template.
+  name: ""
+
+api:
+  replicaCount: 1
+  image:
+    repository: ghcr.io/sekai-labs/kaiju-api
+    # Overrides the image tag whose default is the chart appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 4000
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+  env:
+    # Browser-facing public URL used for OAuth callbacks, webhook URLs, and default CORS origin
+    publicUrl: "http://localhost:8080"
+    # Comma-separated CORS allowlist (defaults to api.env.publicUrl when empty; "*" is rejected in production)
+    corsOrigin: ""
+    # Comma-separated trusted reverse-proxy IPs/CIDRs (overrides trustedProxyHops when set)
+    trustedProxies: ""
+    # Number of trusted proxy hops when trustedProxies is empty (1 = behind web BFF)
+    trustedProxyHops: "1"
+    # Fail closed (503) if Redis is configured and unreachable
+    rateLimitFailClosed: "1"
+    # Disallow legacy static X-Kaiju-Secret webhook auth without HMAC signature
+    webhookAllowLegacySecret: "0"
+    # Keep private-network OpenAPI imports disabled by default
+    allowPrivateImport: "0"
+    # Self-service signup is off by default
+    allowRegistration: "0"
+    # Optional published agent image shown in setup snippets
+    agentImage: ""
+
+web:
+  replicaCount: 1
+  image:
+    repository: ghcr.io/sekai-labs/kaiju-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
+agent:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: ghcr.io/sekai-labs/kaiju-agent
+    tag: ""
+    pullPolicy: IfNotPresent
+  name: "k8s-agent"
+  region: "local"
+  maxVus: 500
+  labels: "runtime=kubernetes"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+postgresql:
+  enabled: true
+  image:
+    repository: timescale/timescaledb
+    tag: "2.32.2-pg16"
+    pullPolicy: IfNotPresent
+  service:
+    port: 5432
+  auth:
+    username: kaiju
+    database: kaiju
+  persistence:
+    enabled: true
+    storageClass: ""
+    size: 10Gi
+  # Used when postgresql.enabled is false
+  externalUrl: ""
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi
+
+redis:
+  enabled: false
+  image:
+    repository: redis
+    tag: "7-alpine"
+    pullPolicy: IfNotPresent
+  service:
+    port: 6379
+  # Used when redis.enabled is false (leave empty for bounded in-memory rate limiting)
+  externalUrl: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 128Mi
+
+secrets:
+  # Name of an existing Secret containing KAIJU_JWT_SECRET, KAIJU_SECRET, KAIJU_SEED_PASSWORD, KAIJU_SEED_AGENT_TOKEN, POSTGRES_PASSWORD
+  existingSecret: ""
+  # Leave empty to auto-generate random secrets on initial install (preserving existing values on upgrade)
+  jwtSecret: ""
+  encryptionSecret: ""
+  seedPassword: ""
+  seedAgentToken: ""
+  postgresPassword: ""
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: kaiju.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []

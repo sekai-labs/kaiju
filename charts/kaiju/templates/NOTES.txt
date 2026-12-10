@@ -1,0 +1,22 @@
+Kaiju has been deployed to namespace "{{ .Release.Namespace }}".
+
+1. Access the Kaiju Web UI:
+{{- if .Values.ingress.enabled }}
+{{- range $host := .Values.ingress.hosts }}
+  {{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host.host }}{{ .path }}
+  {{- end }}
+{{- end }}
+{{- else }}
+  kubectl --namespace {{ .Release.Namespace }} port-forward svc/{{ include "kaiju.fullname" . }}-web {{ .Values.web.service.port }}:{{ .Values.web.service.port }}
+  Then open http://127.0.0.1:{{ .Values.web.service.port }}
+{{- end }}
+
+2. Default Admin Credentials & Secrets:
+{{- if .Values.secrets.existingSecret }}
+  Using existing Secret: {{ .Values.secrets.existingSecret }}
+{{- else }}
+  Secrets are stored in "{{ include "kaiju.secretName" . }}".
+  To retrieve the seeded admin password (KAIJU_SEED_PASSWORD):
+    kubectl --namespace {{ .Release.Namespace }} get secret {{ include "kaiju.secretName" . }} -o jsonpath="{.data.KAIJU_SEED_PASSWORD}" | base64 -d && echo
+{{- end }}
