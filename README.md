@@ -1,5 +1,9 @@
 # kaiju
 
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/kaiju)](https://artifacthub.io/packages/search?repo=kaiju)
+[![Docker Images](https://github.com/sekai-labs/kaiju/actions/workflows/docker-ghcr.yml/badge.svg)](https://github.com/sekai-labs/kaiju/actions/workflows/docker-ghcr.yml)
+[![Helm Release](https://github.com/sekai-labs/kaiju/actions/workflows/helm-release.yml/badge.svg)](https://github.com/sekai-labs/kaiju/actions/workflows/helm-release.yml)
+
 **Release the kaiju on your API.** Distributed k6 load testing, plans as data, results you can read.
 
 kaiju wraps k6 in a self-hostable platform: import an OpenAPI spec, pick endpoints, define
