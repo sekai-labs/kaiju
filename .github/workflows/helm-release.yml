@@ -66,3 +66,17 @@ jobs:
           for tgz in dist/*.tgz; do
             helm push "$tgz" "${{ steps.oci.outputs.repo }}"
           done
+
+      - name: Set up ORAS
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push)
+        uses: oras-project/setup-oras@v1
+
+      - name: Push Artifact Hub metadata
+        if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push)
+        env:
+          HELM_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$HELM_TOKEN" | oras login ghcr.io -u "${{ github.actor }}" --password-stdin
+          oras push "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/charts/kaiju:artifacthub.io" \
+            --artifact-type application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml \
+            charts/kaiju/artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
