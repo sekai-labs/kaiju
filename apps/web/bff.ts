@@ -78,6 +78,25 @@ function hasTraversal(decodedPath: string): boolean {
   return decodedPath.split("/").some((segment) => segment === "..");
 }
 
+const SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ["x-content-type-options", "nosniff"],
+  ["x-frame-options", "DENY"],
+  ["referrer-policy", "strict-origin-when-cross-origin"],
+  ["permissions-policy", "camera=(), microphone=(), geolocation=()"],
+];
+
+function withSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [name, value] of SECURITY_HEADERS) {
+    if (!headers.has(name)) headers.set(name, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function jsonError(status: number, code: string, message: string): Response {
   return Response.json(
     { error: { code, message } },
@@ -205,13 +224,13 @@ const server = Bun.serve({
     const decodedPath = decodePath(url.pathname);
 
     if (decodedPath === null || hasTraversal(decodedPath)) {
-      return jsonError(400, "bad_request", "Invalid path");
+      return withSecurityHeaders(jsonError(400, "bad_request", "Invalid path"));
     }
 
-    if (isProxyPath(url.pathname)) {
-      return proxyRequest(request, url, bunServer);
-    }
-    return serveStatic(request, decodedPath);
+    const response = isProxyPath(url.pathname)
+      ? await proxyRequest(request, url, bunServer)
+      : serveStatic(request, decodedPath);
+    return withSecurityHeaders(response);
   },
 });
 

@@ -9,6 +9,7 @@ import { config } from "./config.js";
 import { pool } from "./db.js";
 import { HttpError } from "./errors.js";
 import { isRegistrationAllowed } from "./system-settings.js";
+import { closeRateLimitRedis } from "./services/rate-limit.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerPlanRoutes } from "./routes/plans.js";
 import { registerEnvironmentRoutes } from "./routes/environments.js";
@@ -33,12 +34,33 @@ export interface BuildAppOptions {
 export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyInstance> {
   const app = Fastify({
     logger: options.logger ?? { level: config.logLevel },
-    bodyLimit: 25 * 1024 * 1024,
-    trustProxy: true,
+    bodyLimit: 2 * 1024 * 1024,
+    trustProxy:
+      config.trustedProxies.length > 0
+        ? config.trustedProxies
+        : config.trustedProxyHops > 0
+          ? (_address, hop) => hop < config.trustedProxyHops
+          : false,
+  });
+
+  app.addHook("onSend", async (_request, reply, payload) => {
+    if (!reply.hasHeader("x-content-type-options")) {
+      reply.header("x-content-type-options", "nosniff");
+    }
+    if (!reply.hasHeader("referrer-policy")) {
+      reply.header("referrer-policy", "no-referrer");
+    }
+    return payload;
   });
 
   await app.register(cors, {
-    origin: process.env.KAIJU_CORS_ORIGIN ?? true,
+    origin: config.isProduction
+      ? config.corsOrigins.length > 0
+        ? config.corsOrigins
+        : false
+      : config.corsOrigins.length > 0
+        ? config.corsOrigins
+        : true,
     credentials: true,
   });
 
@@ -146,6 +168,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     reply.code(404).send({
       error: { code: "not_found", message: `Route ${request.method} ${request.url} not found` },
     });
+  });
+
+  app.addHook("onClose", async () => {
+    await closeRateLimitRedis();
   });
 
   return app;

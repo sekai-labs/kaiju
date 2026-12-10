@@ -1,7 +1,7 @@
 {
   "name": "kaiju",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Release the kaiju on your API. Distributed k6 load testing, plans as data.",
   "license": "MIT",
   "type": "module",

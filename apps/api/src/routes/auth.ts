@@ -17,7 +17,7 @@ import { audit } from "../audit.js";
 import { isRegistrationAllowed } from "../system-settings.js";
 import { many, one, withTransaction } from "../db.js";
 import { badRequest, conflict, forbidden, notFound, parseBody, unauthorized } from "../errors.js";
-import { enforceRateLimit } from "../services/rate-limit.js";
+import { enforceDistributedRateLimit } from "../services/rate-limit.js";
 import { registerOAuthRoutes } from "./oauth.js";
 
 const registerSchema = z.object({
@@ -114,7 +114,7 @@ function userDto(user: UserRow) {
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/auth/register", async (request, reply) => {
     if (!(await isRegistrationAllowed())) throw forbidden("Registration is disabled");
-    enforceRateLimit(request.ip, "auth.register", 5, 60 * 60_000);
+    await enforceDistributedRateLimit("auth.register", 5, 60 * 60_000, request.ip);
     const body = parseBody(registerSchema, request.body);
     const email = body.email.toLowerCase();
     const existing = await one("select id from users where email = $1", [email]);
@@ -189,8 +189,8 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/auth/login", async (request, reply) => {
     const body = parseBody(loginSchema, request.body);
-    enforceRateLimit(request.ip, "auth.login.ip", 30, 60_000);
-    enforceRateLimit(request.ip, "auth.login", 10, 60_000, body.email.toLowerCase());
+    await enforceDistributedRateLimit("auth.login.ip", 30, 60_000, request.ip);
+    await enforceDistributedRateLimit("auth.login", 10, 60_000, `${request.ip}:${body.email.toLowerCase()}`);
     const user = await one<UserRow>("select * from users where email = $1", [body.email.toLowerCase()]);
     if (!user || !verifyPassword(body.password, user.password_hash)) {
       reply.code(401);
@@ -234,7 +234,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
 
   app.post("/api/auth/totp/verify", async (request) => {
     const body = parseBody(totpVerifySchema, request.body);
-    enforceRateLimit(request.ip, "auth.totp.verify", 10, 60_000);
+    await enforceDistributedRateLimit("auth.totp.verify", 10, 60_000, request.ip);
     const payload = verifyJwt(body.challengeToken);
     if (!payload || payload.purpose !== "totp") {
       throw unauthorized("Two-factor challenge expired or invalid. Sign in again.");

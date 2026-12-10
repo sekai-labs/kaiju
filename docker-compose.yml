@@ -31,6 +31,13 @@ services:
       KAIJU_SEED_BASE_URL: http://sample-api:4100
       KAIJU_IN_DOCKER: "1"
       KAIJU_API_DOCS: "0"
+      KAIJU_CORS_ORIGIN: ${KAIJU_CORS_ORIGIN:-${KAIJU_PUBLIC_URL:-http://localhost:8080}}
+      KAIJU_TRUST_PROXY_HOPS: ${KAIJU_TRUST_PROXY_HOPS:-1}
+      KAIJU_TRUSTED_PROXIES: ${KAIJU_TRUSTED_PROXIES:-}
+      # Optional Redis URL; when set, distributed rate limiting uses Redis instead of per-process memory.
+      KAIJU_REDIS_URL: ${KAIJU_REDIS_URL:-}
+      KAIJU_RATE_LIMIT_FAIL_CLOSED: ${KAIJU_RATE_LIMIT_FAIL_CLOSED:-1}
+      KAIJU_WEBHOOK_ALLOW_LEGACY_SECRET: ${KAIJU_WEBHOOK_ALLOW_LEGACY_SECRET:-0}
       NODE_ENV: production
     volumes:
       - kaiju-data:/data

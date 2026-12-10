@@ -1,15 +1,15 @@
 import { Cron } from "croner";
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { FastifyInstance } from "fastify";
 import { audit } from "../audit.js";
 import { authenticate, requireRole } from "../auth.js";
 import { config } from "../config.js";
-import { many, one } from "../db.js";
-import { badRequest, notFound, parseBody } from "../errors.js";
+import { many, one, query } from "../db.js";
+import { badRequest, notFound, parseBody, unauthorized } from "../errors.js";
 import { createRun } from "../services/runs.js";
 import { runSuite } from "../services/suites.js";
-import { enforceRateLimit } from "../services/rate-limit.js";
+import { enforceDistributedRateLimit, enforceRateLimit } from "../services/rate-limit.js";
 
 const scheduleSchema = z.object({
   name: z.string().min(1).max(200),
@@ -346,20 +346,88 @@ export async function registerScheduleRoutes(app: FastifyInstance): Promise<void
     return result;
   });
 
-  // CI webhook: no bearer auth, secret in header, constant-time compared.
+  // CI webhook: no bearer auth. Supports HMAC-SHA256 replay-protected signatures
+  // (X-Kaiju-Timestamp + X-Kaiju-Nonce + X-Kaiju-Signature) and legacy X-Kaiju-Secret.
   app.post("/api/webhooks/:id", async (request, reply) => {
     const { id } = request.params as { id: string };
     const row = await one<ScheduleRow>("select * from schedules where id = $1 and enabled = true", [id]);
     if (!row || !row.webhook_secret) throw notFound("Webhook not found");
-    const provided = request.headers["x-kaiju-secret"];
-    const secret = typeof provided === "string" ? provided : "";
-    const a = Buffer.from(secret);
-    const b = Buffer.from(row.webhook_secret);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      reply.code(401);
-      return { error: { code: "unauthorized", message: "Invalid webhook secret" } };
+
+    const tsHeader = request.headers["x-kaiju-timestamp"];
+    const nonceHeader = request.headers["x-kaiju-nonce"];
+    const sigHeader = request.headers["x-kaiju-signature"];
+    const hasSignedHeaders =
+      tsHeader !== undefined || nonceHeader !== undefined || sigHeader !== undefined;
+
+    if (hasSignedHeaders) {
+      const tsRaw = typeof tsHeader === "string" ? tsHeader.trim() : "";
+      const nonce = typeof nonceHeader === "string" ? nonceHeader.trim() : "";
+      const sigRaw = typeof sigHeader === "string" ? sigHeader.trim() : "";
+      if (!tsRaw || !nonce || !sigRaw || nonce.length > 200) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Invalid webhook signature headers" } };
+      }
+
+      const tsNum = Number(tsRaw);
+      if (!Number.isFinite(tsNum) || tsNum <= 0) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Invalid webhook timestamp" } };
+      }
+      const tsMs = tsNum < 1e12 ? tsNum * 1000 : tsNum;
+      if (Math.abs(Date.now() - tsMs) > 5 * 60_000) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Webhook timestamp expired" } };
+      }
+
+      const providedHex = sigRaw.startsWith("sha256=") ? sigRaw.slice(7) : sigRaw;
+      if (!/^[0-9a-f]{64}$/i.test(providedHex)) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Invalid webhook signature" } };
+      }
+      const providedBuf = Buffer.from(providedHex.toLowerCase(), "hex");
+      const rawBody = request.body !== undefined ? JSON.stringify(request.body) : "";
+      const expectedBodyBuf = createHmac("sha256", row.webhook_secret)
+        .update(`${tsRaw}.${nonce}.${rawBody}`)
+        .digest();
+      const expectedIdBuf = createHmac("sha256", row.webhook_secret)
+        .update(`${tsRaw}.${nonce}.${id}`)
+        .digest();
+
+      const validSig =
+        (providedBuf.length === expectedBodyBuf.length && timingSafeEqual(providedBuf, expectedBodyBuf)) ||
+        (providedBuf.length === expectedIdBuf.length && timingSafeEqual(providedBuf, expectedIdBuf));
+      if (!validSig) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Invalid webhook signature" } };
+      }
+
+      void query("delete from webhook_nonces where expires_at <= now()").catch(() => {});
+      const recorded = await one<{ nonce: string }>(
+        `insert into webhook_nonces (schedule_id, nonce, expires_at)
+         values ($1, $2, now() + interval '10 minutes')
+         on conflict (schedule_id, nonce) do nothing
+         returning nonce`,
+        [id, nonce],
+      );
+      if (!recorded) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Webhook nonce already used" } };
+      }
+    } else {
+      if (!config.webhookAllowLegacySecret) {
+        throw unauthorized("Signed webhook headers (X-Kaiju-Timestamp, X-Kaiju-Nonce, X-Kaiju-Signature) are required");
+      }
+      const provided = request.headers["x-kaiju-secret"];
+      const secret = typeof provided === "string" ? provided : "";
+      const a = Buffer.from(secret);
+      const b = Buffer.from(row.webhook_secret);
+      if (a.length !== b.length || !timingSafeEqual(a, b)) {
+        reply.code(401);
+        return { error: { code: "unauthorized", message: "Invalid webhook secret" } };
+      }
     }
-    enforceRateLimit(row.project_id, "webhook", 60, 60_000, row.id);
+
+    await enforceDistributedRateLimit("webhook", 60, 60_000, `${row.project_id}:${row.id}`);
     const webhookBodySchema = z.object({ buildSha: z.string().min(1).max(120).optional() });
     const body = parseBody(webhookBodySchema, request.body ?? {});
     const result = await triggerSchedule(row, null, "webhook", body.buildSha ?? null);

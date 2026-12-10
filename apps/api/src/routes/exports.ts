@@ -71,6 +71,11 @@ const exportSchema = z.object({
   includeRaw: z.boolean().optional(),
 });
 
+function sanitizeDownloadFilename(raw: string): string {
+  const cleaned = raw.replace(/[\r\n"\\/\x00-\x1f\x7f]/g, "").trim();
+  return cleaned || "kaiju-export";
+}
+
 export async function registerExportRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/exports", { preHandler: authenticate }, async (request) => {
     const projectId = request.auth!.projectId;
@@ -139,7 +144,12 @@ export async function registerExportRoutes(app: FastifyInstance): Promise<void> 
   app.get("/api/exports/:id/download", { preHandler: authenticate }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const file = await getExportFile(request.auth!.projectId, id);
-    reply.header("content-disposition", `attachment; filename="${file.filename}"`);
+    const safeFilename = sanitizeDownloadFilename(file.filename);
+    const encodedFilename = encodeURIComponent(safeFilename);
+    reply.header(
+      "content-disposition",
+      `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodedFilename}`,
+    );
     reply.type(
       file.format === "xlsx"
         ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

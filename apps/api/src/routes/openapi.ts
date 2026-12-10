@@ -4,7 +4,7 @@ import { z } from "zod";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one } from "../db.js";
-import { badRequest, notFound, parseBody } from "../errors.js";
+import { badRequest, forbidden, notFound, parseBody } from "../errors.js";
 import { enforceRateLimit } from "../services/rate-limit.js";
 import {
   catalogDiff,
@@ -72,10 +72,8 @@ function endpointKey(method: string, path: string): string {
   return `${method.toUpperCase()} ${path}`;
 }
 
-async function fetchCatalog(url: string): Promise<OpenApiCatalog> {
-  return importOpenApi(url, {
-    allowPrivateHosts: process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1",
-  });
+async function fetchCatalog(url: string, allowPrivateHosts: boolean): Promise<OpenApiCatalog> {
+  return importOpenApi(url, { allowPrivateHosts });
 }
 
 /** Flag plan steps that point at endpoints removed by a re-sync. */
@@ -163,9 +161,25 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
     async (request, reply) => {
       const body = parseBody(importSchema, request.body);
       enforceRateLimit(request.auth!.projectId, "openapi.import", 10, 60_000);
+      const allowPrivateHosts = process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1";
+      if (allowPrivateHosts) {
+        const isAdmin = request.auth!.role === "admin";
+        await audit({
+          projectId: request.auth!.projectId,
+          userId: request.auth!.userId,
+          action: "openapi.private_import_attempt",
+          targetType: "openapi_source",
+          targetId: body.sourceId,
+          detail: { url: body.url, allowed: isAdmin },
+          ip: request.ip,
+        });
+        if (!isAdmin) {
+          throw forbidden("Private-host OpenAPI imports require admin role");
+        }
+      }
       let catalog: OpenApiCatalog;
       try {
-        catalog = await fetchCatalog(body.url);
+        catalog = await fetchCatalog(body.url, allowPrivateHosts);
       } catch (error) {
         throw badRequest(error instanceof Error ? error.message : "Failed to import OpenAPI document");
       }
@@ -270,9 +284,25 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
         request.auth!.projectId,
       ]);
       if (!existing) throw notFound("OpenAPI source not found");
+      const allowPrivateHosts = process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1";
+      if (allowPrivateHosts) {
+        const isAdmin = request.auth!.role === "admin";
+        await audit({
+          projectId: request.auth!.projectId,
+          userId: request.auth!.userId,
+          action: "openapi.private_import_attempt",
+          targetType: "openapi_source",
+          targetId: id,
+          detail: { url: existing.url, allowed: isAdmin },
+          ip: request.ip,
+        });
+        if (!isAdmin) {
+          throw forbidden("Private-host OpenAPI imports require admin role");
+        }
+      }
       let catalog: OpenApiCatalog;
       try {
-        catalog = await fetchCatalog(existing.url);
+        catalog = await fetchCatalog(existing.url, allowPrivateHosts);
       } catch (error) {
         await one(
           "update openapi_sources set status = 'error', error = $2 where id = $1",
