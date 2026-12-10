@@ -2,8 +2,8 @@ apiVersion: v2
 name: kaiju
 description: Distributed k6 load testing platform — plans as data, OpenAPI import, multi-agent orchestration, and Excel/JSON/CSV reporting.
 type: application
-version: 0.3.2
-appVersion: "0.3.2"
+version: 0.3.3
+appVersion: "0.3.3"
 home: https://codeberg.org/sekai-labs/kaiju
 sources:
   - https://codeberg.org/sekai-labs/kaiju
@@ -26,15 +26,15 @@ annotations:
     - name: Documentation
       url: https://codeberg.org/sekai-labs/kaiju/src/branch/main/docs/USAGE.md
   artifacthub.io/changes: |
-    - kind: added
-      description: Initial Helm chart release for Kaiju v0.3.1 with API, Web BFF, Agent, TimescaleDB, and optional Redis.
+    - kind: changed
+      description: Update Artifact Hub repository ID for Verified Publisher metadata and release v0.3.3.
   artifacthub.io/images: |
     - name: kaiju-api
-      image: ghcr.io/sekai-labs/kaiju-api:0.3.1
+      image: ghcr.io/sekai-labs/kaiju-api:0.3.3
     - name: kaiju-web
-      image: ghcr.io/sekai-labs/kaiju-web:0.3.1
+      image: ghcr.io/sekai-labs/kaiju-web:0.3.3
     - name: kaiju-agent
-      image: ghcr.io/sekai-labs/kaiju-agent:0.3.1
+      image: ghcr.io/sekai-labs/kaiju-agent:0.3.3
     - name: timescaledb
       image: timescale/timescaledb:2.32.2-pg16
     - name: redis
