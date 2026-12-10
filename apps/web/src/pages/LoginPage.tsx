@@ -306,6 +306,29 @@ export function LoginPage() {
           <p className="login-fineprint">
             The JWT is kept in this browser only. All requests are scoped to your project.
           </p>
+
+          <div className="mt-3 flex items-center justify-center gap-2">
+            <a
+              href="https://github.com/sekai-labs/kaiju"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="icon-btn"
+              title="GitHub repository"
+              aria-label="GitHub repository"
+            >
+              <Icon name="github" size={16} />
+            </a>
+            <a
+              href="https://codeberg.org/sekai-labs/kaiju"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="icon-btn"
+              title="Codeberg repository"
+              aria-label="Codeberg repository"
+            >
+              <Icon name="codeberg" size={16} />
+            </a>
+          </div>
         </form>
       </section>
     </div>

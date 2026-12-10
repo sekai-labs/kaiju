@@ -287,6 +287,26 @@ export function AppShell() {
                 <span>API Docs</span>
               </a>
             )}
+            <a
+              href="https://github.com/sekai-labs/kaiju"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="icon-btn"
+              title="GitHub repository"
+              aria-label="GitHub repository"
+            >
+              <Icon name="github" size={16} />
+            </a>
+            <a
+              href="https://codeberg.org/sekai-labs/kaiju"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="icon-btn"
+              title="Codeberg repository"
+              aria-label="Codeberg repository"
+            >
+              <Icon name="codeberg" size={16} />
+            </a>
             <span className="env-indicator">
               <span className="env-dot" aria-hidden="true" />
               api :4000

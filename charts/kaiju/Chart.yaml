@@ -2,8 +2,8 @@ apiVersion: v2
 name: kaiju
 description: Distributed k6 load testing platform — plans as data, OpenAPI import, multi-agent orchestration, and Excel/JSON/CSV reporting.
 type: application
-version: 0.3.1
-appVersion: "0.3.1"
+version: 0.3.2
+appVersion: "0.3.2"
 home: https://codeberg.org/sekai-labs/kaiju
 sources:
   - https://codeberg.org/sekai-labs/kaiju
