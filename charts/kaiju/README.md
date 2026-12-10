@@ -72,9 +72,3 @@ For production deployments, either:
 | `secrets.existingSecret` | Name of pre-created Secret | `""` |
 | `ingress.enabled` | Enable Ingress resource for Web BFF | `false` |
 | `serviceAccount.create` | Create ServiceAccount | `true` |
-
-## Artifact Hub Registration
-
-1. Push a release tag (`git tag v0.3.1 && git push origin v0.3.1`) to trigger `.github/workflows/helm-release.yml`, which packages and pushes the chart to `oci://ghcr.io/sekai-labs/charts/kaiju`.
-2. On [Artifact Hub](https://artifacthub.io/), add a new repository of kind **Helm charts** with URL `oci://ghcr.io/sekai-labs/charts/kaiju`.
-3. To claim **Verified Publisher** status, publish `artifacthub-repo.yml` with your Artifact Hub `repositoryID` in the OCI/repository metadata.
