@@ -374,7 +374,12 @@ export function RunDetailPage() {
         </div>
       )}
 
-      <VerdictBanner verdict={summary?.verdict ?? null} fallback={run.verdict} hasSummary={Boolean(summary)} />
+      <VerdictBanner
+        verdict={summary?.verdict ?? null}
+        fallback={run.verdict}
+        hasSummary={Boolean(summary)}
+        runStatus={run.status}
+      />
 
       {!active && (summary?.generatorLimited || run.generatorLimited) && (
         <div className="notice notice-warn">
@@ -762,8 +767,36 @@ function formatSloValue(metric: string, value: number | null): string {
   return formatMs(value);
 }
 
-function VerdictBanner({ verdict, fallback, hasSummary }: { verdict: Verdict | null; fallback: string | null; hasSummary: boolean }) {
+function VerdictBanner({
+  verdict,
+  fallback,
+  hasSummary,
+  runStatus,
+}: {
+  verdict: Verdict | null;
+  fallback: string | null;
+  hasSummary: boolean;
+  runStatus: string;
+}) {
   const status = verdict?.status ?? fallback ?? null;
+  const active = runStatus === "pending" || runStatus === "queued" || runStatus === "running";
+  if (active) {
+    return (
+      <section className="verdict-banner verdict-pending" aria-label="Verdict">
+        <div className="verdict-head">
+          <span className="verdict-glyph" aria-hidden="true">…</span>
+          <div>
+            <h2>{runStatus === "pending" ? "Summary pending" : "Run in progress"}</h2>
+            <p>
+              {runStatus === "pending"
+                ? "This stage has not started yet."
+                : "The verdict is computed when the run completes."}
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
   if (!hasSummary && !status) {
     return (
       <section className="verdict-banner verdict-pending" aria-label="Verdict">
@@ -790,7 +823,9 @@ function VerdictBanner({ verdict, fallback, hasSummary }: { verdict: Verdict | n
             {status === "pass"
               ? "Every configured service-level objective passed for this run."
               : status === "fail"
-                ? `${reasonList.length} objective${reasonList.length === 1 ? "" : "s"} failed. Review the reasons and offending endpoints below.`
+                ? reasonList.length > 0
+                  ? `${reasonList.length} objective${reasonList.length === 1 ? "" : "s"} failed. Review the reasons and offending endpoints below.`
+                  : "The run is marked failed, but no SLO reasons were recorded. Check the run logs and shard errors."
                 : "The run finished without enough signal to decide. Check the reasons and generator evidence."}
           </p>
         </div>

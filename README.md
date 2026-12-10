@@ -42,6 +42,9 @@ MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds 
 ## Quickstart (Docker)
 
 ```bash
+cp .env.example .env
+# Fill KAIJU_JWT_SECRET, KAIJU_SECRET, KAIJU_SEED_PASSWORD, and
+# KAIJU_SEED_AGENT_TOKEN in .env before continuing.
 docker compose up --build
 ```
 
@@ -58,13 +61,18 @@ Seed the demo project (admin, plan, synthetic runs, baseline, demo agent token):
 docker compose run --rm api bun run --cwd apps/api seed
 ```
 
-Log in with `admin@kaiju.local` / `kaiju-admin`. The compose agent uses
-`agent_dev_kaiju_demo_agent_token`; change `KAIJU_AGENT_TOKEN` and
-`KAIJU_JWT_SECRET`/`KAIJU_SECRET` for anything other than local use.
+Log in with `admin@kaiju.local` and the `KAIJU_SEED_PASSWORD` you set. The compose
+agent uses `KAIJU_AGENT_TOKEN`, which falls back to `KAIJU_SEED_AGENT_TOKEN`; set
+`KAIJU_AGENT_TOKEN` explicitly if you want a different agent credential.
 
 Inside compose, import the bundled spec with
 `http://sample-api:4100/openapi.json` (the API container resolves that name). From a
-host-run API use `http://localhost:4100/openapi.json`.
+host-run API use `http://localhost:4100/openapi.json`. The sample API lives on a
+private Docker network, so set `KAIJU_ALLOW_PRIVATE_IMPORT=1` in `.env` for this
+demo import only; leave it `0` otherwise.
+
+Self-service signup is disabled by default. Set `KAIJU_ALLOW_REGISTRATION=1` only
+for an instance where anyone reaching the UI should be able to create an account.
 
 ### Published images
 
@@ -92,7 +100,7 @@ bun run seed
 bun run dev:sample   # sample API on :4100
 KAIJU_ALLOW_PRIVATE_IMPORT=1 bun run dev:api   # API on :4000 (private import for the demo)
 bun run dev:web      # Vite UI on :5173
-KAIJU_AGENT_TOKEN=agent_dev_kaiju_demo_agent_token bun run dev:agent
+KAIJU_AGENT_TOKEN=agent_dev_kaiju_demo_agent_token bun run dev:agent   # local seed default only
 ```
 
 Run a plan locally without the server:
@@ -213,7 +221,7 @@ API at `:4000`):
 ```bash
 JWT=$(curl -s -X POST http://localhost:8080/api/auth/login \
   -H 'content-type: application/json' \
-  -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
+  -d "{\"email\":\"admin@kaiju.local\",\"password\":\"$KAIJU_SEED_PASSWORD\"}" | jq -r .token)
 curl -s -X POST http://localhost:8080/api/tokens \
   -H "authorization: Bearer $JWT" -H 'content-type: application/json' \
   -d '{"name":"claude","scopes":["read","write","run","mcp"]}'

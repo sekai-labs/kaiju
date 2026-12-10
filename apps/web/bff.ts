@@ -139,20 +139,17 @@ async function proxyRequest(request: Request, url: URL, server: Bun.Server): Pro
 
   const host = request.headers.get("host");
   if (host) {
-    headers.set("x-forwarded-host", request.headers.get("x-forwarded-host") || host);
+    headers.set("x-forwarded-host", host);
   }
-  headers.set(
-    "x-forwarded-proto",
-    request.headers.get("x-forwarded-proto") || url.protocol.slice(0, -1),
-  );
+  headers.set("x-forwarded-proto", url.protocol.slice(0, -1));
 
+  // This process is the trust boundary: never forward a client-supplied
+  // X-Forwarded-For, or rate limiting can be bypassed by rotating the header.
   const clientIp = server.requestIP(request)?.address;
-  const priorForwardedFor = request.headers.get("x-forwarded-for");
   if (clientIp) {
-    headers.set(
-      "x-forwarded-for",
-      priorForwardedFor ? `${priorForwardedFor}, ${clientIp}` : clientIp,
-    );
+    headers.set("x-forwarded-for", clientIp);
+  } else {
+    headers.delete("x-forwarded-for");
   }
 
   const method = request.method;

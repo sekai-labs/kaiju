@@ -4,17 +4,20 @@ import { Buffer } from "node:buffer";
 import type { ScopeSummary } from "@kaiju/runner";
 import { injectCharts, type ChartSeries, type ChartSpec } from "./chart.js";
 import {
+  classifyTimingBottleneck,
   observedRpm,
+  runVerdict,
   safeSheetName,
   sortedStepIds,
   stageLabel,
+  stepVerdict,
   targetRps,
   targetRpsLabel,
   targetVus,
 } from "./helpers.js";
 import { formatCell, redactSecrets } from "./sanitize.js";
 import type { ExportOptions, ExportRunData, PlanStepMeta } from "./types.js";
-import { buildRawSheet } from "./workbook.js";
+import { buildErrorsSheet, buildRawSheet, buildSloSheet, buildTimelineSheet } from "./workbook.js";
 
 const NAVY = "FF1B365D";
 const SLATE = "FF2C5282";
@@ -30,6 +33,7 @@ const INT = "#,##0";
 const DEC = "#,##0.00";
 const PCT = "0.00%";
 const MS = '#,##0.00" ms"';
+const BYTES = '#,##0" B"';
 
 type Scalar = string | number | null;
 type FillColor = { bg: string; fg: string };
@@ -879,9 +883,431 @@ function buildDetailedComparisonSheet(
   return { worksheet, charts };
 }
 
+interface RecommendationRow {
+  priority: "HIGH" | "MEDIUM" | "INFO";
+  area: string;
+  stage: string;
+  finding: string;
+  action: string;
+}
+
+function sloDeltaText(metric: string, target: number, actual: number | null): string {
+  if (actual === null || !Number.isFinite(actual)) return "n/a";
+  const diff = actual - target;
+  const sign = diff >= 0 ? "+" : "";
+  if (metric === "errorRate" || metric === "timeoutRate") {
+    return `${sign}${(diff * 100).toFixed(2)}%`;
+  }
+  if (metric === "rps") return `${sign}${diff.toFixed(2)} req/s`;
+  if (metric === "droppedIterations") return `${sign}${Math.round(diff)}`;
+  return `${sign}${diff.toFixed(2)} ms`;
+}
+
+function buildRecommendations(plans: PlanTotals[]): RecommendationRow[] {
+  const recs: RecommendationRow[] = [];
+
+  for (const plan of plans) {
+    const label = plan.label;
+    const dropped = plan.dropped;
+    if (plan.run.run.generatorLimited || dropped > 0) {
+      const evidence = plan.run.summary.generatorEvidence.join("; ") || `${dropped} dropped iterations`;
+      recs.push({
+        priority: "HIGH",
+        area: "Load Generator",
+        stage: label,
+        finding: `Generator saturation detected (${evidence}).`,
+        action: "Increase max VUs / pre-allocated VUs or distribute load across multiple agents before trusting latency numbers.",
+      });
+    }
+
+    const target = targetRps(plan.run);
+    if (target !== null && target > 0 && plan.observedRps < target * 0.9) {
+      const pctShort = (((target - plan.observedRps) / target) * 100).toFixed(1);
+      recs.push({
+        priority: "HIGH",
+        area: "Throughput",
+        stage: label,
+        finding: `Observed ${plan.observedRps.toFixed(2)} req/s is ${pctShort}% below target ${target} req/s.`,
+        action: plan.run.run.generatorLimited
+          ? "Resolve generator saturation so target arrival rate can be sustained."
+          : "Server backpressure or slow responses are throttling throughput; inspect slowest endpoints and connection pools.",
+      });
+    }
+
+    const failedSlos = plan.run.summary.verdict.slos.filter((slo) => !slo.passed);
+    if (failedSlos.length > 0) {
+      const worst = failedSlos[0];
+      recs.push({
+        priority: "HIGH",
+        area: "SLO Compliance",
+        stage: label,
+        finding: `${failedSlos.length} SLO(s) failed (e.g., ${worst.id} [${worst.scope}]: ${worst.metric} ${worst.op} ${formatThresholdValue(worst.metric, worst.target)}, actual ${worst.actual !== null ? formatThresholdValue(worst.metric, worst.actual) : "n/a"}).`,
+        action: "Prioritize optimizing the failing scope/metric to bring actual values within SLO budget.",
+      });
+    }
+
+    const worstFailure = [...plan.endpoints]
+      .filter((ep) => ep.summary.failures > 0)
+      .sort((a, b) => b.failureRate - a.failureRate || b.summary.failures - a.summary.failures)[0];
+    if (worstFailure && (worstFailure.failureRate > 0.01 || worstFailure.summary.timeouts > 0)) {
+      const path = redactSecrets(worstFailure.meta?.path ?? worstFailure.stepId);
+      recs.push({
+        priority: "HIGH",
+        area: "Reliability",
+        stage: label,
+        finding: `${worstFailure.meta?.method ?? ""} ${path} failed ${(worstFailure.failureRate * 100).toFixed(2)}% (${worstFailure.summary.failures} failures, ${worstFailure.summary.timeouts} timeouts).`.trim(),
+        action: "Inspect the Errors sheet for top Error Signatures and check server logs / upstream dependencies for this endpoint.",
+      });
+    }
+
+    const timing = classifyTimingBottleneck(plan.overall.timing);
+    if (timing.phase === "waiting" && (plan.overall.timing.waiting ?? 0) > 100) {
+      recs.push({
+        priority: "MEDIUM",
+        area: "Latency (TTFB)",
+        stage: label,
+        finding: `Server waiting time dominates (${timing.detail}).`,
+        action: "Profile database queries, N+1 calls, downstream RPCs, and add caching or async processing on slow endpoints.",
+      });
+    } else if (timing.phase === "handshake") {
+      recs.push({
+        priority: "MEDIUM",
+        area: "Network / TLS",
+        stage: label,
+        finding: `TCP/TLS handshake overhead is elevated (${timing.detail}).`,
+        action: "Verify HTTP keep-alive, connection pooling, and TLS session resumption on load balancers/upstream servers.",
+      });
+    } else if (timing.phase === "receiving") {
+      recs.push({
+        priority: "MEDIUM",
+        area: "Payload Size",
+        stage: label,
+        finding: `Response transfer time dominates (${timing.detail}).`,
+        action: "Enable gzip/brotli compression, trim unused JSON fields, or paginate large responses.",
+      });
+    }
+  }
+
+  if (recs.length === 0) {
+    recs.push({
+      priority: "INFO",
+      area: "Overall Health",
+      stage: "All stages",
+      finding: "All SLOs passed with 0% generator saturation and no high-failure endpoints.",
+      action: "Consider increasing target RPS/VUs in a follow-up stage to identify the service's saturation point.",
+    });
+  }
+  return recs;
+}
+
+function buildDiagnosticsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+  const worksheet = workbook.addWorksheet("Diagnostics");
+  const plans = runs.map((run, index) => planTotals(run, labels[index]));
+  const span = 9;
+
+  bannerCell(worksheet, 1, "API Benchmark — Actionable Diagnostics & Recommendations", span);
+  subtitleCell(worksheet, 2, `Stages analyzed: ${plans.length}  |  Generated from SLO verdicts, generator telemetry, endpoint tails & timing phases`, span);
+  worksheet.getRow(3).height = 8;
+
+  // 1. Actionable Recommendations
+  let row = 4;
+  sectionCell(worksheet, row, "ACTIONABLE RECOMMENDATIONS (WHAT TO IMPROVE)", span);
+  row += 1;
+  headerCells(worksheet, row, ["Priority", "Area", "Stage", "Finding", "Recommended Action"]);
+  worksheet.mergeCells(row, 4, row, 5);
+  worksheet.mergeCells(row, 6, row, 9);
+  row += 1;
+  const recs = buildRecommendations(plans);
+  recs.forEach((rec, index) => {
+    const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+    const prioPalette =
+      rec.priority === "HIGH"
+        ? { bg: "FFFEE2E2", fg: "FF991B1B" }
+        : rec.priority === "MEDIUM"
+          ? { bg: "FFFEF3C7", fg: "FF92400E" }
+          : { bg: "FFDCFCE7", fg: "FF166534" };
+    put(worksheet, row, 1, rec.priority, undefined, { fill: prioPalette.bg, color: prioPalette.fg, bold: true, align: "center" });
+    put(worksheet, row, 2, rec.area, undefined, { fill: rowFill, bold: true });
+    put(worksheet, row, 3, rec.stage, undefined, { fill: rowFill });
+    worksheet.mergeCells(row, 4, row, 5);
+    put(worksheet, row, 4, rec.finding, undefined, { fill: rowFill, wrap: true });
+    worksheet.mergeCells(row, 6, row, 9);
+    put(worksheet, row, 6, rec.action, undefined, { fill: rowFill, wrap: true });
+    for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+    worksheet.getRow(row).height = 30;
+    row += 1;
+  });
+
+  row += 1;
+  // 2. Generator Health & Overall Verdict
+  sectionCell(worksheet, row, "OVERALL VERDICT & GENERATOR HEALTH", span);
+  row += 1;
+  headerCells(worksheet, row, [
+    "Stage",
+    "Verdict",
+    "Generator Limited",
+    "Dropped Iterations",
+    "Target RPS",
+    "Observed req/s",
+    "RPS Gap",
+    "Timing Bottleneck",
+    "Generator Evidence",
+  ]);
+  row += 1;
+  plans.forEach((plan, index) => {
+    const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+    const verdict = runVerdict(plan.run);
+    const vPalette = verdict === "PASS" ? { bg: "FFDCFCE7", fg: "FF166534" } : verdict === "FAIL" ? { bg: "FFFEE2E2", fg: "FF991B1B" } : { bg: "FFFEF3C7", fg: "FF92400E" };
+    const target = targetRps(plan.run);
+    const gap = target !== null ? plan.observedRps - target : null;
+    const timing = classifyTimingBottleneck(plan.overall.timing);
+    const evidence = plan.run.summary.generatorEvidence.join("; ") || "None";
+
+    put(worksheet, row, 1, plan.label, undefined, { fill: rowFill, bold: true });
+    put(worksheet, row, 2, verdict, undefined, { fill: vPalette.bg, color: vPalette.fg, bold: true, align: "center" });
+    put(worksheet, row, 3, plan.run.run.generatorLimited ? "YES" : "NO", undefined, {
+      fill: plan.run.run.generatorLimited ? "FFFEE2E2" : "FFDCFCE7",
+      color: plan.run.run.generatorLimited ? "FF991B1B" : "FF166534",
+      bold: true,
+      align: "center",
+    });
+    put(worksheet, row, 4, plan.dropped, INT, { fill: rowFill, align: "right" });
+    put(worksheet, row, 5, targetRpsLabel(plan.run), "#,##0.##", { fill: rowFill, align: "right" });
+    put(worksheet, row, 6, plan.observedRps, DEC, { fill: rowFill, align: "right" });
+    put(worksheet, row, 7, gap, DEC, { fill: rowFill, align: "right" });
+    put(worksheet, row, 8, `${timing.label} (${timing.detail})`, undefined, { fill: rowFill, wrap: true });
+    put(worksheet, row, 9, evidence, undefined, { fill: rowFill, wrap: true });
+    for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+    worksheet.getRow(row).height = 24;
+    row += 1;
+  });
+
+  row += 1;
+  // 3. Failed SLOs
+  sectionCell(worksheet, row, "FAILED SLOS (TARGET VS. ACTUAL DELTA)", span);
+  row += 1;
+  headerCells(worksheet, row, [
+    "Stage",
+    "SLO ID",
+    "Scope",
+    "Metric",
+    "Op",
+    "Target",
+    "Actual",
+    "Delta",
+    "Note / Description",
+  ]);
+  row += 1;
+  const failedSlos = plans.flatMap((plan) =>
+    plan.run.summary.verdict.slos
+      .filter((slo) => !slo.passed)
+      .map((slo) => ({ stage: plan.label, slo })),
+  );
+  if (failedSlos.length === 0) {
+    put(worksheet, row, 1, "All SLOs passed", undefined, { fill: "FFDCFCE7", color: "FF166534", bold: true });
+    worksheet.mergeCells(row, 1, row, span);
+    for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+    row += 1;
+  } else {
+    failedSlos.forEach(({ stage, slo }, index) => {
+      const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+      put(worksheet, row, 1, stage, undefined, { fill: rowFill });
+      put(worksheet, row, 2, slo.id, undefined, { fill: rowFill, bold: true });
+      put(worksheet, row, 3, slo.scope, undefined, { fill: rowFill });
+      put(worksheet, row, 4, slo.metric, undefined, { fill: rowFill });
+      put(worksheet, row, 5, slo.op, undefined, { fill: rowFill, align: "center" });
+      put(worksheet, row, 6, formatThresholdValue(slo.metric, slo.target), undefined, { fill: rowFill, align: "right" });
+      put(worksheet, row, 7, slo.actual !== null ? formatThresholdValue(slo.metric, slo.actual) : "n/a", undefined, {
+        fill: "FFFEE2E2",
+        color: "FF991B1B",
+        bold: true,
+        align: "right",
+      });
+      put(worksheet, row, 8, sloDeltaText(slo.metric, slo.target, slo.actual), undefined, { fill: rowFill, align: "right" });
+      put(worksheet, row, 9, slo.note ?? slo.description ?? "", undefined, { fill: rowFill, wrap: true });
+      for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+      worksheet.getRow(row).height = 22;
+      row += 1;
+    });
+  }
+
+  row += 1;
+  // 4. Top Slowest Endpoints
+  sectionCell(worksheet, row, "TOP SLOWEST ENDPOINTS (BY P95 / P99)", span);
+  row += 1;
+  headerCells(worksheet, row, [
+    "Stage",
+    "Method",
+    "Endpoint",
+    "Requests",
+    "p95 ms",
+    "p99 ms",
+    "Avg ms",
+    "Step Verdict",
+    "Dominant Timing Phase",
+  ]);
+  row += 1;
+  const slowest = plans
+    .flatMap((plan) => plan.endpoints.map((ep) => ({ stage: plan.label, run: plan.run, ep })))
+    .sort((a, b) => (b.ep.summary.p95 ?? b.ep.summary.p99 ?? 0) - (a.ep.summary.p95 ?? a.ep.summary.p99 ?? 0))
+    .slice(0, 5);
+  if (slowest.length === 0) {
+    put(worksheet, row, 1, "No endpoint data recorded");
+    worksheet.mergeCells(row, 1, row, span);
+    row += 1;
+  } else {
+    slowest.forEach(({ stage, run, ep }, index) => {
+      const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+      const timing = classifyTimingBottleneck(ep.summary.timing);
+      put(worksheet, row, 1, stage, undefined, { fill: rowFill });
+      put(worksheet, row, 2, ep.meta?.method ?? "—", undefined, { fill: rowFill });
+      put(worksheet, row, 3, redactSecrets(ep.meta?.path ?? ep.stepId), undefined, { fill: rowFill });
+      put(worksheet, row, 4, ep.summary.requests, INT, { fill: rowFill, align: "right" });
+      put(worksheet, row, 5, ep.summary.p95, MS, { fill: rowFill, align: "right", bold: true });
+      put(worksheet, row, 6, ep.summary.p99, MS, { fill: rowFill, align: "right" });
+      put(worksheet, row, 7, ep.summary.avg, MS, { fill: rowFill, align: "right" });
+      put(worksheet, row, 8, stepVerdict(run, ep.stepId), undefined, { fill: rowFill, align: "center" });
+      put(worksheet, row, 9, `${timing.label} (${timing.detail})`, undefined, { fill: rowFill, wrap: true });
+      for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+      worksheet.getRow(row).height = 22;
+      row += 1;
+    });
+  }
+
+  row += 1;
+  // 5. Top Highest-Failure Endpoints
+  sectionCell(worksheet, row, "TOP HIGHEST-FAILURE ENDPOINTS", span);
+  row += 1;
+  headerCells(worksheet, row, [
+    "Stage",
+    "Method",
+    "Endpoint",
+    "Requests",
+    "Failures",
+    "Failure %",
+    "Timeouts",
+    "Step Verdict",
+    "Failure Breakdown",
+  ]);
+  row += 1;
+  const failing = plans
+    .flatMap((plan) => plan.endpoints.filter((ep) => ep.summary.failures > 0).map((ep) => ({ stage: plan.label, run: plan.run, ep })))
+    .sort((a, b) => b.ep.failureRate - a.ep.failureRate || b.ep.summary.failures - a.ep.summary.failures)
+    .slice(0, 5);
+  if (failing.length === 0) {
+    put(worksheet, row, 1, "No endpoint failures recorded", undefined, { fill: "FFDCFCE7", color: "FF166534", bold: true });
+    worksheet.mergeCells(row, 1, row, span);
+    for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+    row += 1;
+  } else {
+    failing.forEach(({ stage, run, ep }, index) => {
+      const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+      const palette = severity(ep.summary.failures, ep.failureRate);
+      put(worksheet, row, 1, stage, undefined, { fill: rowFill });
+      put(worksheet, row, 2, ep.meta?.method ?? "—", undefined, { fill: rowFill });
+      put(worksheet, row, 3, redactSecrets(ep.meta?.path ?? ep.stepId), undefined, { fill: rowFill });
+      put(worksheet, row, 4, ep.summary.requests, INT, { fill: rowFill, align: "right" });
+      put(worksheet, row, 5, ep.summary.failures, INT, { fill: palette.bg, color: palette.fg, bold: true, align: "right" });
+      put(worksheet, row, 6, ep.failureRate, PCT, { fill: palette.bg, color: palette.fg, bold: true, align: "right" });
+      put(worksheet, row, 7, ep.summary.timeouts, INT, { fill: rowFill, align: "right" });
+      put(worksheet, row, 8, stepVerdict(run, ep.stepId), undefined, { fill: rowFill, align: "center" });
+      put(worksheet, row, 9, failureBreakdown(ep.failureBuckets), undefined, { fill: rowFill, wrap: true });
+      for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
+      worksheet.getRow(row).height = 26;
+      row += 1;
+    });
+  }
+
+  setWidths(worksheet, [16, 18, 30, 16, 14, 16, 16, 18, 46]);
+  worksheet.views = [{ state: "frozen", ySplit: 2 }];
+}
+
+function buildTimingPayloadSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+  const worksheet = workbook.addWorksheet("Timing & Payload");
+  const span = 19;
+  bannerCell(worksheet, 1, "API Benchmark — Endpoint Timing Breakdowns & Payload Sizes", span);
+  subtitleCell(worksheet, 2, "Average k6 timing phases (blocked, connecting, TLS, sending, waiting/TTFB, receiving), tail stats, and payload sizes", span);
+  worksheet.getRow(3).height = 8;
+
+  const headerRow = 4;
+  headerCells(worksheet, headerRow, [
+    "Stage",
+    "Method",
+    "Endpoint",
+    "Step Verdict",
+    "Requests",
+    "Timeouts",
+    "Avg ms",
+    "p90 ms",
+    "p95 ms",
+    "Max ms",
+    "Blocked ms",
+    "Connect ms",
+    "TLS ms",
+    "Send ms",
+    "Wait (TTFB) ms",
+    "Receive ms",
+    "Avg Req Size",
+    "Avg Resp Size",
+    "Timing Bottleneck",
+  ]);
+
+  let row = headerRow + 1;
+  let written = 0;
+  runs.forEach((run, index) => {
+    const label = labels[index];
+    for (const ep of endpointRows(run)) {
+      const s = ep.summary;
+      const t = s.timing;
+      const timing = classifyTimingBottleneck(t);
+      const rowFill = written % 2 === 1 ? ZEBRA : WHITE;
+      const verdict = stepVerdict(run, ep.stepId);
+      const values: Array<[Scalar, string | undefined, "left" | "right" | "center"]> = [
+        [label, undefined, "left"],
+        [ep.meta?.method ?? "—", undefined, "left"],
+        [redactSecrets(ep.meta?.path ?? ep.stepId), undefined, "left"],
+        [verdict, undefined, "center"],
+        [s.requests, INT, "right"],
+        [s.timeouts, INT, "right"],
+        [s.avg, MS, "right"],
+        [s.p90, MS, "right"],
+        [s.p95, MS, "right"],
+        [s.max, MS, "right"],
+        [t.blocked ?? null, MS, "right"],
+        [t.connecting ?? null, MS, "right"],
+        [t.tls ?? null, MS, "right"],
+        [t.sending ?? null, MS, "right"],
+        [t.waiting ?? null, MS, "right"],
+        [t.receiving ?? null, MS, "right"],
+        [s.requestSizeAvg, BYTES, "right"],
+        [s.responseSizeAvg, BYTES, "right"],
+        [`${timing.label} (${timing.detail})`, undefined, "left"],
+      ];
+      values.forEach(([value, numFmt, align], valueIndex) => {
+        const cell = put(worksheet, row, valueIndex + 1, value, numFmt, { fill: rowFill, align });
+        border(cell);
+        if (valueIndex === 3 && (verdict === "PASS" || verdict === "FAIL")) {
+          cell.fill = fill(verdict === "PASS" ? "FFDCFCE7" : "FFFEE2E2");
+          cell.font = { bold: true, color: { argb: verdict === "PASS" ? "FF166534" : "FF991B1B" } };
+        }
+      });
+      worksheet.getRow(row).height = 22;
+      row += 1;
+      written += 1;
+    }
+  });
+
+  if (written > 0) {
+    worksheet.autoFilter = `A${headerRow}:S${row - 1}`;
+  }
+  setWidths(worksheet, [16, 10, 34, 13, 12, 11, 13, 13, 13, 13, 13, 13, 13, 13, 15, 13, 14, 14, 38]);
+  worksheet.views = [{ state: "frozen", ySplit: headerRow }];
+}
+
 /**
- * Builds the detailed benchmark workbook: a plan comparison sheet plus one
- * report-style sheet per run, with native charts. Raw is opt-in only.
+ * Builds the detailed benchmark workbook: a plan comparison sheet, one
+ * report-style sheet per run with native charts, plus Diagnostics,
+ * Timing & Payload, SLO verdict, Errors, Timeline, and optional Raw.
  */
 export async function buildDetailedWorkbook(
   runs: ExportRunData[],
@@ -892,7 +1318,14 @@ export async function buildDetailedWorkbook(
   workbook.title = "kaiju benchmark export";
   workbook.created = new Date();
 
-  const used = new Set<string>(["plan comparison"]);
+  const used = new Set<string>([
+    "plan comparison",
+    "diagnostics",
+    "timing & payload",
+    "slo verdict",
+    "errors",
+    "timeline",
+  ]);
   if (options.includeRaw) used.add("raw");
 
   const labels = runs.map((run, index) => stageLabel(run, index));
@@ -904,6 +1337,12 @@ export async function buildDetailedWorkbook(
     const chart = buildDetailedStageSheet(workbook, runs[index], labels[index], sheetName);
     if (chart) charts.push(chart);
   }
+
+  buildDiagnosticsSheet(workbook, runs, labels);
+  buildTimingPayloadSheet(workbook, runs, labels);
+  buildSloSheet(workbook, runs, labels);
+  buildErrorsSheet(workbook, runs, labels, { includeSignatures: true });
+  buildTimelineSheet(workbook, runs, labels);
 
   if (options.includeRaw) {
     const limit = Math.max(0, Math.floor(options.rawLimit ?? 5000));

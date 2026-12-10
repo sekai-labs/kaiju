@@ -69,6 +69,7 @@ export function AdminPage() {
   );
   const providers = useResource((signal) => api.listAuthProviders(signal), []);
   const settings = useResource((signal) => api.getSettings(signal), []);
+  const systemSettings = useResource((signal) => api.getAdminSystem(signal), []);
   const teamMembers = useResource(
     (signal) => (project?.id ? api.listProjectMembers(project.id, signal) : Promise.resolve({ items: [] })),
     [project?.id],
@@ -110,6 +111,12 @@ export function AdminPage() {
   const [maxVus, setMaxVus] = useState(500);
   const [maxDuration, setMaxDuration] = useState(3600);
   const [maxRate, setMaxRate] = useState(1000);
+  const [allowRegistration, setAllowRegistration] = useState(false);
+
+  useEffect(() => {
+    if (!systemSettings.data) return;
+    setAllowRegistration(systemSettings.data.allowRegistration);
+  }, [systemSettings.data]);
 
   useEffect(() => {
     if (!settings.data) return;
@@ -232,6 +239,7 @@ export function AdminPage() {
   async function saveConfig() {
     setBusy(true);
     setActionError(null);
+    setInfo("");
     try {
       await api.updateSettings({ killSwitch, approvalVuThreshold: approvalThreshold, allowlistEnforced });
       await api.updateProject({
@@ -240,8 +248,10 @@ export function AdminPage() {
         maxDurationSeconds: maxDuration,
         maxRatePerSecond: maxRate,
       });
+      await api.updateAdminSystem({ allowRegistration });
       setInfo("Root configuration saved.");
       settings.reload();
+      systemSettings.reload();
       overview.reload();
     } catch (cause) {
       setActionError(cause);
@@ -822,7 +832,10 @@ export function AdminPage() {
           {section === "config" && (
             <Panel title="Root configuration" subtitle="Guardrails and limits apply to every plan, suite and campaign in this project.">
               {settings.error !== null && <ErrorState error={settings.error} onRetry={settings.reload} />}
-              {settings.loading && !settings.data ? (
+              {systemSettings.error !== null && (
+                <ErrorState error={systemSettings.error} onRetry={systemSettings.reload} />
+              )}
+              {(settings.loading && !settings.data) || (systemSettings.loading && !systemSettings.data) ? (
                 <LoadingBlock rows={5} />
               ) : (
                 <div className="settings-form">
@@ -843,6 +856,16 @@ export function AdminPage() {
                       <Checkbox label="Enforced" checked={allowlistEnforced} onChange={setAllowlistEnforced} />
                     </Field>
                   </div>
+                  <Field
+                    label="Account registration"
+                    hint="When disabled, the Create account toggle on /login is hidden and self-registration is blocked."
+                  >
+                    <Checkbox
+                      label="Allow account registration on login"
+                      checked={allowRegistration}
+                      onChange={setAllowRegistration}
+                    />
+                  </Field>
                   <div className="form-grid form-grid-4">
                     <Field label="Project name" htmlFor="admin-project-name">
                       <Input id="admin-project-name" value={projectName} onChange={(event) => setProjectName(event.target.value)} />

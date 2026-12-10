@@ -7,6 +7,7 @@ import {
   detectAuthProfile,
   importOpenApi,
   normalizeLooseSpec,
+  safeFetch,
   sampleBodyFromSchema,
   type OpenApiCatalog,
   type OpenApiEndpoint,
@@ -822,5 +823,50 @@ describe("catalogDiff", () => {
 
     expect(catalogDiff(previous, schemaChange).changed).toEqual(["post-x"]);
     expect(catalogDiff(previous, parameterChange).changed).toEqual(["post-x"]);
+  });
+});
+
+describe("safeFetch", () => {
+  it("rejects loopback and cloud metadata targets", async () => {
+    await expect(safeFetch("http://127.0.0.1:1/")).rejects.toThrow(/blocked/);
+    await expect(safeFetch("http://169.254.169.254/latest/meta-data/")).rejects.toThrow(/blocked/);
+  });
+
+  it("fetches allowed private hosts but re-validates redirects", async () => {
+    const server = createServer((request, response) => {
+      if (request.url === "/redirect") {
+        response.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+        response.end();
+        return;
+      }
+      if (request.url === "/redirect-cross") {
+        const address = server.address() as AddressInfo;
+        response.writeHead(307, { location: `http://localhost:${address.port}/ok` });
+        response.end();
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end('{"ok":true}');
+    });
+    const listening = Promise.withResolvers<void>();
+    server.once("error", listening.reject);
+    server.listen(0, "127.0.0.1", () => listening.resolve());
+    await listening.promise;
+    const address = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const response = await safeFetch(base, {}, { allowPrivateHosts: true });
+      expect(await response.json()).toEqual({ ok: true });
+      await expect(safeFetch(`${base}/redirect`, {}, { allowPrivateHosts: true })).rejects.toThrow(
+        /blocked/,
+      );
+      await expect(
+        safeFetch(`${base}/redirect-cross`, { method: "POST", body: "client_secret=x" }, { allowPrivateHosts: true }),
+      ).rejects.toThrow(/cross-origin/);
+    } finally {
+      const stopped = Promise.withResolvers<void>();
+      server.close(() => stopped.resolve());
+      await stopped.promise;
+    }
   });
 });

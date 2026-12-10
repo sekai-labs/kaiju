@@ -27,7 +27,7 @@ server-side only; there are no public `VITE_*` API URLs. Use `http://localhost:4
 and `http://api:4000` for the compose `web` service. The MCP page shows
 `window.location.origin + "/mcp"`.
 
-Local admin account:
+Local development seed only (production requires `KAIJU_SEED_PASSWORD`):
 
 ```text
 email:    admin@kaiju.local
@@ -423,7 +423,7 @@ the dev API is `:4000`):
 ```bash
 JWT=$(curl -s -X POST http://localhost:8080/api/auth/login \
   -H 'content-type: application/json' \
-  -d '{"email":"admin@kaiju.local","password":"kaiju-admin"}' | jq -r .token)
+  -d "{\"email\":\"admin@kaiju.local\",\"password\":\"$KAIJU_SEED_PASSWORD\"}" | jq -r .token)
 curl -s -X POST http://localhost:8080/api/tokens \
   -H "authorization: Bearer $JWT" \
   -H 'content-type: application/json' \

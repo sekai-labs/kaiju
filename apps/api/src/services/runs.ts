@@ -11,7 +11,7 @@ import {
 import { audit } from "../audit.js";
 import { decryptJson, encryptJson } from "../crypto.js";
 import { many, one, query, withTransaction } from "../db.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest, forbidden, notFound } from "../errors.js";
 import { loadAgentSamples, loadWindows } from "../ingest.js";
 import {
   environmentToDto,
@@ -20,7 +20,13 @@ import {
 } from "./environments.js";
 import { loadDataSheetDatasets } from "./data-sheets.js";
 import { enforceGuardrails, loadGuardrails, planVuDemand } from "./guardrails.js";
-import { computeAndStoreSummary, getComparison, getRunRow, getStoredSummary } from "../summaries.js";
+import {
+  computeAndStoreSummary,
+  computeLiveSummary,
+  getComparison,
+  getRunRow,
+  getStoredSummary,
+} from "../summaries.js";
 import {
   runToDto,
   type RunDetail,
@@ -460,12 +466,16 @@ export async function claimNextRun(projectId: string, agentId: string): Promise<
       client,
     );
     if (!row) return null;
-    await query(
-      `update runs set status = 'running', started_at = coalesce(started_at, now()), updated_at = now()
+    const started = await query(
+      `update runs set status = 'running', started_at = coalesce(started_at, now()), updated_at = now(),
+              verdict = null, summary_computed_at = null
        where id = $1 and status = 'queued'`,
       [row.run_id],
       client,
     );
+    if ((started.rowCount ?? 0) > 0) {
+      await query("delete from run_summaries where run_id = $1", [row.run_id], client);
+    }
     return row;
   });
 
@@ -489,11 +499,15 @@ export async function claimNextRun(projectId: string, agentId: string): Promise<
     if (!match) return null;
     const claimed = await client.query<RunRow>(
       `update runs set status = 'running', agent_id = $2,
-              started_at = coalesce(started_at, now()), updated_at = now()
+              started_at = coalesce(started_at, now()), updated_at = now(),
+              verdict = null, summary_computed_at = null
        where id = $1
        returning *`,
       [match.id, agentId],
     );
+    if (claimed.rows[0]) {
+      await client.query("delete from run_summaries where run_id = $1", [match.id]);
+    }
     return claimed.rows[0] ?? null;
   });
   return run ? { run, shard: null } : null;
@@ -678,6 +692,9 @@ export async function completeRun(
 ): Promise<{ run: RunDto; summary: RunSummary }> {
   const run = await getRunRow(runId, projectId);
   await attachRunShards(run);
+  if ((run.shards ?? []).length === 0 && agentId && run.agent_id !== agentId) {
+    throw forbidden("Agent is not assigned to this run");
+  }
   if (TERMINAL_STATUSES[run.status]) {
     const existing = await getStoredSummary(runId);
     if (existing) return { run: runToDto(run), summary: existing };
@@ -743,9 +760,14 @@ export async function getRunDetail(
 ): Promise<RunDetail> {
   const run = await getRunRow(runId, projectId);
   await attachRunShards(run);
-  let summary = await getStoredSummary(runId);
-  if (!summary && run.status !== "pending" && run.status !== "queued" && run.status !== "running") {
-    summary = await computeAndStoreSummary(runId);
+  const active = run.status === "pending" || run.status === "queued" || run.status === "running";
+  let summary: RunSummary | null;
+  if (active) {
+    const live = await computeLiveSummary(runId);
+    summary = live.overall.requests > 0 ? live : null;
+  } else {
+    summary = await getStoredSummary(runId);
+    if (!summary) summary = await computeAndStoreSummary(runId);
   }
   const comparison = summary ? await getComparison(runId, projectId, options.baselineRunId) : null;
   const annotations = await many<{

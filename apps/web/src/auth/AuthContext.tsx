@@ -9,6 +9,7 @@ interface AuthContextValue {
   user: User | null;
   project: ProjectSummary | null;
   login: (email: string, password: string) => Promise<{ requiresTotp: true; challengeToken: string } | { requiresTotp: false }>;
+  register: (email: string, password: string, displayName?: string) => Promise<void>;
   verifyTotp: (challengeToken: string, code: string) => Promise<void>;
   loginWithToken: (token: string) => Promise<void>;
   switchProject: (projectId: string) => Promise<void>;
@@ -100,6 +101,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { requiresTotp: false as const };
   }, [completeSession]);
 
+  const register = useCallback(async (email: string, password: string, displayName?: string) => {
+    const response = await api.register({
+      email,
+      password,
+      ...(displayName?.trim() ? { displayName: displayName.trim() } : {}),
+    });
+    await completeSession(response.token, response.user);
+  }, [completeSession]);
+
   const verifyTotp = useCallback(async (challengeToken: string, code: string) => {
     const response = await api.verifyTotpLogin(challengeToken, code);
     await completeSession(response.token, response.user);
@@ -125,8 +135,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [completeSession]);
 
   const value = useMemo(
-    () => ({ status, user, project, login, verifyTotp, loginWithToken, switchProject, refreshUser, logout }),
-    [status, user, project, login, verifyTotp, loginWithToken, switchProject, refreshUser, logout],
+    () => ({ status, user, project, login, register, verifyTotp, loginWithToken, switchProject, refreshUser, logout }),
+    [status, user, project, login, register, verifyTotp, loginWithToken, switchProject, refreshUser, logout],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

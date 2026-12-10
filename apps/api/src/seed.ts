@@ -10,10 +10,14 @@ import { ingestAgentSamples, ingestBatch } from "./ingest.js";
 import { completeRun, createRun } from "./services/runs.js";
 import type { RunDto } from "./types.js";
 
+const SEED_IS_PRODUCTION = (process.env.NODE_ENV ?? "development") === "production";
 const ADMIN_EMAIL = process.env.KAIJU_SEED_EMAIL ?? "admin@kaiju.local";
-const ADMIN_PASSWORD = process.env.KAIJU_SEED_PASSWORD ?? "kaiju-admin";
-const AGENT_TOKEN = process.env.KAIJU_SEED_AGENT_TOKEN ?? "agent_dev_kaiju_demo_agent_token";
+const ADMIN_PASSWORD = process.env.KAIJU_SEED_PASSWORD ?? (SEED_IS_PRODUCTION ? "" : "kaiju-admin");
+const AGENT_TOKEN = process.env.KAIJU_SEED_AGENT_TOKEN ?? (SEED_IS_PRODUCTION ? "" : "agent_dev_kaiju_demo_agent_token");
 const SAMPLE_BASE_URL = process.env.KAIJU_SEED_BASE_URL ?? "http://localhost:4100";
+if (SEED_IS_PRODUCTION && (!ADMIN_PASSWORD || !AGENT_TOKEN)) {
+  throw new Error("KAIJU_SEED_PASSWORD and KAIJU_SEED_AGENT_TOKEN are required in production");
+}
 
 interface RunScenario {
   label: string;

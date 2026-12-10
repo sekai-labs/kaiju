@@ -238,7 +238,10 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
     );
     if (!project) throw notFound("Project not found");
 
-    const user = await one<{ id: string; email: string }>("select id, email from users where id = $1", [auth.userId]);
+    const user = await one<{ id: string; email: string; token_version: number }>(
+      "select id, email, token_version from users where id = $1",
+      [auth.userId],
+    );
     if (!user) throw notFound("User not found");
 
     const token = signJwt({
@@ -246,6 +249,7 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
       projectId: project.id,
       role: membership.role,
       email: user.email,
+      tokenVersion: user.token_version,
     });
 
     return {
@@ -422,6 +426,10 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
 
     await one(
       "delete from project_memberships where project_id = $1 and user_id = $2 returning id",
+      [id, userId],
+    );
+    await one(
+      "update api_tokens set revoked_at = now() where project_id = $1 and user_id = $2 and revoked_at is null returning id",
       [id, userId],
     );
 

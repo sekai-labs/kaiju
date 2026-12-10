@@ -177,7 +177,7 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
     await send();
   });
 
-  app.post("/api/agents/register", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request, reply) => {
+  app.post("/api/agents/register", { preHandler: [authenticate, requireRole("admin")] }, async (request, reply) => {
     const body = parseBody(registerSchema, request.body);
     const token = generateToken("agent");
     const row = await one<{

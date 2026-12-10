@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: timescale/timescaledb:latest-pg16
+    image: timescale/timescaledb:2.32.2-pg16@sha256:6f3411aa5a369291e3962b5cfc0d17eafb2da95d4f14ee15bdea09c570845f58
     environment:
       POSTGRES_USER: kaiju
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kaiju}
@@ -19,14 +19,18 @@ services:
       dockerfile: docker/api.Dockerfile
     environment:
       DATABASE_URL: postgres://kaiju:${POSTGRES_PASSWORD:-kaiju}@postgres:5432/kaiju
-      KAIJU_JWT_SECRET: ${KAIJU_JWT_SECRET:-local-compose-jwt-secret-change-me}
-      KAIJU_SECRET: ${KAIJU_SECRET:-local-compose-encryption-secret-change-me}
+      KAIJU_JWT_SECRET: ${KAIJU_JWT_SECRET:?KAIJU_JWT_SECRET is required}
+      KAIJU_SECRET: ${KAIJU_SECRET:?KAIJU_SECRET is required}
+      KAIJU_SEED_PASSWORD: ${KAIJU_SEED_PASSWORD:?KAIJU_SEED_PASSWORD is required}
+      KAIJU_SEED_AGENT_TOKEN: ${KAIJU_SEED_AGENT_TOKEN:?KAIJU_SEED_AGENT_TOKEN is required}
       KAIJU_PUBLIC_URL: ${KAIJU_PUBLIC_URL:-http://localhost:8080}
       KAIJU_AGENT_IMAGE: ${KAIJU_AGENT_IMAGE:-}
       KAIJU_DATA_DIR: /data
-      KAIJU_ALLOW_PRIVATE_IMPORT: ${KAIJU_ALLOW_PRIVATE_IMPORT:-1}
+      KAIJU_ALLOW_PRIVATE_IMPORT: ${KAIJU_ALLOW_PRIVATE_IMPORT:-0}
       KAIJU_AUTO_MIGRATE: "1"
       KAIJU_SEED_BASE_URL: http://sample-api:4100
+      KAIJU_IN_DOCKER: "1"
+      KAIJU_API_DOCS: "0"
       NODE_ENV: production
     volumes:
       - kaiju-data:/data
@@ -64,7 +68,7 @@ services:
       dockerfile: docker/agent.Dockerfile
     environment:
       KAIJU_SERVER_URL: http://api:4000
-      KAIJU_AGENT_TOKEN: ${KAIJU_AGENT_TOKEN:-agent_dev_kaiju_demo_agent_token}
+      KAIJU_AGENT_TOKEN: ${KAIJU_AGENT_TOKEN:-${KAIJU_SEED_AGENT_TOKEN:?KAIJU_SEED_AGENT_TOKEN is required}}
       KAIJU_AGENT_NAME: ${KAIJU_AGENT_NAME:-compose-agent}
       KAIJU_AGENT_REGION: ${KAIJU_AGENT_REGION:-local}
       KAIJU_AGENT_MAX_VUS: ${KAIJU_AGENT_MAX_VUS:-500}

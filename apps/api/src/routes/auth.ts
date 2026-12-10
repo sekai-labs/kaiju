@@ -14,8 +14,10 @@ import {
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from "../totp.js";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
-import { many, one } from "../db.js";
+import { isRegistrationAllowed } from "../system-settings.js";
+import { many, one, withTransaction } from "../db.js";
 import { badRequest, conflict, forbidden, notFound, parseBody, unauthorized } from "../errors.js";
+import { enforceRateLimit } from "../services/rate-limit.js";
 import { registerOAuthRoutes } from "./oauth.js";
 
 const registerSchema = z.object({
@@ -64,6 +66,37 @@ interface UserRow {
   totp_secret_encrypted: string | null;
   totp_enabled: boolean;
   totp_verified_at: Date | null;
+  token_version: number;
+}
+
+function slugify(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return base || "project";
+}
+
+async function resolveLoginProject(user: UserRow): Promise<{ projectId: string; role: string } | null> {
+  if (user.project_id) {
+    const primary = await one<{ project_id: string; role: string }>(
+      "select project_id, role from project_memberships where project_id = $1 and user_id = $2",
+      [user.project_id, user.id],
+    );
+    if (primary) return { projectId: primary.project_id, role: primary.role };
+  }
+
+  const firstMembership = await one<{ project_id: string; role: string }>(
+    "select project_id, role from project_memberships where user_id = $1 order by created_at asc limit 1",
+    [user.id],
+  );
+  if (firstMembership) return { projectId: firstMembership.project_id, role: firstMembership.role };
+
+  if (user.project_id) {
+    return { projectId: user.project_id, role: user.role };
+  }
+  return null;
 }
 
 function userDto(user: UserRow) {
@@ -80,51 +113,101 @@ function userDto(user: UserRow) {
 
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/auth/register", async (request, reply) => {
+    if (!(await isRegistrationAllowed())) throw forbidden("Registration is disabled");
+    enforceRateLimit(request.ip, "auth.register", 5, 60 * 60_000);
     const body = parseBody(registerSchema, request.body);
-    const existing = await one("select id from users where email = $1", [body.email.toLowerCase()]);
+    const email = body.email.toLowerCase();
+    const existing = await one("select id from users where email = $1", [email]);
     if (existing) throw conflict("Email is already registered");
-    const project = await one<{ id: string }>("select id from projects order by created_at asc limit 1");
-    if (!project) throw conflict("No project exists. Run the seed script first.");
-    const count = await one<{ count: string }>("select count(*)::text as count from users");
-    const isFirst = Number(count?.count ?? 0) === 0;
-    const user = await one<UserRow>(
-      `insert into users (project_id, email, password_hash, display_name, role)
-       values ($1,$2,$3,$4,$5) returning *`,
-      [
-        project.id,
-        body.email.toLowerCase(),
-        hashPassword(body.password),
-        body.displayName ?? null,
-        isFirst ? "admin" : "member",
-      ],
-    );
-    if (!user) throw new Error("Failed to create user");
-    await one(
-      "insert into project_memberships (project_id, user_id, role) values ($1, $2, $3) on conflict do nothing",
-      [project.id, user.id, user.role],
-    );
-    const token = signJwt({ sub: user.id, projectId: project.id, role: user.role, email: user.email });
+
+    const trimmedDisplayName = body.displayName?.trim();
+    const localPart = email.split("@")[0] || "My";
+    const baseName = trimmedDisplayName || localPart;
+    const projectName = `${baseName}'s Project`;
+    const baseSlug = slugify(projectName);
+
+    const { project, user } = await withTransaction(async (client) => {
+      let slug = baseSlug;
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const candidate = attempt === 0 ? baseSlug : `${baseSlug}-${attempt + 1}`;
+        const dup = await client.query("select id from projects where slug = $1", [candidate]);
+        if ((dup.rowCount ?? 0) === 0) {
+          slug = candidate;
+          break;
+        }
+        if (attempt === 9) {
+          slug = `${baseSlug}-${Date.now().toString(36)}`;
+        }
+      }
+
+      const projectResult = await client.query<{ id: string; name: string; slug: string }>(
+        `insert into projects (name, slug)
+         values ($1, $2)
+         returning id, name, slug`,
+        [projectName, slug],
+      );
+      const createdProject = projectResult.rows[0];
+      if (!createdProject) throw new Error("Failed to create project");
+
+      await client.query("insert into settings (project_id) values ($1) on conflict do nothing", [
+        createdProject.id,
+      ]);
+
+      const userResult = await client.query<UserRow>(
+        `insert into users (project_id, email, password_hash, display_name, role)
+         values ($1, $2, $3, $4, 'admin')
+         returning *`,
+        [createdProject.id, email, hashPassword(body.password), trimmedDisplayName || null],
+      );
+      const createdUser = userResult.rows[0];
+      if (!createdUser) throw new Error("Failed to create user");
+
+      await client.query(
+        `insert into project_memberships (project_id, user_id, role)
+         values ($1, $2, 'admin')
+         on conflict (project_id, user_id) do update set role = 'admin'`,
+        [createdProject.id, createdUser.id],
+      );
+
+      return { project: createdProject, user: createdUser };
+    });
+
+    const token = signJwt({
+      sub: user.id,
+      projectId: project.id,
+      role: "admin",
+      email: user.email,
+      tokenVersion: user.token_version,
+    });
     reply.code(201);
-    return { user: userDto(user), token };
+    return {
+      user: userDto(user),
+      token,
+      project: { id: project.id, name: project.name, slug: project.slug, role: "admin" },
+    };
   });
 
   app.post("/api/auth/login", async (request, reply) => {
     const body = parseBody(loginSchema, request.body);
+    enforceRateLimit(request.ip, "auth.login.ip", 30, 60_000);
+    enforceRateLimit(request.ip, "auth.login", 10, 60_000, body.email.toLowerCase());
     const user = await one<UserRow>("select * from users where email = $1", [body.email.toLowerCase()]);
     if (!user || !verifyPassword(body.password, user.password_hash)) {
       reply.code(401);
       throw unauthorized("Invalid email or password");
     }
-    if (!user.project_id) throw unauthorized("User has no project");
+    const activeProject = await resolveLoginProject(user);
+    if (!activeProject) throw unauthorized("User has no project");
     if (user.totp_enabled) {
       const secret = user.totp_secret_encrypted ? decryptText(user.totp_secret_encrypted) : "";
       if (!body.totpCode) {
         const challengeToken = signJwt(
           {
             sub: user.id,
-            projectId: user.project_id,
-            role: user.role,
+            projectId: activeProject.projectId,
+            role: activeProject.role,
             email: user.email,
+            tokenVersion: user.token_version,
             purpose: "totp",
           },
           300,
@@ -138,24 +221,32 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     await one("update users set last_login_at = now() where id = $1", [user.id]);
     const token = signJwt({
       sub: user.id,
-      projectId: user.project_id,
-      role: user.role,
+      projectId: activeProject.projectId,
+      role: activeProject.role,
       email: user.email,
+      tokenVersion: user.token_version,
     });
-    return { user: userDto(user), token };
+    return {
+      user: { ...userDto(user), projectId: activeProject.projectId, role: activeProject.role },
+      token,
+    };
   });
 
   app.post("/api/auth/totp/verify", async (request) => {
     const body = parseBody(totpVerifySchema, request.body);
+    enforceRateLimit(request.ip, "auth.totp.verify", 10, 60_000);
     const payload = verifyJwt(body.challengeToken);
     if (!payload || payload.purpose !== "totp") {
       throw unauthorized("Two-factor challenge expired or invalid. Sign in again.");
     }
-    const user = await one<UserRow>(
-      "select * from users where id = $1 and project_id = $2",
-      [payload.sub, payload.projectId],
+    const user = await one<UserRow>("select * from users where id = $1", [payload.sub]);
+    if (!user) throw unauthorized("User no longer exists in this project");
+    const membership = await one<{ role: string }>(
+      "select role from project_memberships where project_id = $1 and user_id = $2",
+      [payload.projectId, user.id],
     );
-    if (!user || !user.project_id) throw unauthorized("User no longer exists in this project");
+    const effectiveRole = membership?.role ?? (user.project_id === payload.projectId ? user.role : null);
+    if (!effectiveRole) throw unauthorized("User no longer exists in this project");
     if (!user.totp_enabled || !user.totp_secret_encrypted) {
       throw badRequest("Two-factor authentication is not enabled for this account");
     }
@@ -165,7 +256,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     }
     await one("update users set last_login_at = now() where id = $1", [user.id]);
     await audit({
-      projectId: user.project_id,
+      projectId: payload.projectId,
       userId: user.id,
       action: "user.totp_verified",
       targetType: "user",
@@ -174,11 +265,15 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     });
     const token = signJwt({
       sub: user.id,
-      projectId: user.project_id,
-      role: user.role,
+      projectId: payload.projectId,
+      role: effectiveRole,
       email: user.email,
+      tokenVersion: user.token_version,
     });
-    return { user: userDto(user), token };
+    return {
+      user: { ...userDto(user), projectId: payload.projectId, role: effectiveRole },
+      token,
+    };
   });
 
   app.get("/api/me", { preHandler: authenticate }, async (request) => {
@@ -194,7 +289,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       "select id, name, slug from projects where id = $1",
       [request.auth.projectId],
     );
-    return { user: { ...userDto(user), role: request.auth.role }, project };
+    return { user: { ...userDto(user), projectId: request.auth.projectId, role: request.auth.role }, project };
   });
 
   app.patch("/api/me/profile", { preHandler: authenticate }, async (request) => {
@@ -251,17 +346,20 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    await one("update users set password_hash = $2 where id = $1", [user.id, hashPassword(body.newPassword)]);
+    await one(
+      "update users set password_hash = $2, token_version = token_version + 1 where id = $1",
+      [user.id, hashPassword(body.newPassword)],
+    );
     await audit({
       projectId: request.auth.projectId,
       userId: request.auth.userId,
       action: hasExistingPassword ? "user.password_changed" : "user.password_set",
       targetType: "user",
       targetId: user.id,
-      detail: { sessionsRevoked: false },
+      detail: { sessionsRevoked: true },
       ip: request.ip,
     });
-    return { ok: true, sessionsRevoked: false, hasPassword: true };
+    return { ok: true, sessionsRevoked: true, hasPassword: true };
   });
 
   app.get("/api/me/auth-methods", { preHandler: authenticate }, async (request) => {
@@ -285,10 +383,10 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       [user.id],
     );
 
-    const availableProviders = user.project_id
+    const availableProviders = request.auth.projectId
       ? await many<{ id: string; name: string; type: string }>(
           "select id, name, type from auth_providers where project_id = $1 and enabled = true order by created_at asc",
-          [user.project_id],
+          [request.auth.projectId],
         )
       : [];
 

@@ -246,7 +246,11 @@ export async function advanceSuiteForRun(runId: string): Promise<void> {
         [suiteRun.id],
       );
       if (next) {
-        await query("update runs set status = 'queued', updated_at = now() where id = $1", [next.id]);
+        await query(
+          "update runs set status = 'queued', verdict = null, summary_computed_at = null, updated_at = now() where id = $1",
+          [next.id],
+        );
+        await query("delete from run_summaries where run_id = $1", [next.id]);
       }
     }
   }

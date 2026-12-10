@@ -1,11 +1,14 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import staticPlugin from "@fastify/static";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.js";
 import { pool } from "./db.js";
 import { HttpError } from "./errors.js";
+import { isRegistrationAllowed } from "./system-settings.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerPlanRoutes } from "./routes/plans.js";
 import { registerEnvironmentRoutes } from "./routes/environments.js";
@@ -38,6 +41,35 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     origin: process.env.KAIJU_CORS_ORIGIN ?? true,
     credentials: true,
   });
+
+  if (config.enableApiDocs) {
+    await app.register(swagger, {
+      openapi: {
+        openapi: "3.0.3",
+        info: {
+          title: "Kaiju API",
+          description: "Release the kaiju on your API.",
+          version: "0.2.0",
+        },
+        components: {
+          securitySchemes: {
+            bearerAuth: {
+              type: "http",
+              scheme: "bearer",
+              bearerFormat: "JWT",
+            },
+          },
+        },
+      },
+    });
+    await app.register(swaggerUi, {
+      routePrefix: "/api/docs",
+      uiConfig: {
+        docExpansion: "list",
+        deepLinking: false,
+      },
+    });
+  }
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
@@ -79,7 +111,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     name: "kaiju",
     tagline: "Release the kaiju on your API.",
     version: "0.2.0",
-    docs: "/api/plans/schema",
+    docs: config.enableApiDocs ? "/api/docs" : null,
+    apiDocsEnabled: config.enableApiDocs,
+    allowRegistration: await isRegistrationAllowed(),
   }));
 
   await registerAuthRoutes(app);

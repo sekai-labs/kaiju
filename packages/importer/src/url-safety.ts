@@ -1,4 +1,6 @@
 import { lookup } from "node:dns/promises";
+import * as http from "node:http";
+import * as https from "node:https";
 import { isIP } from "node:net";
 
 export class ImportError extends Error {
@@ -258,4 +260,248 @@ export async function validateTarget(
   const addresses = await resolveHost(hostname);
   for (const record of addresses) assertPublicAddress(record.address);
   return { url, addresses };
+}
+
+export interface SafeFetchOptions {
+  allowPrivateHosts?: boolean;
+  timeoutMs?: number;
+  maxBytes?: number;
+  maxRedirects?: number;
+}
+
+const SAFE_FETCH_DEFAULTS = {
+  timeoutMs: 15_000,
+  maxBytes: 10 * 1024 * 1024,
+  maxRedirects: 5,
+} as const;
+
+interface SafeHopResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+/**
+ * DNS lookup callback that only returns addresses the guard already validated, pinning the
+ * connection to the checked IPs so a second DNS answer cannot bypass SSRF checks.
+ */
+function pinnedLookup(records: ResolvedAddress[]) {
+  return (
+    _hostname: string,
+    options: { all?: boolean; family?: number } | number,
+    callback: (
+      error: NodeJS.ErrnoException | null,
+      address: string | ResolvedAddress[],
+      family?: number,
+    ) => void,
+  ): void => {
+    const family = typeof options === "number" ? options : options.family;
+    const matching =
+      family === 4 || family === 6 ? records.filter((record) => record.family === family) : records;
+    const candidates = matching.length > 0 ? matching : records;
+    const selected = candidates[0];
+    if (!selected) {
+      callback(Object.assign(new Error("No validated address available"), { code: "ENOTFOUND" }), "");
+      return;
+    }
+    if (typeof options !== "number" && options.all) {
+      callback(null, candidates);
+    } else {
+      callback(null, selected.address, selected.family);
+    }
+  };
+}
+
+function headersToRecord(input: HeadersInit | undefined): Record<string, string> {
+  const record: Record<string, string> = {};
+  if (!input) return record;
+  new Headers(input).forEach((value, key) => {
+    record[key] = value;
+  });
+  return record;
+}
+
+async function requestBodyToBuffer(body: BodyInit | null | undefined): Promise<Buffer | undefined> {
+  if (body === null || body === undefined) return undefined;
+  if (typeof body === "string") return Buffer.from(body);
+  if (body instanceof URLSearchParams) return Buffer.from(body.toString());
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  if (ArrayBuffer.isView(body)) {
+    return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (typeof Blob !== "undefined" && body instanceof Blob) {
+    return Buffer.from(await body.arrayBuffer());
+  }
+  throw new ImportError("Unsupported request body type");
+}
+
+function requestHop(
+  target: ValidatedTarget,
+  method: string,
+  headers: Record<string, string>,
+  body: Buffer | undefined,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<SafeHopResponse> {
+  const { promise, resolve: resolveHop, reject: rejectHop } =
+    Promise.withResolvers<SafeHopResponse>();
+  let settled = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  const fail = (error: unknown): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    rejectHop(
+      error instanceof ImportError ? error : new ImportError(`Request failed: ${String(error)}`, { cause: error }),
+    );
+  };
+  const succeed = (response: SafeHopResponse): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    resolveHop(response);
+  };
+
+  const transport = target.url.protocol === "https:" ? https : http;
+  const hostname = target.url.hostname.replace(/^\[/, "").replace(/\]$/, "");
+  const requestHeaders: Record<string, string> = { ...headers };
+  if (body) requestHeaders["content-length"] = String(body.length);
+  const options: http.RequestOptions & { autoSelectFamily?: boolean } = {
+    protocol: target.url.protocol,
+    hostname,
+    port: target.url.port ? Number(target.url.port) : undefined,
+    path: `${target.url.pathname}${target.url.search}`,
+    method,
+    headers: requestHeaders,
+    autoSelectFamily: true,
+  };
+  if (target.addresses) options.lookup = pinnedLookup(target.addresses) as http.RequestOptions["lookup"];
+
+  const request = transport.request(options, (response) => {
+    const status = response.statusCode ?? 0;
+    const declared = Number(response.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      response.resume();
+      request.destroy();
+      fail(new ImportError(`Response exceeds the ${maxBytes} byte limit`));
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    response.on("data", (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        request.destroy();
+        fail(new ImportError(`Response exceeds the ${maxBytes} byte limit`));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    response.on("end", () => succeed({ status, headers: response.headers, body: Buffer.concat(chunks) }));
+    response.on("error", fail);
+    response.on("aborted", () => fail(new ImportError("Response aborted")));
+  });
+
+  request.on("error", fail);
+  timer = setTimeout(() => {
+    const error = new ImportError(`Request timed out after ${timeoutMs} ms`);
+    request.destroy(error);
+    fail(error);
+  }, timeoutMs);
+  request.end(body);
+
+  return promise;
+}
+
+/**
+ * Fetch an HTTP(S) URL with the same SSRF guard as the importer: every hop resolves and pins
+ * DNS, rejects private/loopback/link-local/metadata addresses, and re-validates redirects.
+ * The default OAuth transport uses this; tests may substitute their own fetch implementation.
+ */
+export async function safeFetch(
+  input: string | URL | Request,
+  init: RequestInit = {},
+  options: SafeFetchOptions = {},
+): Promise<Response> {
+  const request = input instanceof Request ? input : null;
+  let currentUrl = new URL(
+    typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+  );
+  let method = (init.method ?? request?.method ?? "GET").toUpperCase();
+  const headers = headersToRecord(init.headers ?? request?.headers);
+  let body =
+    init.body !== undefined && init.body !== null
+      ? await requestBodyToBuffer(init.body)
+      : request?.body && method !== "GET" && method !== "HEAD"
+        ? Buffer.from(await request.arrayBuffer())
+        : undefined;
+
+  const allowPrivateHosts = options.allowPrivateHosts === true;
+  const timeoutMs = options.timeoutMs ?? SAFE_FETCH_DEFAULTS.timeoutMs;
+  const maxBytes = options.maxBytes ?? SAFE_FETCH_DEFAULTS.maxBytes;
+  const maxRedirects = options.maxRedirects ?? SAFE_FETCH_DEFAULTS.maxRedirects;
+  const deadline = Date.now() + timeoutMs;
+  let redirects = 0;
+  let target = await validateTarget(currentUrl, allowPrivateHosts);
+
+  for (;;) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new ImportError(`Request timed out after ${timeoutMs} ms`);
+
+    const response = await requestHop(target, method, headers, body, remaining, maxBytes);
+    const locationHeader = response.headers.location;
+    const location = Array.isArray(locationHeader) ? locationHeader[0] : locationHeader;
+
+    if (response.status >= 300 && response.status < 400 && location) {
+      if (redirects >= maxRedirects) {
+        throw new ImportError(`Too many redirects (maximum ${maxRedirects})`);
+      }
+      let next: URL;
+      try {
+        next = new URL(location, target.url);
+      } catch {
+        throw new ImportError(`Invalid redirect Location header: ${location}`);
+      }
+      if (target.url.protocol === "https:" && next.protocol === "http:") {
+        throw new ImportError("Refusing redirect from https to http (protocol downgrade)");
+      }
+      const crossOrigin = next.origin !== target.url.origin;
+      if (
+        crossOrigin &&
+        (body !== undefined ||
+          headers.authorization ||
+          headers.cookie ||
+          headers["proxy-authorization"])
+      ) {
+        throw new ImportError("Refusing cross-origin redirect for a request carrying credentials or a body");
+      }
+      if (crossOrigin) {
+        delete headers.authorization;
+        delete headers.cookie;
+        delete headers["proxy-authorization"];
+      }
+      if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
+        method = "GET";
+        body = undefined;
+        delete headers["content-type"];
+      }
+      redirects += 1;
+      currentUrl = next;
+      target = await validateTarget(currentUrl, allowPrivateHosts);
+      continue;
+    }
+
+    const responseHeaders = new Headers();
+    for (const [key, value] of Object.entries(response.headers)) {
+      if (typeof value === "string") responseHeaders.set(key, value);
+      else if (Array.isArray(value)) responseHeaders.set(key, value.join(", "));
+    }
+    const noBody = method === "HEAD" || response.status === 204 || response.status === 205 || response.status === 304;
+    return new Response(noBody ? null : (response.body as unknown as BodyInit), {
+      status: response.status,
+      headers: responseHeaders,
+    });
+  }
 }

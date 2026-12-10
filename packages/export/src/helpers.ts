@@ -1,4 +1,5 @@
 import type { ScopeSummary, SloResult } from "@kaiju/runner";
+import { sanitizeSnippet } from "./sanitize.js";
 import type { ExportRunData } from "./types.js";
 
 export function finiteNumber(value: number | null | undefined): number | null {
@@ -134,4 +135,84 @@ export function safeSheetName(raw: string, used: Set<string>): string {
   }
   used.add(name.toLowerCase());
   return name;
+}
+
+export interface TimingClassification {
+  phase: "waiting" | "handshake" | "receiving" | "blocked" | "sending" | "balanced" | "none";
+  label: string;
+  detail: string;
+}
+
+/** Classifies the dominant latency phase from k6 timing averages. */
+export function classifyTimingBottleneck(timing: ScopeSummary["timing"]): TimingClassification {
+  const blocked = finiteNumber(timing.blocked) ?? 0;
+  const connect = finiteNumber(timing.connecting) ?? 0;
+  const tls = finiteNumber(timing.tls) ?? 0;
+  const send = finiteNumber(timing.sending) ?? 0;
+  const wait = finiteNumber(timing.waiting) ?? 0;
+  const receive = finiteNumber(timing.receiving) ?? 0;
+  const total = blocked + connect + tls + send + wait + receive;
+  if (total <= 0) {
+    return { phase: "none", label: "No timing data", detail: "—" };
+  }
+  const handshake = connect + tls;
+  const waitRatio = wait / total;
+  const handshakeRatio = handshake / total;
+  const receiveRatio = receive / total;
+  const blockedRatio = blocked / total;
+  const sendRatio = send / total;
+
+  if (handshakeRatio >= 0.3 && handshake >= wait) {
+    return {
+      phase: "handshake",
+      label: "TCP/TLS handshake",
+      detail: `${(handshakeRatio * 100).toFixed(0)}% of request time (${handshake.toFixed(1)} ms)`,
+    };
+  }
+  if (receiveRatio >= 0.3 && receive >= wait) {
+    return {
+      phase: "receiving",
+      label: "Response transfer (receiving)",
+      detail: `${(receiveRatio * 100).toFixed(0)}% of request time (${receive.toFixed(1)} ms)`,
+    };
+  }
+  if (blockedRatio >= 0.25 && blocked >= wait) {
+    return {
+      phase: "blocked",
+      label: "Client queue (blocked)",
+      detail: `${(blockedRatio * 100).toFixed(0)}% of request time (${blocked.toFixed(1)} ms)`,
+    };
+  }
+  if (sendRatio >= 0.25 && send >= wait) {
+    return {
+      phase: "sending",
+      label: "Request upload (sending)",
+      detail: `${(sendRatio * 100).toFixed(0)}% of request time (${send.toFixed(1)} ms)`,
+    };
+  }
+  if (waitRatio >= 0.45 || (wait >= handshake && wait >= receive && wait >= blocked && wait >= send)) {
+    return {
+      phase: "waiting",
+      label: "Server / TTFB (waiting)",
+      detail: `${(waitRatio * 100).toFixed(0)}% of request time (${wait.toFixed(1)} ms)`,
+    };
+  }
+  return {
+    phase: "balanced",
+    label: "Balanced",
+    detail: `Wait ${wait.toFixed(1)} ms, Receive ${receive.toFixed(1)} ms`,
+  };
+}
+
+/** Redacts secrets and collapses variable IDs/timestamps so identical errors group together. */
+export function normalizeErrorSnippet(snippet: string | null | undefined): string {
+  const clean = sanitizeSnippet(snippet);
+  if (!clean) return "(empty)";
+  return clean
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<uuid>")
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, "<ts>")
+    .replace(/\b\d{4,}\b/g, "<num>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
 }

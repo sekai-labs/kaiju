@@ -80,6 +80,8 @@ export interface JwtPayload {
   projectId: string;
   role: string;
   email?: string;
+  /** users.token_version at issuance; used to revoke sessions after credential changes. */
+  tokenVersion?: number;
   purpose?: "session" | "totp";
   exp: number;
   iat: number;

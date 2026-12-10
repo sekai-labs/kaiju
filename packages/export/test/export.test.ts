@@ -421,6 +421,11 @@ describe("detailed benchmark Excel export", () => {
       "Stage A",
       "Stage B",
       "Stage C",
+      "Diagnostics",
+      "Timing & Payload",
+      "SLO verdict",
+      "Errors",
+      "Timeline",
     ]);
     expect(cellText(sheet, 1, 1)).toBe("API Benchmark — Rate Plan Comparison");
     expect(cellText(sheet, 2, 1)).toContain("Target: http://localhost:4100");
@@ -790,6 +795,113 @@ describe("detailed benchmark Excel export", () => {
     const workbook = await readBack(classic);
     const sheet = workbook.getWorksheet("Plan comparison")!;
     expect(cellText(sheet, 1, 1)).toBe("kaiju report — Plan comparison");
+  });
+
+  it("writes Diagnostics sheet with recommendations, generator health, failed SLOs and top offenders", async () => {
+    const customRuns = makeRuns(4).slice(0, 1);
+    customRuns[0].run.generatorLimited = true;
+    customRuns[0].summary.generatorLimited = true;
+    customRuns[0].summary.generatorEvidence = ["CPU > 95% on agent-1"];
+    const workbook = await readBack(await buildWorkbook(customRuns, { template: "benchmark" }));
+    const sheet = workbook.getWorksheet("Diagnostics")!;
+    expect(sheet).toBeTruthy();
+
+    const recSection = findRow(sheet, 1, "ACTIONABLE RECOMMENDATIONS (WHAT TO IMPROVE)");
+    expect(recSection).toBeGreaterThan(0);
+    expect(cellText(sheet, recSection + 2, 1)).toBe("HIGH");
+    expect(cellText(sheet, recSection + 2, 2)).toBe("Load Generator");
+    expect(cellText(sheet, recSection + 2, 4)).toContain("CPU > 95% on agent-1");
+
+    const genSection = findRow(sheet, 1, "OVERALL VERDICT & GENERATOR HEALTH");
+    expect(genSection).toBeGreaterThan(recSection);
+    expect(cellText(sheet, genSection + 2, 2)).toBe("FAIL");
+    expect(cellText(sheet, genSection + 2, 3)).toBe("YES");
+    expect(cellText(sheet, genSection + 2, 8)).toContain("Server / TTFB (waiting)");
+
+    const sloSection = findRow(sheet, 1, "FAILED SLOS (TARGET VS. ACTUAL DELTA)");
+    expect(sloSection).toBeGreaterThan(genSection);
+    const stepSloRow = findRow(sheet, 2, "step-p95");
+    expect(stepSloRow).toBeGreaterThan(sloSection);
+    expect(cellText(sheet, stepSloRow, 8)).toContain("+");
+
+    const slowSection = findRow(sheet, 1, "TOP SLOWEST ENDPOINTS (BY P95 / P99)");
+    expect(slowSection).toBeGreaterThan(sloSection);
+    expect(typeof sheet.getCell(slowSection + 2, 5).value).toBe("number");
+
+    const failSection = findRow(sheet, 1, "TOP HIGHEST-FAILURE ENDPOINTS");
+    expect(failSection).toBeGreaterThan(slowSection);
+    expect(cellText(sheet, failSection + 2, 3)).toBe("/api/list-products");
+  });
+
+  it("writes an INFO recommendation when all SLOs pass and generator is healthy", async () => {
+    const healthy = makeRun({ index: 0, label: "Healthy", stepIds: ["health"] });
+    healthy.run.droppedIterations = 0;
+    healthy.summary.overall.dropped = 0;
+    healthy.summary.overall.failures = 0;
+    healthy.summary.overall.errorRate = 0;
+    healthy.summary.overall.rps = 20;
+    healthy.summary.overall.timing.waiting = 40;
+    healthy.summary.steps.health.failures = 0;
+    healthy.summary.steps.health.errorRate = 0;
+    healthy.summary.verdict = {
+      status: "pass",
+      reasons: [],
+      slos: [{ id: "ok", metric: "p95", op: "<", target: 2000, actual: 120, passed: true, scope: "run" }],
+    };
+    healthy.run.verdict = "pass";
+    const workbook = await readBack(await buildWorkbook([healthy], { template: "benchmark" }));
+    const sheet = workbook.getWorksheet("Diagnostics")!;
+    const recSection = findRow(sheet, 1, "ACTIONABLE RECOMMENDATIONS (WHAT TO IMPROVE)");
+    expect(cellText(sheet, recSection + 2, 1)).toBe("INFO");
+    expect(cellText(sheet, recSection + 2, 2)).toBe("Overall Health");
+  });
+
+  it("writes Timing & Payload, SLO verdict, Errors with Error Signatures, and Timeline in benchmark mode", async () => {
+    const customRuns = makeRuns(4).slice(0, 1);
+    customRuns[0].errors.push({
+      ts: "2026-01-01T00:00:15.000Z",
+      stepId: "list-products",
+      groupId: "browse",
+      status: 500,
+      category: "server_error",
+      errorCode: "E500",
+      method: "GET",
+      endpoint: `/products?token=${SECRET_TOKEN}`,
+      snippet: SECRET_SNIPPET,
+    });
+    const workbook = await readBack(await buildWorkbook(customRuns, { template: "benchmark" }));
+
+    const timingSheet = workbook.getWorksheet("Timing & Payload")!;
+    expect(timingSheet).toBeTruthy();
+    const tHeader = 4;
+    expect(cellText(timingSheet, tHeader, 4)).toBe("Step Verdict");
+    expect(cellText(timingSheet, tHeader, 15)).toBe("Wait (TTFB) ms");
+    expect(cellText(timingSheet, tHeader, 19)).toBe("Timing Bottleneck");
+    const listRow = findRow(timingSheet, 3, "/api/list-products");
+    expect(listRow).toBeGreaterThan(tHeader);
+    expect(cellText(timingSheet, listRow, 4)).toBe("FAIL");
+    expect(timingSheet.getCell(listRow, 15).value).toBe(customRuns[0].summary.steps["list-products"].timing.waiting);
+    expect(timingSheet.getCell(listRow, 17).value).toBe(64);
+    expect(timingSheet.getCell(listRow, 18).value).toBe(512);
+    expect(timingSheet.autoFilter).toBe(`A${tHeader}:S${timingSheet.rowCount}`);
+
+    const sloSheet = workbook.getWorksheet("SLO verdict")!;
+    expect(sloSheet).toBeTruthy();
+    expect(findRow(sloSheet, 2, "step-p95")).toBeGreaterThan(2);
+
+    const errorsSheet = workbook.getWorksheet("Errors")!;
+    expect(errorsSheet).toBeTruthy();
+    const sigSection = findRow(errorsSheet, 1, "ERROR SIGNATURES (GROUPED BY STEP, STATUS, CODE & NORMALIZED SNIPPET)");
+    expect(sigSection).toBeGreaterThan(0);
+    expect(errorsSheet.getCell(sigSection + 2, 6).value).toBe(2);
+    expect(cellText(errorsSheet, sigSection + 2, 8)).not.toContain("hunter2");
+    expect(cellText(errorsSheet, sigSection + 2, 8)).toContain("[REDACTED]");
+    const rawSection = findRow(errorsSheet, 1, "ERROR SAMPLES (RAW)");
+    expect(rawSection).toBeGreaterThan(sigSection);
+
+    const timelineSheet = workbook.getWorksheet("Timeline")!;
+    expect(timelineSheet).toBeTruthy();
+    expect(timelineSheet.rowCount).toBeGreaterThan(2);
   });
 });
 

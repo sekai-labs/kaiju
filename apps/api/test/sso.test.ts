@@ -46,6 +46,7 @@ const requests: RecordedRequest[] = [];
 
 const googleEmail = `${ssoSlug}-google@example.test`;
 const googleUnverifiedEmail = `${ssoSlug}-google-unverified@example.test`;
+const googleMissingVerifiedEmail = `${ssoSlug}-google-missing-verified@example.test`;
 const customEmail = `${ssoSlug}-custom@example.test`;
 const customSecondEmail = `${ssoSlug}-custom-two@example.test`;
 const customLinkedEmail = `${ssoSlug}-custom-linked@example.test`;
@@ -67,6 +68,11 @@ const googleProfiles: Record<string, Record<string, unknown>> = {
     email: googleUnverifiedEmail,
     email_verified: false,
     name: "Unverified Google",
+  },
+  "google-missing-verified": {
+    sub: "google-subject-missing-verified",
+    email: googleMissingVerifiedEmail,
+    name: "Missing Verified Google",
   },
   "google-nosub": { email: googleEmail, email_verified: true },
 };
@@ -715,6 +721,34 @@ describe("SSO providers", () => {
       [providerId, "google-subject-unverified"],
     );
     expect(unverifiedIdentity).toEqual({ subject: "google-subject-unverified", email: null });
+
+    // A missing email_verified claim is treated as unverified: the address must not match an existing account.
+    const existingMissingVerifiedId = randomUUID();
+    await one(
+      "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'member')",
+      [
+        existingMissingVerifiedId,
+        ssoProjectId,
+        googleMissingVerifiedEmail,
+        hashPassword("secret123"),
+        "Existing Missing Verified",
+      ],
+    );
+    const missingStart = await startFlow(providerId);
+    const missing = await callback(providerId, missingStart.state, "google-missing-verified");
+    expect(missing.statusCode).toBe(302);
+    const missingPayload = verifyJwt(tokenFromRedirect(missing.headers.location as string));
+    expect(missingPayload).toBeTruthy();
+    expect(missingPayload!.sub).not.toBe(existingMissingVerifiedId);
+    const missingIdentity = await one<{ subject: string; email: string | null }>(
+      "select subject, email from user_identities where provider_id = $1 and subject = $2",
+      [providerId, "google-subject-missing-verified"],
+    );
+    expect(missingIdentity).toEqual({ subject: "google-subject-missing-verified", email: null });
+    const untouchedUser = await one<{ id: string }>("select id from users where id = $1", [
+      existingMissingVerifiedId,
+    ]);
+    expect(untouchedUser?.id).toBe(existingMissingVerifiedId);
   });
 
   it("runs the GitHub OAuth flow: authorize redirect, token exchange, verified email mapping, link, and replay rejection", async () => {
@@ -919,5 +953,29 @@ describe("SSO providers", () => {
 
     const missingState = await callback(customId, "missing-state", "custom-code");
     expect(missingState.statusCode).toBe(400);
+  });
+
+  it("rejects loopback and cloud-metadata issuers before fetching discovery", async () => {
+    setOAuthFetch(null);
+    try {
+      for (const issuer of [`${idpBase}/custom`, "http://169.254.169.254"]) {
+        const provider = await createProvider({
+          name: `Blocked ${issuer}`,
+          type: "oidc",
+          issuer,
+          clientId: "blocked-client",
+          clientSecret: "blocked-secret",
+        });
+        const started = await app.inject({
+          method: "GET",
+          url: `/api/auth/oauth/${provider.id as string}/start`,
+        });
+        expect(started.statusCode).toBe(400);
+        expect(started.json().error.code).toBe("oauth_url_blocked");
+      }
+    } finally {
+      setOAuthFetch(localIdpFetch);
+      resetOAuthCache();
+    }
   });
 });

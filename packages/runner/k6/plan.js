@@ -592,10 +592,12 @@ function buildOptions(rawPlan) {
 /** Join a step path with the environment base URL and append query params. */
 function buildUrl(path, vars, query) {
   var url = String(path == null ? "" : path);
-  if (!/^https?:\/\//i.test(url)) {
-    var base = vars && vars.baseUrl ? String(vars.baseUrl) : "";
-    url = base.replace(/\/+$/, "") + "/" + url.replace(/^\/+/, "");
+  var resolved = substitute(url, vars);
+  if (/^https?:\/\//i.test(resolved)) {
+    throw new Error("Absolute URLs are not allowed in request paths: " + resolved);
   }
+  var base = vars && vars.baseUrl ? String(vars.baseUrl) : "";
+  url = base.replace(/\/+$/, "") + "/" + resolved.replace(/^\/+/, "");
   var pairs = [];
   if (query) {
     Object.keys(query).forEach(function (key) {

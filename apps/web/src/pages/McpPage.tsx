@@ -606,7 +606,8 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
                     ))}
                   </div>
                   <p className="field-hint">
-                    MCP clients require the mcp scope. Include run to start tests from the client.
+                    MCP clients require the mcp scope. Add read for browsing, write for
+                    mutations, and run to start or stop tests from the client.
                   </p>
                 </div>
                 <Button

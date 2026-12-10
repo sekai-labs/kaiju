@@ -5,6 +5,7 @@ import type { ScopeSummary, SloResult } from "@kaiju/runner";
 import { injectCharts, type ChartSpec } from "./chart.js";
 import {
   cellNumber,
+  normalizeErrorSnippet,
   runVerdict,
   safeSheetName,
   sortedGroupIds,
@@ -443,10 +444,85 @@ export function buildTimelineSheet(workbook: ExcelJS.Workbook, runs: ExportRunDa
   worksheet.views = [{ state: "frozen", ySplit: 2 }];
 }
 
-export function buildErrorsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {
+export function buildErrorsSheet(
+  workbook: ExcelJS.Workbook,
+  runs: ExportRunData[],
+  labels: string[],
+  options: { includeSignatures?: boolean } = {},
+): void {
   const worksheet = workbook.addWorksheet("Errors");
   titleRow(worksheet, 1, "Errors — capped at 1000 samples", 10);
-  headerRow(worksheet, 2, [
+  let row = 2;
+
+  if (options.includeSignatures) {
+    interface SignatureBucket {
+      stage: string;
+      step: string;
+      status: number;
+      category: string;
+      errorCode: string;
+      snippet: string;
+      count: number;
+    }
+    const groups = new Map<string, SignatureBucket>();
+    let totalSampled = 0;
+    runs.forEach((run, index) => {
+      for (const error of run.errors) {
+        totalSampled += 1;
+        const stage = labels[index];
+        const step = error.stepId ?? "—";
+        const category = redactSecrets(error.category);
+        const errorCode = error.errorCode ? redactSecrets(error.errorCode) : "—";
+        const snippet = normalizeErrorSnippet(error.snippet);
+        const key = `${stage}\u0000${step}\u0000${error.status}\u0000${category}\u0000${errorCode}\u0000${snippet}`;
+        const existing = groups.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          groups.set(key, { stage, step, status: error.status, category, errorCode, snippet, count: 1 });
+        }
+      }
+    });
+    const sorted = [...groups.values()].sort(
+      (a, b) => b.count - a.count || a.stage.localeCompare(b.stage) || a.step.localeCompare(b.step),
+    );
+    sectionRow(worksheet, row, "ERROR SIGNATURES (GROUPED BY STEP, STATUS, CODE & NORMALIZED SNIPPET)", 10);
+    row += 1;
+    headerRow(worksheet, row, [
+      "Stage",
+      "Step",
+      "HTTP status",
+      "Category",
+      "Error code",
+      "Count",
+      "% of Sampled Errors",
+      "Normalized snippet",
+    ]);
+    row += 1;
+    if (sorted.length === 0) {
+      put(worksheet, row, 1, "No error samples recorded");
+      worksheet.mergeCells(row, 1, row, 8);
+      row += 1;
+    } else {
+      for (const item of sorted) {
+        put(worksheet, row, 1, item.stage);
+        put(worksheet, row, 2, item.step);
+        put(worksheet, row, 3, item.status, INT);
+        put(worksheet, row, 4, item.category);
+        put(worksheet, row, 5, item.errorCode);
+        put(worksheet, row, 6, item.count, INT);
+        put(worksheet, row, 7, totalSampled > 0 ? item.count / totalSampled : 0, PCT);
+        put(worksheet, row, 8, item.snippet);
+        row += 1;
+      }
+    }
+    row += 1;
+    sectionRow(worksheet, row, "ERROR SAMPLES (RAW)", 10);
+    row += 1;
+  }
+
+  const sampleHeader = row;
+  headerRow(worksheet, sampleHeader, [
     "Stage",
     "Timestamp",
     "Step",
@@ -458,11 +534,12 @@ export function buildErrorsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData
     "Endpoint",
     "Snippet",
   ]);
-  let row = 3;
+  row = sampleHeader + 1;
+  const firstSampleRow = row;
   const CAP = 1000;
   outer: for (let index = 0; index < runs.length; index += 1) {
     for (const error of runs[index].errors) {
-      if (row - 3 >= CAP) break outer;
+      if (row - firstSampleRow >= CAP) break outer;
       put(worksheet, row, 1, labels[index]);
       put(worksheet, row, 2, error.ts);
       put(worksheet, row, 3, error.stepId ?? "—");
@@ -476,9 +553,9 @@ export function buildErrorsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData
       row += 1;
     }
   }
-  if (row > 3) worksheet.autoFilter = `A2:J${row - 1}`;
+  if (row > firstSampleRow) worksheet.autoFilter = `A${sampleHeader}:J${row - 1}`;
   setWidths(worksheet, [18, 24, 16, 16, 12, 18, 18, 10, 36, 60]);
-  worksheet.views = [{ state: "frozen", ySplit: 2 }];
+  worksheet.views = [{ state: "frozen", ySplit: options.includeSignatures ? 1 : 2 }];
 }
 
 export function buildHeatmapSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[], labels: string[]): void {

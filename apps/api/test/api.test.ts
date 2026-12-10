@@ -12,9 +12,11 @@ import { drainSchedules } from "../src/routes/schedules.js";
 const projectId = randomUUID();
 const userId = randomUUID();
 const memberId = randomUUID();
+const viewerId = randomUUID();
 const slug = `test-${projectId.slice(0, 8)}`;
 let token = "";
 let memberToken = "";
+let viewerToken = "";
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 function scope(overrides: Partial<ScopeStats> = {}): ScopeStats {
@@ -64,6 +66,11 @@ beforeAll(async () => {
     [memberId, projectId, `${slug}-member@kaiju.test`, hashPassword("secret123"), "Test Member"],
   );
   memberToken = signJwt({ sub: memberId, projectId, role: "member", email: `${slug}-member@kaiju.test` });
+  await one(
+    "insert into users (id, project_id, email, password_hash, display_name, role) values ($1,$2,$3,$4,$5,'viewer')",
+    [viewerId, projectId, `${slug}-viewer@kaiju.test`, hashPassword("secret123"), "Test Viewer"],
+  );
+  viewerToken = signJwt({ sub: viewerId, projectId, role: "viewer", email: `${slug}-viewer@kaiju.test` });
   app = await buildApp({ logger: false });
   await app.ready();
 });
@@ -187,6 +194,95 @@ describe("API integration", () => {
     const timeline = await app.inject({ method: "GET", url: `/api/runs/${runId}/timeline`, headers: auth() });
     expect(timeline.statusCode).toBe(200);
     expect(timeline.json().items.length).toBe(1);
+  });
+
+  it("restricts run ingest and completion to agent tokens and admins", async () => {
+    for (const deniedToken of [memberToken, viewerToken]) {
+      const headers = { authorization: `Bearer ${deniedToken}` };
+      const attempts = [
+        {
+          url: `/api/runs/${runId}/metrics`,
+          payload: { runId, sentAt: new Date().toISOString(), windows: [] },
+        },
+        { url: `/api/runs/${runId}/agent-samples`, payload: { samples: [] } },
+        { url: `/api/runs/${runId}/logs`, payload: { logs: [] } },
+        { url: `/api/runs/${runId}/complete`, payload: {} },
+      ];
+      for (const attempt of attempts) {
+        const response = await app.inject({
+          method: "POST",
+          url: attempt.url,
+          headers,
+          payload: attempt.payload,
+        });
+        expect(response.statusCode).toBe(403);
+      }
+    }
+
+    const registered = await app.inject({
+      method: "POST",
+      url: "/api/agents/register",
+      headers: auth(),
+      payload: { name: `unassigned-agent-${randomUUID().slice(0, 8)}` },
+    });
+    expect(registered.statusCode).toBe(201);
+    const unassigned = await app.inject({
+      method: "POST",
+      url: `/api/runs/${runId}/complete`,
+      headers: { authorization: `Bearer ${registered.json().token}` },
+      payload: {},
+    });
+    expect(unassigned.statusCode).toBe(403);
+  });
+
+  it("rejects absolute step URLs in plan group, setup, and teardown at run creation", async () => {
+    const groupPlan = structuredClone(EXAMPLE_PLAN);
+    groupPlan.name = "Absolute group step guard";
+    groupPlan.groups[0].steps = [
+      { id: "absolute-group", method: "GET", path: "https://evil.example/steal" },
+    ];
+    const groupCreated = await app.inject({
+      method: "POST",
+      url: "/api/plans",
+      headers: auth(),
+      payload: { name: groupPlan.name, plan: groupPlan },
+    });
+    expect(groupCreated.statusCode).toBe(201);
+    const groupRun = await app.inject({
+      method: "POST",
+      url: "/api/runs",
+      headers: auth(),
+      payload: { planVersionId: groupCreated.json().currentVersionId },
+    });
+    expect(groupRun.statusCode).toBe(400);
+    expect(groupRun.json().error.message).toMatch(/absolute URL/i);
+
+    for (const field of ["setup", "teardown"] as const) {
+      const standalonePlan = {
+        ...structuredClone(EXAMPLE_PLAN),
+        setup: [] as unknown[],
+        teardown: [] as unknown[],
+      };
+      standalonePlan.name = `Absolute ${field} step guard`;
+      standalonePlan[field] = [
+        { id: `absolute-${field}`, method: "GET", path: `http://evil.example/${field}` },
+      ];
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/plans",
+        headers: auth(),
+        payload: { name: standalonePlan.name, plan: standalonePlan },
+      });
+      expect(created.statusCode).toBe(201);
+      const run = await app.inject({
+        method: "POST",
+        url: "/api/runs",
+        headers: auth(),
+        payload: { planVersionId: created.json().currentVersionId },
+      });
+      expect(run.statusCode).toBe(400);
+      expect(run.json().error.message).toMatch(/absolute URL/i);
+    }
   });
 
   it("holds large non-admin runs for approval and releases or rejects them", async () => {
@@ -475,6 +571,14 @@ describe("API integration", () => {
   });
 
   it("reports agent fleet activity for the console", async () => {
+    const memberRegister = await app.inject({
+      method: "POST",
+      url: "/api/agents/register",
+      headers: { authorization: `Bearer ${memberToken}` },
+      payload: { name: "member-agent" },
+    });
+    expect(memberRegister.statusCode).toBe(403);
+
     const registered = await app.inject({
       method: "POST",
       url: "/api/agents/register",

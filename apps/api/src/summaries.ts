@@ -60,6 +60,12 @@ export async function computeLiveSummary(runId: string): Promise<RunSummary> {
 export async function computeAndStoreSummary(runId: string): Promise<RunSummary> {
   const run = await one<RunRow>("select * from runs where id = $1", [runId]);
   if (!run) throw notFound("Run not found");
+  // A run that has not finished has no final verdict. Computing one now would
+  // persist "No requests were recorded" as a fail, which later leaks into the
+  // UI as a false SLO breach while the run is still pending or running.
+  if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") {
+    return computeLiveSummary(runId);
+  }
   const summary = await computeLiveSummary(runId);
   await query(
     `insert into run_summaries (run_id, summary, computed_at) values ($1, $2, now())

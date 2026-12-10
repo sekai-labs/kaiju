@@ -1,8 +1,10 @@
 import type {
   AgentDto,
   AdminOverview,
+  AdminSystemSettings,
   AdminUserDto,
   Annotation,
+  ApiMeta,
   ApiTokenDto,
   AuditEntry,
   AuthProfileConfig,
@@ -43,6 +45,7 @@ import type {
   ProjectItem,
   ProjectLimits,
   ProjectMemberDto,
+  RegisterResponse,
   RunComparison,
   RunDetail,
   RunDto,
@@ -323,10 +326,22 @@ export interface PlanAuthProfileInput {
 }
 
 export const api = {
+  getMeta(signal?: AbortSignal): Promise<ApiMeta> {
+    return request<ApiMeta>("/api", { auth: false, signal });
+  },
+
   login(email: string, password: string, totpCode?: string): Promise<LoginResponse> {
     return request<LoginResponse>("/api/auth/login", {
       method: "POST",
       body: totpCode ? { email, password, totpCode } : { email, password },
+      auth: false,
+    });
+  },
+
+  register(body: { email: string; password: string; displayName?: string }): Promise<RegisterResponse> {
+    return request<RegisterResponse>("/api/auth/register", {
+      method: "POST",
+      body,
       auth: false,
     });
   },
@@ -934,6 +949,14 @@ export const api = {
 
   getAdminOverview(signal?: AbortSignal): Promise<AdminOverview> {
     return request<AdminOverview>("/api/admin/overview", { signal });
+  },
+
+  getAdminSystem(signal?: AbortSignal): Promise<AdminSystemSettings> {
+    return request<AdminSystemSettings>("/api/admin/system", { signal });
+  },
+
+  updateAdminSystem(body: AdminSystemSettings): Promise<AdminSystemSettings> {
+    return request<AdminSystemSettings>("/api/admin/system", { method: "PATCH", body });
   },
 
   listAdminUsers(signal?: AbortSignal): Promise<{ items: AdminUserDto[] }> {

@@ -205,9 +205,11 @@ export function AgentsPage() {
         description="Agents claim queued runs, stream metric windows and report generator health. This view updates live as work is claimed and finished."
         actions={
           <>
-            <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={openAdd}>
-              Add agent
-            </Button>
+            {user?.role === "admin" && (
+              <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={openAdd}>
+                Add agent
+              </Button>
+            )}
             <Button variant="ghost" icon={<Icon name="refresh" size={14} />} onClick={agents.reload} loading={agents.loading}>
               Refresh
             </Button>

@@ -20,11 +20,14 @@ function ssoErrorMessage(code: string): string {
 }
 
 export function LoginPage() {
-  const { login, verifyTotp, loginWithToken } = useAuth();
+  const { login, register, verifyTotp, loginWithToken } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const from = (location.state as { from?: string } | null)?.from ?? "/runs";
+  const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [allowRegistration, setAllowRegistration] = useState(false);
   const [email, setEmail] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [totpChallenge, setTotpChallenge] = useState<string | null>(null);
   const [totpReturnTo, setTotpReturnTo] = useState<string | null>(null);
@@ -68,6 +71,14 @@ export function LoginPage() {
       .catch(() => {
         // Password sign-in remains available when provider discovery fails.
       });
+    api
+      .getMeta()
+      .then((meta) => {
+        if (!cancelled) setAllowRegistration(Boolean(meta.allowRegistration));
+      })
+      .catch(() => {
+        // Registration toggle stays hidden when API metadata is unavailable.
+      });
     return () => {
       cancelled = true;
     };
@@ -83,6 +94,11 @@ export function LoginPage() {
         const target =
           totpReturnTo && totpReturnTo.startsWith("/") && !totpReturnTo.startsWith("//") ? totpReturnTo : from;
         navigate(target, { replace: true });
+        return;
+      }
+      if (mode === "register") {
+        await register(email.trim(), password, displayName);
+        navigate(from, { replace: true });
         return;
       }
       const result = await login(email.trim(), password);
@@ -134,18 +150,24 @@ export function LoginPage() {
       <section className="login-panel">
         <form className="login-form" onSubmit={onSubmit} noValidate>
           <header className="login-form-head">
-            <p className="eyebrow">{totpChallenge ? "Two-factor verification" : "Operator access"}</p>
-            <h2>{totpChallenge ? "Enter authenticator code" : "Sign in"}</h2>
+            <p className="eyebrow">
+              {totpChallenge ? "Two-factor verification" : mode === "register" ? "New account" : "Operator access"}
+            </p>
+            <h2>
+              {totpChallenge ? "Enter authenticator code" : mode === "register" ? "Create account" : "Sign in"}
+            </h2>
             <p className="muted">
               {totpChallenge
                 ? "Enter the 6-digit TOTP code from your authenticator app to finish signing in."
-                : "Authenticate against the kaiju API to open the control plane."}
+                : mode === "register"
+                  ? "Create a Kaiju account and a personal project to get started."
+                  : "Authenticate against the kaiju API to open the control plane."}
             </p>
           </header>
 
           {error !== null && (
             <FormError>
-              <strong>Sign-in failed</strong>
+              <strong>{mode === "register" ? "Registration failed" : "Sign-in failed"}</strong>
               <p>{errorMessage(error)}</p>
             </FormError>
           )}
@@ -227,12 +249,26 @@ export function LoginPage() {
                 />
               </Field>
 
+              {mode === "register" && (
+                <Field label="Display name" htmlFor="display-name">
+                  <Input
+                    id="display-name"
+                    name="displayName"
+                    type="text"
+                    autoComplete="name"
+                    value={displayName}
+                    onChange={(event) => setDisplayName(event.target.value)}
+                    placeholder="Alex Rivera"
+                  />
+                </Field>
+              )}
+
               <Field label="Password" htmlFor="password" required>
                 <Input
                   id="password"
                   name="password"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={mode === "register" ? "new-password" : "current-password"}
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   placeholder="••••••••••••"
@@ -248,8 +284,22 @@ export function LoginPage() {
                 className="login-submit"
                 disabled={!email || !password || completing}
               >
-                Open control plane
+                {mode === "register" ? "Create account" : "Open control plane"}
               </Button>
+
+              {allowRegistration && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="login-submit"
+                  onClick={() => {
+                    setMode((prev) => (prev === "signin" ? "register" : "signin"));
+                    setError(null);
+                  }}
+                >
+                  {mode === "register" ? "Already have an account? Sign in" : "Need an account? Create account"}
+                </Button>
+              )}
             </>
           )}
 

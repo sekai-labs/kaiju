@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { useAuth } from "./auth/AuthContext";
 import { AppShell } from "./components/AppShell";
 import { LoginPage } from "./pages/LoginPage";
@@ -24,6 +24,7 @@ const PlanEditorPage = lazy(async () => ({ default: (await import("./pages/PlanE
 const SettingsPage = lazy(async () => ({ default: (await import("./pages/SettingsPage")).SettingsPage }));
 const McpPage = lazy(async () => ({ default: (await import("./pages/McpPage")).McpPage }));
 const AdminPage = lazy(async () => ({ default: (await import("./pages/AdminPage")).AdminPage }));
+const TeamsPage = lazy(async () => ({ default: (await import("./pages/TeamsPage")).TeamsPage }));
 
 function Splash() {
   return (
@@ -44,10 +45,10 @@ function RequireAuth() {
   return <AppShell />;
 }
 
-function RequireAdmin() {
+function RequireAdmin({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   if (user?.role !== "admin") return <Navigate to="/runs" replace />;
-  return <AdminPage />;
+  return <>{children}</>;
 }
 
 function LoginRoute() {
@@ -98,7 +99,8 @@ export default function App() {
         <Route path="environments" element={<EnvironmentsPage />} />
         <Route path="data" element={<DataPage />} />
         <Route path="agents" element={<AgentsPage />} />
-        <Route path="admin" element={<RequireAdmin />} />
+        <Route path="teams" element={<RequireAdmin><TeamsPage /></RequireAdmin>} />
+        <Route path="admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
         <Route path="settings" element={<SettingsPage />}>
           {/* Settings renders the section subnav and Outlet; MCP lives at /settings/mcp. */}
           <Route path="mcp" element={<McpPage embedded />} />

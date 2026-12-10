@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authenticate, authenticateAny, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
@@ -103,6 +103,14 @@ async function assertAgentAssignedToRun(run: RunRow, agentId: string | null): Pr
   if (!shard) throw forbidden("Agent is not assigned to this run");
 }
 
+/** Agent uploads are accepted from agent tokens or admin users/tokens only. */
+async function authenticateRunWriter(request: FastifyRequest): Promise<void> {
+  await authenticateAny(request);
+  if (request.auth!.kind !== "agent" && request.auth!.role !== "admin") {
+    throw forbidden("Requires an agent token or admin access");
+  }
+}
+
 export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/runs", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request, reply) => {
     const body = parseBody(createRunSchema, request.body);
@@ -200,13 +208,9 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/runs/:id/summary", { preHandler: authenticate }, async (request) => {
     const { id } = request.params as { id: string };
     const run = await getRunRow(id, request.auth!.projectId);
-    let summary = await getStoredSummary(id);
-    if (!summary && run.summary_computed_at) summary = await computeAndStoreSummary(id);
-    if (!summary) {
-      const active = run.status === "pending" || run.status === "queued" || run.status === "running";
-      summary = active ? await computeLiveSummary(id) : await computeAndStoreSummary(id);
-    }
-    return summary;
+    const active = run.status === "pending" || run.status === "queued" || run.status === "running";
+    if (active) return computeLiveSummary(id);
+    return (await getStoredSummary(id)) ?? (await computeAndStoreSummary(id));
   });
 
   app.get("/api/runs/:id/timeline", { preHandler: authenticate }, async (request) => {
@@ -225,10 +229,10 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/runs/:id/steps", { preHandler: authenticate }, async (request) => {
     const { id } = request.params as { id: string };
     const run = await getRunRow(id, request.auth!.projectId);
-    const active = run.status === "queued" || run.status === "running";
-    const summary =
-      (await getStoredSummary(id)) ??
-      (active ? await computeLiveSummary(id) : await computeAndStoreSummary(id));
+    const active = run.status === "pending" || run.status === "queued" || run.status === "running";
+    const summary = active
+      ? await computeLiveSummary(id)
+      : ((await getStoredSummary(id)) ?? (await computeAndStoreSummary(id)));
     const items = Object.entries(summary.steps).map(([stepId, step]) => ({ ...step, stepId }));
     items.sort((a, b) => b.requests - a.requests);
     return { items, groups: summary.groups };
@@ -297,7 +301,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     return stopRun(request.auth!.projectId, id);
   });
 
-  app.post("/api/runs/:id/metrics", { preHandler: authenticateAny }, async (request) => {
+  app.post("/api/runs/:id/metrics", { preHandler: authenticateRunWriter }, async (request) => {
     const { id } = request.params as { id: string };
     const run = await one<RunRow>("select * from runs where id = $1 and project_id = $2", [
       id,
@@ -313,7 +317,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     return { accepted: inserted };
   });
 
-  app.post("/api/runs/:id/agent-samples", { preHandler: authenticateAny }, async (request) => {
+  app.post("/api/runs/:id/agent-samples", { preHandler: authenticateRunWriter }, async (request) => {
     const { id } = request.params as { id: string };
     const run = await one<RunRow>("select * from runs where id = $1 and project_id = $2", [
       id,
@@ -329,10 +333,12 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     return { accepted: inserted };
   });
 
-  app.post("/api/runs/:id/complete", { preHandler: authenticateAny }, async (request) => {
+  app.post("/api/runs/:id/complete", { preHandler: authenticateRunWriter }, async (request) => {
     const { id } = request.params as { id: string };
     const body = parseBody(completeSchema, request.body ?? {});
+    const run = await getRunRow(id, request.auth!.projectId);
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
+    await assertAgentAssignedToRun(run, agentId);
     const result = await completeRun(request.auth!.projectId, id, body, agentId);
     await audit({
       projectId: request.auth!.projectId,
@@ -462,7 +468,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
-  app.post("/api/runs/:id/logs", { preHandler: authenticateAny }, async (request) => {
+  app.post("/api/runs/:id/logs", { preHandler: authenticateRunWriter }, async (request) => {
     const { id } = request.params as { id: string };
     const run = await getRunRow(id, request.auth!.projectId);
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;

@@ -4,6 +4,9 @@ import { assertInternalRefsOnly, fetchSpecText, parseSpecText, resolveImportOpti
 import type { ImportOptions, OpenApiCatalog } from "./types.js";
 import { ImportError } from "./url-safety.js";
 
+export { safeFetch, validateTarget } from "./url-safety.js";
+export type { SafeFetchOptions, ValidatedTarget } from "./url-safety.js";
+
 export type {
   ImportOptions,
   OpenApiCatalog,

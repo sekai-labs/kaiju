@@ -259,8 +259,19 @@ describe("plan -> k6 options", () => {
 
   it("joins base URLs and query params", () => {
     expect(buildUrl("/products", { baseUrl: "http://localhost:4100/" })).toBe("http://localhost:4100/products");
-    expect(buildUrl("http://other/health", { baseUrl: "http://localhost" })).toBe("http://other/health");
     expect(buildUrl("/search", { baseUrl: "http://x" }, { q: "a b", page: 2 })).toBe("http://x/search?q=a%20b&page=2");
+    expect(buildUrl("/users/{{id}}", { baseUrl: "http://x", id: "42" })).toBe("http://x/users/42");
+  });
+
+  it("rejects absolute URLs instead of honoring them", () => {
+    const message = "Absolute URLs are not allowed in request paths: http://other/health";
+    expect(() => buildUrl("http://other/health", { baseUrl: "http://localhost" })).toThrow(message);
+    expect(() =>
+      buildUrl(substitute("{{target}}", { target: "http://other/health" }), { baseUrl: "http://localhost" }),
+    ).toThrow(message);
+    expect(() =>
+      buildUrl("{{target}}", { baseUrl: "http://localhost", target: "http://other/health" }),
+    ).toThrow(message);
   });
 });
 

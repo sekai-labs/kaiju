@@ -123,6 +123,21 @@ export interface TotpSetupResponse {
   otpauthUri: string;
 }
 
+export interface ApiMeta {
+  name: string;
+  tagline: string;
+  version: string;
+  docs: string | null;
+  apiDocsEnabled: boolean;
+  allowRegistration: boolean;
+}
+
+export interface RegisterResponse {
+  user: User;
+  token: string;
+  project?: ProjectSummary & { role?: string };
+}
+
 export interface MeResponse {
   user: User | null;
   project: ProjectSummary | null;
@@ -1050,6 +1065,10 @@ export interface AdminOverview {
   plans: number;
   runs: number;
   agentsOnline: number;
+}
+
+export interface AdminSystemSettings {
+  allowRegistration: boolean;
 }
 
 export interface AuditEntry {

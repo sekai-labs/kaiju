@@ -56,6 +56,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Account",
     items: [
       { to: "/settings", label: "Settings", icon: "settings" },
+      { to: "/teams", label: "Teams", icon: "users", adminOnly: true },
       { to: "/admin", label: "Admin", icon: "shield", adminOnly: true },
     ],
   },
@@ -93,6 +94,24 @@ export function AppShell() {
   const [newProjectName, setNewProjectName] = useState("");
   const [creatingProject, setCreatingProject] = useState(false);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [apiDocsUrl, setApiDocsUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .getMeta(controller.signal)
+      .then((meta) => {
+        if (meta.apiDocsEnabled) {
+          setApiDocsUrl(meta.docs || "/api/docs");
+        } else {
+          setApiDocsUrl(null);
+        }
+      })
+      .catch(() => {
+        // Keep API Docs hidden when metadata cannot be fetched.
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     if (!projectsOpen) return;
@@ -256,6 +275,18 @@ export function AppShell() {
             <span className="topbar-section">{section}</span>
           </div>
           <div className="topbar-right">
+            {apiDocsUrl && (
+              <a
+                href={apiDocsUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="btn btn-ghost btn-sm"
+                title="Open Swagger API documentation"
+              >
+                <Icon name="external" size={14} />
+                <span>API Docs</span>
+              </a>
+            )}
             <span className="env-indicator">
               <span className="env-dot" aria-hidden="true" />
               api :4000
@@ -278,6 +309,9 @@ export function AppShell() {
         }
       >
         <div className="space-y-4">
+          <p className="text-xs text-[var(--text-2)]">
+            Switch between all projects you belong to (including projects you were added to) or create a new project.
+          </p>
           {projectsError !== null && <FormError>{errorMessage(projectsError)}</FormError>}
           <div className="space-y-1.5">
             {projectsLoading && projectsList.length === 0 ? (

@@ -6,6 +6,7 @@ import { audit } from "../audit.js";
 import { hashPassword } from "../crypto.js";
 import { many, one, query, withTransaction, type Sql } from "../db.js";
 import { badRequest, notFound, parseBody } from "../errors.js";
+import { isRegistrationAllowed, setRegistrationAllowed } from "../system-settings.js";
 
 const roleSchema = z.enum(["admin", "member", "viewer"]);
 
@@ -29,6 +30,33 @@ const userListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
+
+const systemSettingsSchema = z.object({
+  allowRegistration: z.boolean(),
+});
+
+function slugify(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return base || "project";
+}
+
+async function resolveUniqueProjectSlug(baseName: string, client: Sql): Promise<string> {
+  const baseSlug = slugify(baseName);
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const candidate = attempt === 0 ? baseSlug : `${baseSlug}-${attempt + 1}`;
+    const dup = await one<{ id: string }>(
+      "select id from projects where slug = $1",
+      [candidate],
+      client,
+    );
+    if (!dup) return candidate;
+  }
+  return `${baseSlug}-${Date.now().toString(36)}`;
+}
 
 interface LinkedProviderSummary {
   id: string;
@@ -76,6 +104,32 @@ async function lockAdminUsers(projectId: string, client: Sql): Promise<void> {
 }
 
 export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
+  app.get(
+    "/api/admin/system",
+    { preHandler: [authenticate, requireRole("admin")] },
+    async () => {
+      return { allowRegistration: await isRegistrationAllowed() };
+    },
+  );
+
+  app.patch(
+    "/api/admin/system",
+    { preHandler: [authenticate, requireRole("admin")] },
+    async (request) => {
+      const body = parseBody(systemSettingsSchema, request.body);
+      const allowRegistration = await setRegistrationAllowed(body.allowRegistration);
+      await audit({
+        projectId: request.auth!.projectId,
+        userId: request.auth!.userId,
+        action: "system.settings_updated",
+        targetType: "system",
+        detail: { allowRegistration },
+        ip: request.ip,
+      });
+      return { allowRegistration };
+    },
+  );
+
   app.get(
     "/api/admin/overview",
     { preHandler: [authenticate, requireRole("admin")] },
@@ -223,6 +277,28 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
             client,
           );
 
+          const workspaceBase = body.displayName.trim() || email.split("@")[0] || "User";
+          const workspaceName = `${workspaceBase}'s Workspace`;
+          const workspaceSlug = await resolveUniqueProjectSlug(workspaceName, client);
+          const workspace = await one<{ id: string }>(
+            "insert into projects (name, slug) values ($1, $2) returning id",
+            [workspaceName, workspaceSlug],
+            client,
+          );
+          if (!workspace) throw badRequest("Could not create user workspace");
+          await query(
+            "insert into settings (project_id) values ($1) on conflict do nothing",
+            [workspace.id],
+            client,
+          );
+          await query(
+            `insert into project_memberships (project_id, user_id, role)
+             values ($1, $2, 'admin')
+             on conflict (project_id, user_id) do update set role = 'admin'`,
+            [workspace.id, row.id],
+            client,
+          );
+
           if (provider && body.subject) {
             await query(
               `insert into user_identities (provider_id, subject, user_id, email)
@@ -341,6 +417,11 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
         }
         await query(
           "delete from project_memberships where project_id = $1 and user_id = $2",
+          [projectId, id],
+          client,
+        );
+        await query(
+          "update api_tokens set revoked_at = now() where project_id = $1 and user_id = $2 and revoked_at is null",
           [projectId, id],
           client,
         );

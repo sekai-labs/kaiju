@@ -27,6 +27,26 @@ function bearerToken(request: FastifyRequest): string | null {
   return token.length > 0 ? token : null;
 }
 
+/** Mutating POSTs that trigger load: a "run"-scoped token may call these. */
+const RUN_TRIGGER_ROUTES: Record<string, true> = {
+  "POST /api/runs": true,
+  "POST /api/runs/:id/stop": true,
+  "POST /api/runs/:id/approve": true,
+  "POST /api/campaigns": true,
+  "POST /api/campaigns/:id/stop": true,
+  "POST /api/suites/:id/run": true,
+  "POST /api/suite-runs/:id/stop": true,
+  "POST /api/schedules/:id/trigger": true,
+};
+
+function requiredTokenScope(request: FastifyRequest): string {
+  const route = request.routeOptions?.url ?? request.url.split("?")[0];
+  if (route === "/mcp") return "mcp";
+  if (request.method === "GET" || request.method === "HEAD") return "read";
+  if (RUN_TRIGGER_ROUTES[`${request.method} ${route}`]) return "run";
+  return "write";
+}
+
 /** Authenticate a user API token or JWT. Agents use authenticateAgent. */
 export async function authenticate(request: FastifyRequest): Promise<void> {
   const token = bearerToken(request);
@@ -51,6 +71,15 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
       [hashToken(token)],
     );
     if (!row || (row.user_id && !row.owner_id)) throw unauthorized("Invalid API token");
+    const requiredScope = requiredTokenScope(request);
+    // MCP tools call the REST API with the caller's token; mcp implies read so
+    // read-only MCP tools work, while write/run actions still need their scope.
+    const hasScope =
+      row.scopes.includes(requiredScope) ||
+      (requiredScope === "read" && row.scopes.includes("mcp"));
+    if (!hasScope) {
+      throw forbidden(`Token lacks scope "${requiredScope}"`);
+    }
     let effectiveProjectId = row.project_id;
     let effectiveRole = row.role ?? "member";
     if (requestedProjectId && requestedProjectId !== row.project_id) {
@@ -85,20 +114,23 @@ export async function authenticate(request: FastifyRequest): Promise<void> {
   const payload = verifyJwt(token);
   if (!payload || payload.purpose === "totp") throw unauthorized("Invalid or expired token");
   const targetProjectId = requestedProjectId ?? payload.projectId;
-  let user = await one<{ role: string; email: string }>(
-    `select pm.role, u.email
+  let user = await one<{ role: string; email: string; token_version: number }>(
+    `select pm.role, u.email, u.token_version
      from project_memberships pm
      join users u on u.id = pm.user_id
      where pm.user_id = $1 and pm.project_id = $2`,
     [payload.sub, targetProjectId],
   );
   if (!user && !requestedProjectId) {
-    user = await one<{ role: string; email: string }>(
-      "select role, email from users where id = $1 and project_id = $2",
+    user = await one<{ role: string; email: string; token_version: number }>(
+      "select role, email, token_version from users where id = $1 and project_id = $2",
       [payload.sub, targetProjectId],
     );
   }
   if (!user) throw unauthorized("User no longer exists in this project");
+  if ((payload.tokenVersion ?? 0) !== user.token_version) {
+    throw unauthorized("Session has been revoked. Sign in again.");
+  }
   request.auth = {
     kind: "user",
     userId: payload.sub,

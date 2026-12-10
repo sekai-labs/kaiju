@@ -1,5 +1,5 @@
 import type { Plan } from "@kaiju/schema";
-import { durationToMs, planVuDemand, resolveSteps } from "@kaiju/runner";
+import { durationToMs, planVuDemand, resolveStandaloneSteps, resolveSteps } from "@kaiju/runner";
 import { one } from "../db.js";
 import { badRequest, forbidden } from "../errors.js";
 import type { EnvSnapshot } from "./environments.js";
@@ -7,6 +7,7 @@ import type { EnvSnapshot } from "./environments.js";
 export { planVuDemand };
 
 const METADATA_HOSTS = ["169.254.169.254", "metadata.google.internal", "metadata"];
+const ABSOLUTE_STEP_PATH_RE = /^https?:\/\//i;
 
 export interface GuardrailSettings {
   killSwitch: boolean;
@@ -127,11 +128,35 @@ export function assertTargetAllowed(env: EnvSnapshot, allowlist: string[], enfor
   }
 }
 
+/** Reject literal absolute URLs; they would bypass the base URL allowlist and metadata checks. */
+function assertRelativeStepPaths(plan: Plan): void {
+  const steps: Array<{ where: string; id: string; path: string }> = [];
+  for (const group of plan.groups) {
+    for (const step of resolveSteps(plan, group)) {
+      steps.push({ where: `group "${group.id}"`, id: step.id, path: step.path });
+    }
+  }
+  for (const step of resolveStandaloneSteps(plan, plan.setup)) {
+    steps.push({ where: "setup", id: step.id, path: step.path });
+  }
+  for (const step of resolveStandaloneSteps(plan, plan.teardown)) {
+    steps.push({ where: "teardown", id: step.id, path: step.path });
+  }
+  for (const step of steps) {
+    if (ABSOLUTE_STEP_PATH_RE.test(step.path.trim())) {
+      throw badRequest(
+        `Step "${step.id}" in ${step.where} uses an absolute URL path; paths must be relative to the environment base URL`,
+      );
+    }
+  }
+}
+
 /** Evaluate all guardrails for a prospective run. Throws HttpError on violation. */
 export function enforceGuardrails(context: GuardrailContext): void {
   if (context.settings.killSwitch) {
     throw forbidden("Global kill switch is enabled; runs are disabled.");
   }
+  assertRelativeStepPaths(context.plan);
   const timeoutMs = durationToMs(context.plan.timeout);
   if (timeoutMs > context.project.maxDurationSeconds * 1000) {
     throw badRequest(

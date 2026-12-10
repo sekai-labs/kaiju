@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { safeFetch, validateTarget } from "@kaiju/importer";
 import { authenticate, requireRole } from "../auth.js";
 import { config } from "../config.js";
 import { decryptText, encryptText, signJwt } from "../crypto.js";
@@ -42,6 +43,7 @@ interface UserRow {
   password_hash: string;
   display_name: string | null;
   role: string;
+  token_version?: number;
   totp_enabled?: boolean;
 }
 
@@ -90,11 +92,15 @@ const callbackSchema = z.object({
 
 /* ------------------------------- fetching -------------------------------- */
 
-let oauthFetch: typeof fetch = (input, init) => fetch(input, init);
+const defaultOAuthFetch: typeof fetch = (input, init) =>
+  safeFetch(input as string | URL | Request, init);
+let oauthFetch: typeof fetch = defaultOAuthFetch;
+let oauthFetchInjected = false;
 
 /** Replace the fetch implementation used for OAuth HTTP calls (tests). */
 export function setOAuthFetch(fn: typeof fetch | null): void {
-  oauthFetch = fn ?? ((input, init) => fetch(input, init));
+  oauthFetch = fn ?? defaultOAuthFetch;
+  oauthFetchInjected = fn !== null;
   discoveryCache.clear();
 }
 
@@ -122,16 +128,36 @@ async function fetchJson(url: string, init?: RequestInit): Promise<Record<string
   }
 }
 
+async function assertAllowedOAuthUrl(raw: string): Promise<void> {
+  if (oauthFetchInjected) return;
+  try {
+    await validateTarget(raw, false);
+  } catch {
+    throw new HttpError(400, "oauth_url_blocked", "OAuth provider URL is not allowed");
+  }
+}
+
 async function discover(provider: ProviderRow): Promise<OidcDiscovery> {
   const issuer = normalizeIssuer(provider.issuer ?? (provider.type === "google" ? GOOGLE_ISSUER : ""));
   if (!issuer) throw badRequest("OIDC provider is missing an issuer");
   const cached = discoveryCache.get(issuer);
   if (cached && cached.expiresAt > Date.now()) return cached.document;
+  await assertAllowedOAuthUrl(issuer);
   const document = (await fetchJson(`${issuer}/.well-known/openid-configuration`, {
     headers: { accept: "application/json" },
   })) as unknown as OidcDiscovery;
-  if (!document.authorization_endpoint || !document.token_endpoint) {
+  if (
+    typeof document.authorization_endpoint !== "string" ||
+    typeof document.token_endpoint !== "string" ||
+    !document.authorization_endpoint ||
+    !document.token_endpoint
+  ) {
     throw new HttpError(502, "oauth_discovery_invalid", "OIDC discovery document is missing endpoints");
+  }
+  await assertAllowedOAuthUrl(document.authorization_endpoint);
+  await assertAllowedOAuthUrl(document.token_endpoint);
+  if (typeof document.userinfo_endpoint === "string" && document.userinfo_endpoint) {
+    await assertAllowedOAuthUrl(document.userinfo_endpoint);
   }
   discoveryCache.set(issuer, { document, expiresAt: Date.now() + DISCOVERY_TTL_MS });
   return document;
@@ -444,6 +470,7 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
             role: user.role,
             email: user.email,
             purpose: "totp",
+            tokenVersion: user.token_version,
           },
           300,
         );
@@ -454,6 +481,7 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
         projectId: user.project_id,
         role: user.role,
         email: user.email,
+        tokenVersion: user.token_version,
       });
       return reply.redirect(loginRedirect(token, state.return_to));
     } catch (error) {
@@ -549,11 +577,10 @@ async function fetchProfile(provider: ProviderRow, code: string, verifier: strin
   });
   const subject = typeof info.sub === "string" ? info.sub : "";
   if (!subject) throw new HttpError(502, "oauth_subject_missing", "OIDC userinfo is missing a subject");
-  const emailVerified = info.email_verified;
   return {
     subject,
     email:
-      typeof info.email === "string" && info.email.length > 0 && emailVerified !== false
+      typeof info.email === "string" && info.email.length > 0 && info.email_verified === true
         ? info.email.toLowerCase()
         : null,
     name:
@@ -607,6 +634,9 @@ function placeholderPassword(): string {
   return `sso:${randomBytes(32).toString("base64url")}`;
 }
 
+const USER_COLUMNS =
+  "id, project_id, email, password_hash, display_name, role, token_version, totp_enabled";
+
 async function resolveUser(provider: ProviderRow, profile: OAuthProfile): Promise<UserRow> {
   return withTransaction(async (client) => {
     const identity = await one<{ user_id: string }>(
@@ -615,7 +645,11 @@ async function resolveUser(provider: ProviderRow, profile: OAuthProfile): Promis
       client,
     );
     if (identity) {
-      const user = await one<UserRow>("select * from users where id = $1", [identity.user_id], client);
+      const user = await one<UserRow>(
+        `select ${USER_COLUMNS} from users where id = $1`,
+        [identity.user_id],
+        client,
+      );
       if (!user) throw forbidden("Linked user no longer exists");
       if (profile.email) {
         await query(
@@ -629,7 +663,11 @@ async function resolveUser(provider: ProviderRow, profile: OAuthProfile): Promis
 
     let user: UserRow | null = null;
     if (profile.email) {
-      user = await one<UserRow>("select * from users where lower(email) = lower($1)", [profile.email], client);
+      user = await one<UserRow>(
+        `select ${USER_COLUMNS} from users where lower(email) = lower($1)`,
+        [profile.email],
+        client,
+      );
       if (user && user.project_id !== provider.project_id) {
         throw conflict("Email already belongs to another project");
       }
