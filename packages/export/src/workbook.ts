@@ -4,6 +4,11 @@ import { Buffer } from "node:buffer";
 import type { ScopeSummary, SloResult } from "@kaiju/runner";
 import { injectCharts, type ChartSpec } from "./chart.js";
 import {
+  endpointCalculationGuide,
+  ERROR_REFERENCE_CATALOG,
+  shortErrorSummary,
+} from "./error-definitions.js";
+import {
   cellNumber,
   normalizeErrorSnippet,
   runVerdict,
@@ -37,6 +42,64 @@ function put(worksheet: Worksheet, row: number, column: number, value: Scalar, n
   const cell = worksheet.getCell(row, column);
   cell.value = value;
   if (numFmt) cell.numFmt = numFmt;
+}
+
+export type ErrorRefMap = Map<string, number>;
+
+export function putErrorRef(
+  worksheet: Worksheet,
+  row: number,
+  column: number,
+  status: string | number | null | undefined,
+  category: string | null | undefined,
+  errorCode: string | null | undefined,
+  refRows?: ErrorRefMap,
+): ExcelJS.Cell {
+  const cell = worksheet.getCell(row, column);
+  const summary = shortErrorSummary(status, category, errorCode);
+  const targetRow = summary.refCode ? refRows?.get(summary.refCode.toLowerCase()) : undefined;
+  if (targetRow) {
+    cell.value = { text: summary.text, hyperlink: `#'Error Reference'!A${targetRow}` };
+    cell.font = { color: { argb: "FF1D4ED8" }, underline: true };
+  } else {
+    cell.value = summary.text;
+  }
+  cell.alignment = { wrapText: true, vertical: "middle" };
+  return cell;
+}
+
+export function buildErrorReferenceSheet(workbook: ExcelJS.Workbook): ErrorRefMap {
+  const worksheet = workbook.addWorksheet("Error Reference");
+  titleRow(worksheet, 1, "Error Reference — complete catalog of HTTP statuses, k6 codes & error categories", 5);
+  headerRow(worksheet, 2, [
+    "Code / Key",
+    "Type",
+    "Short Meaning",
+    "Full Definition",
+    "Common Causes & What to Check",
+  ]);
+  const refRows: ErrorRefMap = new Map();
+  let row = 3;
+  for (const entry of ERROR_REFERENCE_CATALOG) {
+    put(worksheet, row, 1, entry.code);
+    worksheet.getCell(row, 1).font = { bold: true };
+    put(worksheet, row, 2, entry.kind);
+    put(worksheet, row, 3, entry.shortLabel);
+    worksheet.getCell(row, 3).font = { bold: true };
+    put(worksheet, row, 4, entry.definition);
+    put(worksheet, row, 5, entry.commonCauses);
+    for (let c = 1; c <= 5; c += 1) {
+      const cell = worksheet.getCell(row, c);
+      cell.alignment = { wrapText: true, vertical: "middle" };
+    }
+    worksheet.getRow(row).height = 30;
+    refRows.set(entry.code.toLowerCase(), row);
+    row += 1;
+  }
+  if (row > 3) worksheet.autoFilter = `A2:E${row - 1}`;
+  setWidths(worksheet, [16, 18, 30, 56, 56]);
+  worksheet.views = [{ state: "frozen", ySplit: 2 }];
+  return refRows;
 }
 
 function titleRow(worksheet: Worksheet, row: number, text: string, span: number): void {
@@ -149,6 +212,7 @@ function buildStageSheet(
   label: string,
   sheetName: string,
   index: number,
+  refRows?: ErrorRefMap,
 ): ChartSpec | null {
   const worksheet = workbook.addWorksheet(sheetName);
   const overall = run.summary.overall;
@@ -195,12 +259,12 @@ function buildStageSheet(
   row += 1;
   sectionRow(worksheet, row, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY", span);
   row += 1;
-  headerRow(worksheet, row, ["HTTP status", "Category", "Count", "Share"]);
+  headerRow(worksheet, row, ["HTTP status", "Category", "Count", "Share", "Error definition"]);
   row += 1;
   const statuses = statusEntries(overall);
   if (statuses.length === 0) {
     put(worksheet, row, 1, "No failures recorded");
-    worksheet.mergeCells(row, 1, row, 4);
+    worksheet.mergeCells(row, 1, row, 5);
     row += 1;
   } else {
     for (const status of statuses) {
@@ -208,6 +272,7 @@ function buildStageSheet(
       put(worksheet, row, 2, status.category);
       put(worksheet, row, 3, status.count, INT);
       put(worksheet, row, 4, overall.requests > 0 ? status.count / overall.requests : 0, PCT);
+      putErrorRef(worksheet, row, 5, status.key, status.category, undefined, refRows);
       row += 1;
     }
   }
@@ -254,6 +319,25 @@ function buildStageSheet(
     colorScale(worksheet, `D${firstEndpoint}:D${lastEndpoint}`);
     colorScale(worksheet, `G${firstEndpoint}:G${lastEndpoint}`);
     worksheet.autoFilter = `A${endpointHeader}:K${lastEndpoint}`;
+  }
+
+  row += 1;
+  sectionRow(worksheet, row, "CALCULATION METHODOLOGY (ENDPOINT PERFORMANCE & FAILURE BREAKDOWN)", span);
+  row += 1;
+  headerRow(worksheet, row, ["Metric / Column", "How It Is Calculated", "Detailed Description"]);
+  worksheet.mergeCells(row, 3, row, span);
+  row += 1;
+  for (const item of endpointCalculationGuide(run)) {
+    put(worksheet, row, 1, item.metric);
+    worksheet.getCell(row, 1).font = { bold: true };
+    worksheet.getCell(row, 1).alignment = { wrapText: true, vertical: "middle" };
+    put(worksheet, row, 2, item.formula);
+    worksheet.getCell(row, 2).alignment = { wrapText: true, vertical: "middle" };
+    worksheet.mergeCells(row, 3, row, span);
+    put(worksheet, row, 3, item.description);
+    worksheet.getCell(row, 3).alignment = { wrapText: true, vertical: "middle" };
+    worksheet.getRow(row).height = 30;
+    row += 1;
   }
 
   setWidths(worksheet, [30, 14, 12, 12, 12, 12, 12, 12, 14, 14, 12]);
@@ -448,10 +532,10 @@ export function buildErrorsSheet(
   workbook: ExcelJS.Workbook,
   runs: ExportRunData[],
   labels: string[],
-  options: { includeSignatures?: boolean } = {},
+  options: { includeSignatures?: boolean; refRows?: ErrorRefMap } = {},
 ): void {
   const worksheet = workbook.addWorksheet("Errors");
-  titleRow(worksheet, 1, "Errors — capped at 1000 samples", 10);
+  titleRow(worksheet, 1, "Errors — capped at 1000 samples", 11);
   let row = 2;
 
   if (options.includeSignatures) {
@@ -486,7 +570,7 @@ export function buildErrorsSheet(
     const sorted = [...groups.values()].sort(
       (a, b) => b.count - a.count || a.stage.localeCompare(b.stage) || a.step.localeCompare(b.step),
     );
-    sectionRow(worksheet, row, "ERROR SIGNATURES (GROUPED BY STEP, STATUS, CODE & NORMALIZED SNIPPET)", 10);
+    sectionRow(worksheet, row, "ERROR SIGNATURES (GROUPED BY STEP, STATUS, CODE & NORMALIZED SNIPPET)", 11);
     row += 1;
     headerRow(worksheet, row, [
       "Stage",
@@ -497,11 +581,12 @@ export function buildErrorsSheet(
       "Count",
       "% of Sampled Errors",
       "Normalized snippet",
+      "Error definition",
     ]);
     row += 1;
     if (sorted.length === 0) {
       put(worksheet, row, 1, "No error samples recorded");
-      worksheet.mergeCells(row, 1, row, 8);
+      worksheet.mergeCells(row, 1, row, 9);
       row += 1;
     } else {
       for (const item of sorted) {
@@ -513,11 +598,12 @@ export function buildErrorsSheet(
         put(worksheet, row, 6, item.count, INT);
         put(worksheet, row, 7, totalSampled > 0 ? item.count / totalSampled : 0, PCT);
         put(worksheet, row, 8, item.snippet);
+        putErrorRef(worksheet, row, 9, item.status, item.category, item.errorCode, options.refRows);
         row += 1;
       }
     }
     row += 1;
-    sectionRow(worksheet, row, "ERROR SAMPLES (RAW)", 10);
+    sectionRow(worksheet, row, "ERROR SAMPLES (RAW)", 11);
     row += 1;
   }
 
@@ -533,6 +619,7 @@ export function buildErrorsSheet(
     "Method",
     "Endpoint",
     "Snippet",
+    "Error definition",
   ]);
   row = sampleHeader + 1;
   const firstSampleRow = row;
@@ -550,11 +637,12 @@ export function buildErrorsSheet(
       put(worksheet, row, 8, error.method ?? "—");
       put(worksheet, row, 9, error.endpoint ? redactSecrets(error.endpoint) : "—");
       put(worksheet, row, 10, sanitizeSnippet(error.snippet));
+      putErrorRef(worksheet, row, 11, error.status, error.category, error.errorCode, options.refRows);
       row += 1;
     }
   }
-  if (row > firstSampleRow) worksheet.autoFilter = `A${sampleHeader}:J${row - 1}`;
-  setWidths(worksheet, [18, 24, 16, 16, 12, 18, 18, 10, 36, 60]);
+  if (row > firstSampleRow) worksheet.autoFilter = `A${sampleHeader}:K${row - 1}`;
+  setWidths(worksheet, [18, 24, 16, 16, 12, 18, 18, 10, 36, 60, 52]);
   worksheet.views = [{ state: "frozen", ySplit: options.includeSignatures ? 1 : 2 }];
 }
 
@@ -759,22 +847,23 @@ export async function buildClassicWorkbook(
   workbook.title = "kaiju run export";
   workbook.created = new Date();
 
-  const used = new Set<string>(["plan comparison", "timeline", "errors", "heatmap", "slo verdict"]);
+  const used = new Set<string>(["plan comparison", "timeline", "errors", "heatmap", "slo verdict", "error reference"]);
   if (options.includeRaw) used.add("raw");
 
   const labels = runs.map((run, index) => stageLabel(run, index));
 
   buildComparisonSheet(workbook, runs, labels);
+  const refRows = buildErrorReferenceSheet(workbook);
 
   const charts: ChartSpec[] = [];
   runs.forEach((run, index) => {
     const sheetName = safeSheetName(labels[index], used);
-    const chart = buildStageSheet(workbook, run, labels[index], sheetName, index);
+    const chart = buildStageSheet(workbook, run, labels[index], sheetName, index, refRows);
     if (chart) charts.push(chart);
   });
 
   buildTimelineSheet(workbook, runs, labels);
-  buildErrorsSheet(workbook, runs, labels);
+  buildErrorsSheet(workbook, runs, labels, { refRows });
   buildHeatmapSheet(workbook, runs, labels);
   buildSloSheet(workbook, runs, labels);
 

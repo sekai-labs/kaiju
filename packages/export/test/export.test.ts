@@ -425,6 +425,7 @@ describe("detailed benchmark Excel export", () => {
       "Timing & Payload",
       "SLO verdict",
       "Errors",
+      "Error Reference",
       "Timeline",
     ]);
     expect(cellText(sheet, 1, 1)).toBe("API Benchmark — Rate Plan Comparison");
@@ -752,11 +753,12 @@ describe("detailed benchmark Excel export", () => {
     expect(cellText(sheet, healthRow, 13)).toContain("(success)");
     expect(cellText(sheet, healthRow, 14)).toBe("None (0.00%)");
 
-    expect(sheet.autoFilter).toBe(`A${header}:N${sheet.rowCount}`);
+    const stepCount = Object.keys(runs[0].summary.steps).length;
+    expect(sheet.autoFilter).toBe(`A${header}:N${header + stepCount}`);
     const failingRow = findRow(sheet, 2, "/api/list-products");
     expect(cellText(sheet, failingRow, 13)).toContain("500:");
     expect(cellText(sheet, failingRow, 13)).toContain("(server_error)");
-    expect(cellText(sheet, failingRow, 14)).toContain("server_error");
+    expect(cellText(sheet, failingRow, 14)).toContain("HTTP 500 (Internal Server Error):");
     expect(sheet.getCell(failingRow, 6).fill).toMatchObject({
       type: "pattern",
       fgColor: { argb: "FFFEF3C7" },
@@ -896,12 +898,60 @@ describe("detailed benchmark Excel export", () => {
     expect(errorsSheet.getCell(sigSection + 2, 6).value).toBe(2);
     expect(cellText(errorsSheet, sigSection + 2, 8)).not.toContain("hunter2");
     expect(cellText(errorsSheet, sigSection + 2, 8)).toContain("[REDACTED]");
+    expect(cellText(errorsSheet, sigSection + 1, 9)).toBe("Error definition");
+    expect(cellText(errorsSheet, sigSection + 2, 9)).toBe("Internal Server Error (see Error Reference)");
     const rawSection = findRow(errorsSheet, 1, "ERROR SAMPLES (RAW)");
     expect(rawSection).toBeGreaterThan(sigSection);
+    expect(cellText(errorsSheet, rawSection + 1, 11)).toBe("Error definition");
+    expect(cellText(errorsSheet, rawSection + 2, 11)).toBe("Internal Server Error (see Error Reference)");
+
+    const refSheet = workbook.getWorksheet("Error Reference")!;
+    expect(refSheet).toBeTruthy();
+    const row500 = findRow(refSheet, 1, "500");
+    expect(row500).toBeGreaterThan(2);
+    expect(cellText(refSheet, row500, 3)).toBe("Internal Server Error");
+    expect(cellText(refSheet, row500, 4)).toContain("HTTP 500 Internal Server Error");
+    expect(cellText(refSheet, row500, 5)).toContain("database connection pool");
+    expect(findRow(refSheet, 1, "1050")).toBeGreaterThan(2);
+    expect(findRow(refSheet, 1, "timeout")).toBeGreaterThan(2);
+    expect(findRow(refSheet, 1, "transport")).toBeGreaterThan(2);
 
     const timelineSheet = workbook.getWorksheet("Timeline")!;
     expect(timelineSheet).toBeTruthy();
     expect(timelineSheet.rowCount).toBeGreaterThan(2);
+  });
+
+  it("writes error definitions in failure distribution and calculation methodology for endpoint breakdown", async () => {
+    const workbook = await readBack(buffer);
+    const sheet = workbook.getWorksheet("Stage A")!;
+
+    const distSection = findRow(sheet, 1, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY");
+    expect(cellText(sheet, distSection + 1, 7)).toBe("Error Definition");
+    expect(cellText(sheet, distSection + 2, 7)).toBe("Internal Server Error (see Error Reference)");
+
+    const zip = await JSZip.loadAsync(buffer);
+    const stageSheetXml = await zip.file("xl/worksheets/sheet2.xml")!.async("string");
+    expect(stageSheetXml).toMatch(/<hyperlink ref="G\d+" location="(?:'|&apos;)Error Reference(?:'|&apos;)!A\d+"\/>/);
+
+    const guideSection = findRow(
+      sheet,
+      1,
+      "CALCULATION METHODOLOGY & METRIC DEFINITIONS (ENDPOINT PERFORMANCE & FAILURE BREAKDOWN)",
+    );
+    expect(guideSection).toBeGreaterThan(findRow(sheet, 1, "ENDPOINT PERFORMANCE & FAILURE BREAKDOWN"));
+    expect(cellText(sheet, guideSection + 1, 1)).toBe("Column / Metric");
+    expect(cellText(sheet, guideSection + 1, 4)).toBe("How It Is Calculated (Formula)");
+    expect(cellText(sheet, guideSection + 1, 8)).toBe("Detailed Description & Interpretation");
+
+    const loadTargetRow = guideSection + 2;
+    expect(cellText(sheet, loadTargetRow, 1)).toContain("How This Test Load Worked (");
+    expect(cellText(sheet, loadTargetRow, 8)).toContain("simulated users");
+    expect(cellText(sheet, loadTargetRow, 8)).toContain("does NOT mean");
+
+    const failurePctRow = findRow(sheet, 1, "Failure %");
+    expect(failurePctRow).toBeGreaterThan(guideSection + 1);
+    expect(cellText(sheet, failurePctRow, 4)).toContain("Failures / Requests");
+    expect(cellText(sheet, failurePctRow, 8)).toContain("Share of this endpoint's requests that failed");
   });
 });
 

@@ -3,6 +3,7 @@ import type { Worksheet } from "exceljs";
 import { Buffer } from "node:buffer";
 import type { ScopeSummary } from "@kaiju/runner";
 import { injectCharts, type ChartSeries, type ChartSpec } from "./chart.js";
+import { endpointCalculationGuide, errorReferenceRowMap, friendlyErrorLabel, shortErrorSummary } from "./error-definitions.js";
 import {
   classifyTimingBottleneck,
   observedRpm,
@@ -17,7 +18,15 @@ import {
 } from "./helpers.js";
 import { formatCell, redactSecrets } from "./sanitize.js";
 import type { ExportOptions, ExportRunData, PlanStepMeta } from "./types.js";
-import { buildErrorsSheet, buildRawSheet, buildSloSheet, buildTimelineSheet } from "./workbook.js";
+import {
+  buildErrorReferenceSheet,
+  buildErrorsSheet,
+  buildRawSheet,
+  buildSloSheet,
+  buildTimelineSheet,
+  putErrorRef,
+  type ErrorRefMap,
+} from "./workbook.js";
 
 const NAVY = "FF1B365D";
 const SLATE = "FF2C5282";
@@ -211,7 +220,7 @@ function statusText(summary: ScopeSummary): string {
   }
   entries.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
   if (entries.length === 0) return "None";
-  return entries.map((entry) => `${entry.key}: ${entry.count} (${categoryLabel(entry.category)})`).join(", ");
+  return entries.map((entry) => `${entry.key}: ${entry.count} (${categoryLabel(entry.category)})`).join("\n");
 }
 
 function failureBreakdown(buckets: FailureCount[]): string {
@@ -221,9 +230,10 @@ function failureBreakdown(buckets: FailureCount[]): string {
     .filter((bucket) => bucket.count > 0)
     .map((bucket) => {
       const pct = (bucket.count / total) * 100;
-      return `${bucket.status} (${categoryLabel(bucket.category)}): ${bucket.count} (${pct.toFixed(2)}%)`;
+      const label = friendlyErrorLabel(bucket.status, bucket.category);
+      return `${label}: ${bucket.count} of ${total} failures (${pct.toFixed(2)}%)`;
     })
-    .join(", ");
+    .join("\n");
 }
 
 interface EndpointRow {
@@ -453,8 +463,9 @@ function writeFailureDistribution(
   endpoints: EndpointRow[],
   totalFailures: number,
   startRow: number,
+  refRows?: ErrorRefMap,
 ): { endRow: number; firstDataRow: number; lastDataRow: number; buckets: FailureBucket[] } {
-  sectionCell(worksheet, startRow, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY", 6);
+  sectionCell(worksheet, startRow, "FAILURE DISTRIBUTION BY HTTP STATUS / ERROR CATEGORY", 7);
   const headerRow = startRow + 1;
   headerCells(worksheet, headerRow, [
     "Status Code",
@@ -463,6 +474,7 @@ function writeFailureDistribution(
     "Failure Count",
     "% of Total Failures",
     "Affected Endpoints",
+    "Error Definition",
   ]);
   worksheet.getRow(headerRow).height = 24;
 
@@ -476,12 +488,16 @@ function writeFailureDistribution(
     put(worksheet, row, 4, 0, INT, { fill: WHITE, align: "right" });
     put(worksheet, row, 5, 0, PCT, { fill: WHITE, align: "right" });
     put(worksheet, row, 6, 0, INT, { fill: WHITE, align: "right" });
-    for (let column = 1; column <= 6; column += 1) border(worksheet.getCell(row, column));
+    const defCell = putErrorRef(worksheet, row, 7, "None", "none", undefined, refRows);
+    defCell.fill = fill(WHITE);
+    for (let column = 1; column <= 7; column += 1) border(worksheet.getCell(row, column));
+    worksheet.getRow(row).height = 24;
     row += 1;
   } else {
     buckets.forEach((bucket, index) => {
       const palette = categoryPalette(bucket.category);
       const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+      const summary = shortErrorSummary(bucket.status, bucket.category);
       put(worksheet, row, 1, bucket.status, undefined, { fill: rowFill });
       put(worksheet, row, 2, categoryLabel(bucket.category), undefined, {
         fill: palette.bg,
@@ -496,7 +512,10 @@ function writeFailureDistribution(
         align: "right",
       });
       put(worksheet, row, 6, bucket.endpoints.size, INT, { fill: rowFill, align: "right" });
-      for (let column = 1; column <= 6; column += 1) border(worksheet.getCell(row, column));
+      const defCell = putErrorRef(worksheet, row, 7, bucket.status, bucket.category, undefined, refRows);
+      defCell.fill = fill(rowFill);
+      for (let column = 1; column <= 7; column += 1) border(worksheet.getCell(row, column));
+      worksheet.getRow(row).height = Math.max(24, Math.ceil(summary.text.length / 26) * 14);
       row += 1;
     });
   }
@@ -509,7 +528,8 @@ function writeFailureDistribution(
   put(worksheet, row, 4, totalFailures, INT, { fill: KPI_LABEL, bold: true, align: "right" });
   put(worksheet, row, 5, totalFailures > 0 ? 1 : 0, PCT, { fill: KPI_LABEL, bold: true, align: "right" });
   put(worksheet, row, 6, affected, INT, { fill: KPI_LABEL, bold: true, align: "right" });
-  for (let column = 1; column <= 6; column += 1) border(worksheet.getCell(row, column));
+  put(worksheet, row, 7, null, undefined, { fill: KPI_LABEL });
+  for (let column = 1; column <= 7; column += 1) border(worksheet.getCell(row, column));
   return { endRow: row, firstDataRow, lastDataRow, buckets };
 }
 
@@ -574,11 +594,63 @@ function writeEndpointTable(
         cell.font = { bold: summary.failures > 0, color: { argb: palette.fg } };
       }
     });
-    worksheet.getRow(row).height = 34;
+    const statusLines = statusText(summary).split("\n").length;
+    const breakdownLines = Math.max(1, endpoint.failureBuckets.length);
+    worksheet.getRow(row).height = Math.max(34, Math.max(statusLines, breakdownLines) * 16 + 10);
     row += 1;
   });
 
   worksheet.autoFilter = `A${headerRow}:N${row - 1}`;
+  return row - 1;
+}
+
+function writeEndpointCalculationGuide(worksheet: Worksheet, startRow: number, run: ExportRunData): number {
+  sectionCell(
+    worksheet,
+    startRow,
+    "CALCULATION METHODOLOGY & METRIC DEFINITIONS (ENDPOINT PERFORMANCE & FAILURE BREAKDOWN)",
+    14,
+  );
+  const headerRow = startRow + 1;
+  worksheet.mergeCells(headerRow, 1, headerRow, 3);
+  worksheet.mergeCells(headerRow, 4, headerRow, 7);
+  worksheet.mergeCells(headerRow, 8, headerRow, 14);
+  const headerAssignments: Array<[number, string]> = [
+    [1, "Column / Metric"],
+    [4, "How It Is Calculated (Formula)"],
+    [8, "Detailed Description & Interpretation"],
+  ];
+  for (const [col, title] of headerAssignments) {
+    const cell = worksheet.getCell(headerRow, col);
+    cell.value = title;
+    cell.font = { name: "Calibri", bold: true, size: 10, color: { argb: WHITE } };
+    cell.fill = fill(HEADER);
+    cell.alignment = { horizontal: "left", vertical: "middle", wrapText: true };
+  }
+  for (let c = 1; c <= 14; c += 1) {
+    const cell = worksheet.getCell(headerRow, c);
+    cell.fill = fill(HEADER);
+    border(cell);
+  }
+  worksheet.getRow(headerRow).height = 24;
+
+  let row = headerRow + 1;
+  endpointCalculationGuide(run).forEach((item, index) => {
+    const rowFill = index % 2 === 1 ? ZEBRA : WHITE;
+    worksheet.mergeCells(row, 1, row, 3);
+    worksheet.mergeCells(row, 4, row, 7);
+    worksheet.mergeCells(row, 8, row, 14);
+    put(worksheet, row, 1, item.metric, undefined, { fill: rowFill, bold: true, wrap: true });
+    put(worksheet, row, 4, item.formula, undefined, { fill: rowFill, wrap: true });
+    put(worksheet, row, 8, item.description, undefined, { fill: rowFill, wrap: true });
+    for (let c = 1; c <= 14; c += 1) {
+      const cell = worksheet.getCell(row, c);
+      cell.fill = fill(rowFill);
+      border(cell);
+    }
+    worksheet.getRow(row).height = Math.max(30, Math.ceil(item.description.length / 110) * 15);
+    row += 1;
+  });
   return row - 1;
 }
 
@@ -587,6 +659,7 @@ function buildDetailedStageSheet(
   run: ExportRunData,
   label: string,
   sheetName: string,
+  refRows?: ErrorRefMap,
 ): ChartSpec | null {
   const worksheet = workbook.addWorksheet(sheetName);
   const overall = run.summary.overall;
@@ -612,11 +685,12 @@ function buildDetailedStageSheet(
   sectionCell(worksheet, 5, "KPI SUMMARY", 14);
   writeKpiTiles(worksheet, endpoints, overall);
 
-  const distribution = writeFailureDistribution(worksheet, endpoints, overall.failures, 9);
+  const distribution = writeFailureDistribution(worksheet, endpoints, overall.failures, 9, refRows);
   const endpointStart = Math.max(distribution.endRow + 2, 28);
-  writeEndpointTable(worksheet, endpoints, overall.failures, endpointStart);
+  const endpointEnd = writeEndpointTable(worksheet, endpoints, overall.failures, endpointStart);
+  writeEndpointCalculationGuide(worksheet, endpointEnd + 2, run);
 
-  setWidths(worksheet, [16, 39, 48, 16, 18, 18, 18, 20, 16, 16, 16, 22, 42, 46]);
+  setWidths(worksheet, [16, 39, 48, 16, 18, 18, 30, 20, 16, 16, 16, 22, 42, 46]);
 
   const categories =
     distribution.buckets.length === 0
@@ -721,7 +795,12 @@ function buildDetailedComparisonSheet(
   const targets = Array.from(new Set(runs.map((run) => redactSecrets(run.target)).filter(Boolean)));
 
   bannerCell(worksheet, 1, "API Benchmark — Rate Plan Comparison", 18);
-  subtitleCell(worksheet, 2, `Target: ${targets.join(", ") || "unspecified"}  |  Plans compared: ${plans.length}`, 18);
+  subtitleCell(
+    worksheet,
+    2,
+    `Target: ${targets.join(", ") || "unspecified"}  |  Plans compared: ${plans.length}  |  Note: Stage Target RPS (e.g., 50 VUs / 100 RPS) is the aggregate rate shared across all VUs & endpoints, not per-endpoint or per-VU.`,
+    18,
+  );
   worksheet.getRow(3).height = 8;
 
   sectionCell(worksheet, 4, "STAGE SUMMARY", 11);
@@ -835,7 +914,9 @@ function buildDetailedComparisonSheet(
           cell.font = { bold: summary.failures > 0, color: { argb: palette.fg } };
         }
       });
-      worksheet.getRow(row).height = 34;
+      const statusLines = statusText(summary).split("\n").length;
+    const breakdownLines = Math.max(1, endpoint.failureBuckets.length);
+    worksheet.getRow(row).height = Math.max(34, Math.max(statusLines, breakdownLines) * 16 + 10);
       row += 1;
       endpointRowsWritten += 1;
     }
@@ -1213,7 +1294,7 @@ function buildDiagnosticsSheet(workbook: ExcelJS.Workbook, runs: ExportRunData[]
       put(worksheet, row, 8, stepVerdict(run, ep.stepId), undefined, { fill: rowFill, align: "center" });
       put(worksheet, row, 9, failureBreakdown(ep.failureBuckets), undefined, { fill: rowFill, wrap: true });
       for (let c = 1; c <= span; c += 1) border(worksheet.getCell(row, c));
-      worksheet.getRow(row).height = 26;
+      worksheet.getRow(row).height = Math.max(26, ep.failureBuckets.length * 16 + 10);
       row += 1;
     });
   }
@@ -1324,24 +1405,27 @@ export async function buildDetailedWorkbook(
     "timing & payload",
     "slo verdict",
     "errors",
+    "error reference",
     "timeline",
   ]);
   if (options.includeRaw) used.add("raw");
 
+  const refRows = errorReferenceRowMap();
   const labels = runs.map((run, index) => stageLabel(run, index));
   const comparison = buildDetailedComparisonSheet(workbook, runs, labels);
   const charts = [...comparison.charts];
 
   for (let index = 0; index < runs.length; index += 1) {
     const sheetName = safeSheetName(labels[index], used);
-    const chart = buildDetailedStageSheet(workbook, runs[index], labels[index], sheetName);
+    const chart = buildDetailedStageSheet(workbook, runs[index], labels[index], sheetName, refRows);
     if (chart) charts.push(chart);
   }
 
   buildDiagnosticsSheet(workbook, runs, labels);
   buildTimingPayloadSheet(workbook, runs, labels);
   buildSloSheet(workbook, runs, labels);
-  buildErrorsSheet(workbook, runs, labels, { includeSignatures: true });
+  buildErrorsSheet(workbook, runs, labels, { includeSignatures: true, refRows });
+  buildErrorReferenceSheet(workbook);
   buildTimelineSheet(workbook, runs, labels);
 
   if (options.includeRaw) {

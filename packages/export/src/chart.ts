@@ -146,10 +146,65 @@ function nextRelationshipId(relsXml: string): string {
  * references exactly one drawing, so charts sharing a sheet share an anchor
  * document.
  */
-export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<Buffer> {
-  if (specs.length === 0) return buffer;
+/**
+ * Converts ExcelJS-generated external-style `#Sheet!Cell` hyperlinks into
+ * spec-compliant OOXML internal worksheet links (`location="Sheet!Cell"` without `r:id`).
+ */
+async function fixInternalHyperlinks(zip: JSZip): Promise<void> {
+  const sheetFiles = Object.keys(zip.files).filter((name) => /^xl\/worksheets\/sheet\d+\.xml$/.test(name));
+  for (const sheetPath of sheetFiles) {
+    const file = zip.file(sheetPath);
+    if (!file) continue;
+    const xml = await file.async("string");
+    if (!xml.includes("location=\"#")) continue;
 
+    const removedRelIds = new Set<string>();
+    const updatedXml = xml.replace(
+      /<hyperlink\s+([^>]*?)\/>/g,
+      (full, attrs: string) => {
+        const locMatch = attrs.match(/location="#([^"]*)"/);
+        if (!locMatch) return full;
+        const ridMatch = attrs.match(/r:id="([^"]*)"/);
+        if (ridMatch) removedRelIds.add(ridMatch[1]);
+        const cleaned = attrs
+          .replace(/\s*r:id="[^"]*"/g, "")
+          .replace(/location="#([^"]*)"/, `location="$1"`)
+          .trim();
+        return `<hyperlink ${cleaned}/>`;
+      },
+    );
+    zip.file(sheetPath, updatedXml);
+
+    if (removedRelIds.size > 0) {
+      const sheetName = sheetPath.split("/").pop()!;
+      const relsPath = `xl/worksheets/_rels/${sheetName}.rels`;
+      const relsFile = zip.file(relsPath);
+      if (relsFile) {
+        let relsXml = await relsFile.async("string");
+        for (const rid of removedRelIds) {
+          relsXml = relsXml.replace(new RegExp(`<Relationship\\s+Id="${rid}"[^>]*/>`, "g"), "");
+        }
+        if (/<Relationships[^>]*>\s*<\/Relationships>/.test(relsXml)) {
+          zip.remove(relsPath);
+        } else {
+          zip.file(relsPath, relsXml);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Injects native OOXML column charts into an ExcelJS-generated `.xlsx` buffer.
+ * Also fixes internal `#Sheet!Cell` hyperlinks so Excel & LibreOffice navigate
+ * directly to the target sheet without treating them as external URLs.
+ */
+export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<Buffer> {
   const zip = await JSZip.loadAsync(buffer);
+  if (specs.length === 0) {
+    await fixInternalHyperlinks(zip);
+    return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  }
 
   const contentTypesFile = zip.file("[Content_Types].xml");
   if (!contentTypesFile) throw new Error("xlsx is missing [Content_Types].xml");
@@ -223,5 +278,6 @@ export async function injectCharts(buffer: Buffer, specs: ChartSpec[]): Promise<
     }
   }
 
+  await fixInternalHyperlinks(zip);
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
