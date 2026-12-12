@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plan } from "@kaiju/schema";
@@ -49,6 +49,7 @@ export interface K6RunOptions {
 
 export interface K6RunResult {
   exitCode: number;
+  signal: NodeJS.Signals | null;
   windows: WindowBatch[];
   summary: RunSummary;
   stderr: string;
@@ -56,6 +57,15 @@ export interface K6RunResult {
   durationMs: number;
   tempDir: string;
   timedOut: boolean;
+}
+
+function exitCodeForTermination(code: number | null, signal: NodeJS.Signals | null): number {
+  if (typeof code === "number") return code;
+  if (signal) {
+    const sigNum = (osConstants.signals as Record<string, number | undefined>)[signal];
+    if (typeof sigNum === "number") return 128 + sigNum;
+  }
+  return 1;
 }
 
 const runnerPath = fileURLToPath(new URL("../k6/runner.js", import.meta.url));
@@ -187,6 +197,7 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
   const exit = Promise.withResolvers<number>();
   let settled = false;
   let lastExitCode: number | null = null;
+  let lastSignal: NodeJS.Signals | null = null;
   let sigkillTimer: NodeJS.Timeout | null = null;
   let closeFallbackTimer: NodeJS.Timeout | null = null;
 
@@ -205,7 +216,7 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
       } catch {
         // ignore stream teardown errors
       }
-      resolveExit(lastExitCode ?? 1);
+      resolveExit(exitCodeForTermination(lastExitCode, lastSignal));
     }, closeFallbackMs);
     closeFallbackTimer.unref();
   };
@@ -240,11 +251,16 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
     stderr += `\n${String(error)}`;
     resolveExit(127);
   });
-  child.on("exit", (code) => {
+  child.on("exit", (code, signal) => {
     lastExitCode = code;
+    if (signal) lastSignal = signal;
     startCloseFallback();
   });
-  child.on("close", (code) => resolveExit(code ?? lastExitCode ?? 1));
+  child.on("close", (code, signal) => {
+    const finalSignal = signal ?? lastSignal;
+    if (finalSignal) lastSignal = finalSignal;
+    resolveExit(exitCodeForTermination(code ?? lastExitCode, finalSignal));
+  });
   let exitCode = 1;
   try {
     exitCode = await exit.promise;
@@ -259,6 +275,11 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
     options.signal?.removeEventListener("abort", abort);
     if (stdoutRemainder.trim()) options.onLog?.(stdoutRemainder.trim(), "stdout");
     if (stderrRemainder.trim()) options.onLog?.(stderrRemainder.trim(), "stderr");
+    if (lastSignal) {
+      const signalNote = `k6 terminated by signal ${lastSignal} (exit code ${exitCode})`;
+      stderr = appendCapped(stderr, (stderr && !stderr.endsWith("\n") ? "\n" : "") + signalNote + "\n");
+      options.onLog?.(signalNote, "stderr");
+    }
     await stream.stop().catch(() => {});
   }
   for (const batch of aggregator.flushAll()) {
@@ -276,6 +297,7 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
 
   return {
     exitCode,
+    signal: lastSignal,
     windows: allWindows,
     summary,
     stderr,

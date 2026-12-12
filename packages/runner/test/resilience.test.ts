@@ -154,4 +154,31 @@ process.exit(0);
     expect(result.stdout).toContain("parent exiting while grandchild keeps stdout open");
     expect(elapsed).toBeLessThan(2_000);
   });
+
+  it("reports POSIX exit code and signal diagnostics when k6 is killed by SIGKILL", async () => {
+    const fakeK6 = join(testDir, "k6-sigkill");
+    await writeFile(
+      fakeK6,
+      `#!/usr/bin/env node
+process.kill(process.pid, "SIGKILL");
+`,
+      { mode: 0o755 },
+    );
+    await chmod(fakeK6, 0o755);
+
+    const logged: Array<{ line: string; stream: "stdout" | "stderr" }> = [];
+    const result = await runK6({
+      plan,
+      k6Path: fakeK6,
+      onLog: (line, stream) => logged.push({ line, stream }),
+    });
+
+    expect(result.signal).toBe("SIGKILL");
+    expect(result.exitCode).toBe(137);
+    expect(result.stderr).toContain("k6 terminated by signal SIGKILL (exit code 137)");
+    expect(logged).toContainEqual({
+      line: "k6 terminated by signal SIGKILL (exit code 137)",
+      stream: "stderr",
+    });
+  });
 });

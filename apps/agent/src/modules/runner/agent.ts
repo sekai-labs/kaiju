@@ -308,7 +308,9 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
       status === "failed"
         ? redact(
             tail(result.stderr) ||
-              `k6 exited with code ${result.exitCode}${result.timedOut ? " (timed out)" : ""}`,
+              (result.signal
+                ? `k6 terminated by signal ${result.signal} (exit code ${result.exitCode})`
+                : `k6 exited with code ${result.exitCode}${result.timedOut ? " (timed out)" : ""}`),
           )
         : null;
 
@@ -326,6 +328,7 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
       await ctx.client.complete(runId, body);
       logger.info(`Run ${runId} ${status}`, {
         exitCode: result.exitCode,
+        signal: result.signal,
         k6Version,
         windows: result.windows.length,
       });
