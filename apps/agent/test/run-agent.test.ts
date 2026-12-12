@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PlanSchema } from "@kaiju/schema";
-import { runAgent } from "../src/agent.js";
-import type { AgentLogger, RunWorkPayload } from "../src/types.js";
+import { AGENT_VERSION } from "../src/shared/config.js";
+import { runAgent } from "../src/modules/runner/agent.js";
+import type { AgentLogger, RunWorkPayload } from "../src/shared/types.js";
 
 const RUN_ID = "11111111-1111-4111-8111-111111111111";
 const REGISTERED_TOKEN = "agent_registered_token";
@@ -308,7 +309,7 @@ describe("runAgent one-shot", () => {
     const heartbeat = server.state.requests.find((request) => request.path === "/api/agents/heartbeat");
     expect(heartbeat).toBeDefined();
     expect(heartbeat!.headers.authorization).toBe(`Bearer ${REGISTERED_TOKEN}`);
-    expect(heartbeat!.body).toMatchObject({ version: "0.2.0" });
+    expect(heartbeat!.body).toMatchObject({ version: AGENT_VERSION });
 
     expect(server.state.requests.some((request) => request.path === `/api/runs/${RUN_ID}/agent-samples`)).toBe(true);
     expect(server.state.requests.some((request) => request.path === `/api/runs/${RUN_ID}/logs`)).toBe(true);

@@ -9,10 +9,10 @@ import {
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
-import { hashPassword, signJwt, verifyJwt } from "../src/crypto.js";
-import { closePool, one } from "../src/db.js";
-import { resetOAuthCache, setOAuthFetch } from "../src/routes/oauth.js";
+import { buildApp } from "../src/app/app.js";
+import { hashPassword, signJwt, verifyJwt } from "../src/shared/crypto.js";
+import { closePool, one } from "../src/shared/db.js";
+import { resetOAuthCache, setOAuthFetch } from "../src/modules/auth/oauth.routes.js";
 
 const projectId = randomUUID();
 const ssoProjectId = randomUUID();

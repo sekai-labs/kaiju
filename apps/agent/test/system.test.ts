@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cpuLimitCores, cpuPercentFromUsage, parseProcStatTicks } from "../src/system.js";
+import { cpuLimitCores, cpuPercentFromUsage, parseProcStatTicks } from "../src/modules/telemetry/system.js";
 
 describe("system sampling", () => {
   it("parses utime+stime after a comm field that contains spaces", () => {

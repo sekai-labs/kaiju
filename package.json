@@ -1,7 +1,7 @@
 {
   "name": "kaiju",
   "private": true,
-  "version": "0.3.6",
+  "version": "0.3.7",
   "description": "Release the kaiju on your API. Distributed k6 load testing, plans as data.",
   "license": "MIT",
   "type": "module",
@@ -26,7 +26,7 @@
     "db:down": "docker compose -f infra/docker-compose.dev.yml down",
     "migrate": "turbo run migrate --filter=@kaiju/api",
     "seed": "turbo run seed --filter=@kaiju/api",
-    "kaiju": "bun apps/cli/src/index.ts"
+    "kaiju": "bun apps/cli/src/app/index.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",

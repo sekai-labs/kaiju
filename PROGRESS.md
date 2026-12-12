@@ -1,6 +1,6 @@
 # Progress
 
-All six phases implemented. Remaining work is hardening: larger end-to-end campaign runs,
+All seven phases implemented. Remaining work is hardening: larger end-to-end campaign runs,
 more browser coverage and production deployment tuning.
 
 ## Phase 1 — schema + runner + local agent — DONE
@@ -76,3 +76,22 @@ more browser coverage and production deployment tuning.
 - [x] Docker images (`kaiju-api`, `kaiju-web`, `kaiju-agent`, sample API) and full compose.
 - [x] API integration tests (plans, ingest, summary, exports, schedules, webhooks).
 - [x] Docs: README, API contract, decisions.
+
+## Phase 7 — resilience, security hardening, live telemetry & K8s-style scheduler — DONE
+
+- [x] Lease-based run/shard execution (`020_run_shard_leases_and_retries.sql`), zombie fencing
+      (`409 Conflict`), server-side reaper watchdogs (`reapStaleAgents`, `reapExpiredLeases`,
+      `reapTimedOutRuns`), `failFast`, `SerialQueue.drain()`, and process-group k6 cleanup.
+- [x] Security hardening: project-scoped summaries & export workers, log secret redaction &
+      bounds, OpenAPI importer size/encoding caps, atomic approvals, security headers,
+      sanitized `/readyz`, and registration conflict mapping.
+- [x] Container CVE reduction: `oven/bun:1.4.5-alpine` multi-stage production Dockerfiles,
+      Trivy CI scanning, and updated TimescaleDB/Redis chart defaults.
+- [x] Ephemeral live agent CPU/RAM/network telemetry stored in Redis (`agent-telemetry.ts`,
+      TTL + in-memory fallback) and streamed live to `AgentsPage`.
+- [x] Dynamic `maxVus` auto-diagnosis (`computeAutoMaxVus` from cgroup v2/host CPU & RAM),
+      recalculated on every heartbeat without requiring `KAIJU_AGENT_MAX_VUS`.
+- [x] K8s-style capacity analyzer & weighted scheduler (`scheduler.ts`, `POST /api/runs/analyze`,
+      `021_agent_capacity_and_scheduler.sql`): proportional k6 `execution_segment` sharding,
+      `preferred_agent_id` claim routing with failover, `"auto"` and `"agents"` modes, and a
+      pre-deploy capacity warning modal (`Confirm & Run` or `Cancel`).

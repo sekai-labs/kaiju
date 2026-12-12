@@ -10,7 +10,7 @@ import {
   plannedTargetRps,
   presetTimeout,
   testTypeTimeout,
-} from "../src/lib/plan";
+} from "../src/features/plans/services/plan";
 
 const EXECUTOR_FIELD_NAMES = Array.from(new Set(Object.values(EXECUTOR_FIELDS).flat()));
 

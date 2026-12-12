@@ -2,8 +2,8 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PlanSchema } from "@kaiju/schema";
-import { removeRunFiles, writeRunFiles } from "../src/files.js";
-import type { RunWorkPayload } from "../src/types.js";
+import { removeRunFiles, writeRunFiles } from "../src/modules/runner/files.js";
+import type { RunWorkPayload } from "../src/shared/types.js";
 
 const plan = PlanSchema.parse({
   schemaVersion: 1,

@@ -2,8 +2,8 @@ apiVersion: v2
 name: kaiju
 description: Distributed k6 load testing platform — plans as data, OpenAPI import, multi-agent orchestration, and Excel/JSON/CSV reporting.
 type: application
-version: 0.3.6
-appVersion: "0.3.6"
+version: 0.3.7
+appVersion: "0.3.7"
 home: https://codeberg.org/sekai-labs/kaiju
 sources:
   - https://codeberg.org/sekai-labs/kaiju
@@ -26,15 +26,15 @@ annotations:
     - name: Documentation
       url: https://codeberg.org/sekai-labs/kaiju/src/branch/main/docs/USAGE.md
   artifacthub.io/changes: |
-    - kind: security
-      description: Reduce container CVEs by switching runtime base images to Alpine, excluding devDependencies from production images, adding Trivy scanning, and updating TimescaleDB and Redis chart image tags (v0.3.6).
+    - kind: added
+      description: Live agent CPU/RAM monitoring in Redis, dynamic auto-sized maxVus, K8s-style weighted scheduler with pre-deploy warning modal, Watchtower/version update detection, feature/module refactor, and improved Run/Agent/Plan UI (v0.3.7).
   artifacthub.io/images: |
     - name: kaiju-api
-      image: ghcr.io/sekai-labs/kaiju-api:0.3.6
+      image: ghcr.io/sekai-labs/kaiju-api:0.3.7
     - name: kaiju-web
-      image: ghcr.io/sekai-labs/kaiju-web:0.3.6
+      image: ghcr.io/sekai-labs/kaiju-web:0.3.7
     - name: kaiju-agent
-      image: ghcr.io/sekai-labs/kaiju-agent:0.3.6
+      image: ghcr.io/sekai-labs/kaiju-agent:0.3.7
     - name: timescaledb
       image: timescale/timescaledb:2.32.3-pg16
     - name: redis

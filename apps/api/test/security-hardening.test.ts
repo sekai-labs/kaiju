@@ -6,15 +6,15 @@ import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXAMPLE_PLAN } from "@kaiju/schema";
-import { buildApp } from "../src/app.js";
-import { config } from "../src/config.js";
-import { hashPassword, signJwt } from "../src/crypto.js";
-import { closePool, one, query } from "../src/db.js";
+import { buildApp } from "../src/app/app.js";
+import { config } from "../src/shared/config.js";
+import { hashPassword, signJwt } from "../src/shared/crypto.js";
+import { closePool, one, query } from "../src/shared/db.js";
 import {
   closeRateLimitRedis,
   enforceDistributedRateLimit,
   enforceRateLimit,
-} from "../src/services/rate-limit.js";
+} from "../src/shared/rate-limit.js";
 
 const projectId = randomUUID();
 const adminId = randomUUID();
@@ -118,7 +118,7 @@ describe("security hardening", () => {
       mutableConfig.corsOrigins = origCors;
     }
 
-    const res = spawnSync("bun", ["-e", 'import "./src/config.ts"'], {
+    const res = spawnSync("bun", ["-e", 'import "./src/shared/config.ts"'], {
       cwd: new URL("..", import.meta.url).pathname,
       env: {
         ...process.env,

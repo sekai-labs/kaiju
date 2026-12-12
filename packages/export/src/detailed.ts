@@ -6,7 +6,6 @@ import { injectCharts, type ChartSeries, type ChartSpec } from "./chart.js";
 import { endpointCalculationGuide, errorReferenceRowMap, friendlyErrorLabel, shortErrorSummary } from "./error-definitions.js";
 import {
   classifyTimingBottleneck,
-  observedRpm,
   runVerdict,
   safeSheetName,
   sortedStepIds,
@@ -16,7 +15,7 @@ import {
   targetRpsLabel,
   targetVus,
 } from "./helpers.js";
-import { formatCell, redactSecrets } from "./sanitize.js";
+import { redactSecrets } from "./sanitize.js";
 import type { ExportOptions, ExportRunData, PlanStepMeta } from "./types.js";
 import {
   buildErrorReferenceSheet,

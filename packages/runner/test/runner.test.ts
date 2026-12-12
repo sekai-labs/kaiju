@@ -13,7 +13,6 @@ import {
   pickSingleStepIndex,
   pickWeightedIndex,
   planVuDemand,
-  resolveSteps,
   shuffleSteps,
   substitute,
   summarizeWindows,

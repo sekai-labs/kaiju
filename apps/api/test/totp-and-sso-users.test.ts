@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
-import { hashPassword, signJwt } from "../src/crypto.js";
-import { closePool, one, query } from "../src/db.js";
-import { computeTotpCode } from "../src/totp.js";
+import { buildApp } from "../src/app/app.js";
+import { hashPassword, signJwt } from "../src/shared/crypto.js";
+import { closePool, one, query } from "../src/shared/db.js";
+import { computeTotpCode } from "../src/shared/totp.js";
 
 const projectId = randomUUID();
 const adminId = randomUUID();

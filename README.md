@@ -19,10 +19,13 @@ MCP server. The monorepo uses Bun workspaces and Turborepo for installs, builds 
   rate groups, reusable blocks, setup/teardown, extraction, datasets, SLOs and auto-abort.
 - **Immutable plan versions.** Every saved edit creates a version with a hash; runs store the
   plan and encrypted environment snapshot they actually executed.
-- **Distributed agents.** Postgres queue (`FOR UPDATE SKIP LOCKED`), agent heartbeats,
-  cancel/stop, VU limits, live 5s metric windows, SSE dashboard updates. A plan can run on one
-  agent or shard one run across all/selected agents with k6 execution segments; metrics merge
-  into one summary.
+- **Distributed agents.** Postgres queue (`FOR UPDATE SKIP LOCKED`), lease-based execution with
+  zombie fencing and server-side reaper watchdogs, live CPU/RAM/network telemetry stored in
+  Redis (with in-memory fallback), and real-time `maxVus` auto-sizing from cgroup v2/host
+  CPU & RAM (no static `KAIJU_AGENT_MAX_VUS` env required). A Kubernetes-style pre-flight
+  scheduler (`auto`, `all`, `agents`, `single`) analyzes live agent capacity, distributes
+  weighted k6 `execution_segment` slices proportionally, and warns before deploy if VUs/RPS
+  must be scaled down to fit selected agents. Metrics merge into one summary.
 - **Admin console.** `/admin` (admin-only) manages project users, SSO provider inventory and
   configuration, and project guardrails.
 - **SSO.** Local email/password plus Google, GitHub and custom OIDC (Pocket ID, Keycloak,
@@ -257,7 +260,7 @@ authorization-server/callback flow; use a kaiju API token.
 ## Tests
 
 ```bash
-bun test
+bun run test
 ```
 
 Covers plan validation/defaults, k6 option/threshold compilation, histogram merge invariants,
@@ -269,9 +272,7 @@ Patch and catalog/tool-list parity, and web client/timeline helpers.
 
 - [`docs/USAGE.md`](docs/USAGE.md) — step-by-step UI/CLI/MCP operating guide.
 - [`docs/api.md`](docs/api.md) — REST contract, DTOs, agent protocol, MCP.
-- [`PROGRESS.md`](PROGRESS.md) — phase checklist.
-- [`DECISIONS.md`](DECISIONS.md) — recorded tradeoffs.
 
 ## License
 
-MIT
+[MIT](LICENSE)

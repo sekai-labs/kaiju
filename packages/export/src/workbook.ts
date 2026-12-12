@@ -9,7 +9,6 @@ import {
   shortErrorSummary,
 } from "./error-definitions.js";
 import {
-  cellNumber,
   normalizeErrorSnippet,
   runVerdict,
   safeSheetName,

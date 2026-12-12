@@ -6,10 +6,10 @@
   "bin": {
     "kaiju": "dist/index.js"
   },
-  "main": "src/index.ts",
+  "main": "src/app/index.ts",
   "scripts": {
-    "dev": "bun src/index.ts",
-    "build": "tsup src/index.ts --format esm --clean"
+    "dev": "bun src/app/index.ts",
+    "build": "tsup src/app/index.ts --format esm --clean"
   },
   "dependencies": {
     "@kaiju/agent": "workspace:*",

@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXAMPLE_PLAN, PlanSchema, type Plan } from "@kaiju/schema";
 import type { ScopeStats } from "@kaiju/runner";
-import { buildApp } from "../src/app.js";
-import { hashPassword, signJwt } from "../src/crypto.js";
-import { closePool, many, one, query } from "../src/db.js";
-import { runReaperOnce } from "../src/services/reaper.js";
+import { buildApp } from "../src/app/app.js";
+import { hashPassword, signJwt } from "../src/shared/crypto.js";
+import { closePool, many, one, query } from "../src/shared/db.js";
+import { runReaperOnce } from "../src/modules/runs/reaper.service.js";
 
 const projectId = randomUUID();
 const userId = randomUUID();

@@ -6,7 +6,7 @@ import {
   AgentHttpClient,
   AgentHttpError,
   type AgentHttpClientOptions,
-} from "../src/http.js";
+} from "../src/shared/http.js";
 
 interface TestServer {
   url: string;

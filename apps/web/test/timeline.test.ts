@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ErrorSample, StepRow, TimelinePoint } from "../src/api/types";
-import { buildTimelineOption } from "../src/lib/charts";
-import { countRangeErrors, filterStepsByRange, selectTimelineRange } from "../src/lib/timeline";
+import type { ErrorSample, StepRow, TimelinePoint } from "../src/shared/api/types";
+import { buildTimelineOption } from "../src/shared/lib/charts";
+import { countRangeErrors, filterStepsByRange, selectTimelineRange } from "../src/features/runs/services/timeline";
 
 function point(index: number): TimelinePoint {
   return {

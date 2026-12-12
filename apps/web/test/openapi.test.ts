@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { OpenApiEndpoint } from "../src/api/types";
-import { buildSteps, sampleFromSchema, stepIdFor, successStatuses } from "../src/lib/openapi";
+import type { OpenApiEndpoint } from "../src/shared/api/types";
+import { buildSteps, sampleFromSchema, stepIdFor, successStatuses } from "../src/features/openapi/services/openapi";
 
 function endpoint(overrides: Partial<OpenApiEndpoint> = {}): OpenApiEndpoint {
   return {

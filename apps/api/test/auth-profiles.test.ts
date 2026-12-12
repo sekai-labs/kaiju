@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXAMPLE_PLAN, PlanSchema } from "@kaiju/schema";
-import { buildApp } from "../src/app.js";
-import { decryptJson, hashPassword, signJwt } from "../src/crypto.js";
-import { closePool, one } from "../src/db.js";
-import type { EnvSnapshot } from "../src/services/environments.js";
+import { buildApp } from "../src/app/app.js";
+import { decryptJson, hashPassword, signJwt } from "../src/shared/crypto.js";
+import { closePool, one } from "../src/shared/db.js";
+import type { EnvSnapshot } from "../src/modules/environments/environments.service.js";
 
 const projectId = randomUUID();
 const userId = randomUUID();

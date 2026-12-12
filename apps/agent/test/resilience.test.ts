@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PlanSchema } from "@kaiju/schema";
-import { runAgent, SerialQueue } from "../src/agent.js";
-import type { AgentLogger, RunWorkPayload } from "../src/types.js";
+import { runAgent, SerialQueue } from "../src/modules/runner/agent.js";
+import type { AgentLogger, RunWorkPayload } from "../src/shared/types.js";
 
 const RUN_ID = "33333333-3333-4333-8333-333333333333";
 const SHARD_ID = "44444444-4444-4444-8444-444444444444";

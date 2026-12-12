@@ -8,7 +8,7 @@ import {
   DEFAULT_MAX_VUS,
   DEFAULT_POLL_MS,
   parseAgentConfig,
-} from "../src/config.js";
+} from "../src/shared/config.js";
 
 describe("parseAgentConfig", () => {
   it("applies defaults", () => {

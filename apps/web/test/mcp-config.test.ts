@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildOpenCodeConfig } from "../src/pages/McpPage";
+import { buildOpenCodeConfig } from "../src/features/mcp/pages/McpPage";
 
 describe("MCP client configuration snippets", () => {
   it("emits the OpenCode V2 remote server shape under mcp.servers", () => {

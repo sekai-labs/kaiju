@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXAMPLE_PLAN, PlanSchema, type Plan } from "@kaiju/schema";
-import { buildApp } from "../src/app.js";
-import { hashPassword, signJwt } from "../src/crypto.js";
-import { closePool, one, query } from "../src/db.js";
-import { processExport, resolveRunIds } from "../src/services/exports.js";
-import { approveRun, rejectRun } from "../src/services/runs.js";
+import { buildApp } from "../src/app/app.js";
+import { hashPassword, signJwt } from "../src/shared/crypto.js";
+import { closePool, one, query } from "../src/shared/db.js";
+import { processExport, resolveRunIds } from "../src/modules/exports/exports.service.js";
+import { approveRun, rejectRun } from "../src/modules/runs/runs.service.js";
 
 const projectA = randomUUID();
 const projectB = randomUUID();

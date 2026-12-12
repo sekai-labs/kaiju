@@ -3,11 +3,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EXAMPLE_PLAN } from "@kaiju/schema";
 import type { ScopeStats } from "@kaiju/runner";
 import { normalizePlan } from "@kaiju/runner";
-import { buildApp } from "../src/app.js";
-import { hashPassword, signJwt } from "../src/crypto.js";
-import { closePool, one } from "../src/db.js";
-import { drainExportJobs, planTargetRps } from "../src/services/exports.js";
-import { drainSchedules } from "../src/routes/schedules.js";
+import { buildApp } from "../src/app/app.js";
+import { hashPassword, signJwt } from "../src/shared/crypto.js";
+import { closePool, one } from "../src/shared/db.js";
+import { drainExportJobs, planTargetRps } from "../src/modules/exports/exports.service.js";
+import { drainSchedules } from "../src/modules/schedules/schedules.routes.js";
 
 const projectId = randomUUID();
 const userId = randomUUID();

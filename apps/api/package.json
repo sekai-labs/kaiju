@@ -3,13 +3,13 @@
   "version": "0.2.1",
   "private": true,
   "type": "module",
-  "main": "src/index.ts",
+  "main": "src/app/index.ts",
   "scripts": {
-    "dev": "bun --watch src/index.ts",
-    "start": "bun src/index.ts",
-    "build": "tsup src/index.ts --format esm --clean --no-splitting",
-    "migrate": "bun src/migrate.ts",
-    "seed": "bun src/seed.ts",
+    "dev": "bun --watch src/app/index.ts",
+    "start": "bun src/app/index.ts",
+    "build": "tsup src/app/index.ts --format esm --clean --no-splitting",
+    "migrate": "bun src/app/migrate.ts",
+    "seed": "bun src/app/seed.ts",
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {

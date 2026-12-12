@@ -198,3 +198,31 @@ JWT authentication now re-reads the user row by `(user_id, project_id)` on every
 derives role/email from it. Demotion and deletion take effect immediately instead of waiting
 for the 7-day token to expire. This adds one indexed lookup per authenticated request; admin
 and project isolation checks remain at the route boundary.
+
+## Ephemeral agent CPU/RAM telemetry in Redis, not PostgreSQL
+
+Writing live CPU %, memory usage, and network counters to PostgreSQL on every agent heartbeat
+causes unnecessary WAL volume and table/index bloat. Live resource telemetry is stored in
+Redis (`kaiju:agent:telemetry:<agentId>`) with a 90s TTL (`2 × HEARTBEAT_STALE_SECONDS`) and
+an automatic bounded in-memory `Map` fallback when `KAIJU_REDIS_URL` / `REDIS_URL` is unset.
+PostgreSQL `agents` keeps only durable identity and configuration (`capacity_mode`, `max_vus`),
+and `max_vus` is only updated when `capacity_mode = 'auto'` and the computed value changes.
+
+## Dynamic `maxVus` auto-diagnosis from cgroup v2 / host resources
+
+Requiring operators to guess `KAIJU_AGENT_MAX_VUS` per worker breaks when containers or pods
+are vertically scaled. Agents now re-read cgroup v2 (`cpu.max`, `memory.max`, `memory.current`)
+and host CPU/RAM on every heartbeat tick, reserving OS/agent headroom and computing `maxVus`
+as the tighter of CPU-bound and RAM-bound capacity (`computeAutoMaxVus`). Explicit
+`KAIJU_AGENT_MAX_VUS` or UI edits remain supported as `capacityMode = "manual"`.
+
+## K8s-style pre-flight capacity analysis & weighted sharding
+
+Equal `1/N` sharding fails on heterogeneous fleets where a small worker is given the same
+load as a large worker. Modeled after `kube-scheduler` (Filter → Score → Weighted Allocation),
+`analyzeClusterCapacity` scores eligible agents by live CPU/RAM headroom, emits rational k6
+`execution_segment` slices proportional to capacity (e.g. `0:4/5` and `4/5:1`) with
+`preferred_agent_id` shard affinity and automatic failover on retry. In `agents` (and `auto`)
+mode, `POST /api/runs/analyze` checks affordability before deploy; if selected agents cannot
+sustain the requested VUs/RPS, the UI presents a warning modal letting the user confirm the
+auto-adjusted load or cancel.

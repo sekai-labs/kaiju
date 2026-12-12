@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, request, setToken, setUnauthorizedHandler } from "../src/api/client";
+import { ApiError, api, request, setToken, setUnauthorizedHandler } from "../src/shared/api/client";
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -189,7 +189,7 @@ describe("binary downloads", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const { downloadFile } = await import("../src/api/client");
+    const { downloadFile } = await import("../src/shared/api/client");
     const result = await downloadFile("/api/exports/job-1/download");
     expect(result.blob).toBe(blob);
     expect(result.filename).toBe("kaiju-export.xlsx");
@@ -208,7 +208,7 @@ describe("binary downloads", () => {
         text: async () => JSON.stringify({ error: { code: "not_found", message: "Export not found" } }),
       }),
     );
-    const { downloadFile } = await import("../src/api/client");
+    const { downloadFile } = await import("../src/shared/api/client");
     await expect(downloadFile("/api/exports/missing/download")).rejects.toMatchObject({
       status: 404,
       code: "not_found",

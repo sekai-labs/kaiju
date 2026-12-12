@@ -163,14 +163,16 @@ export type DatasetDef = z.infer<typeof DatasetSchema>;
 
 export const DistributionSchema = z
   .object({
-    /** single = one agent; all = shard across all matching online agents; agents = listed agent ids. */
-    mode: z.enum(["single", "all", "agents"]).default("single"),
+    /** auto = K8s-style capacity-aware scheduling; single = one agent; all = shard across matching online agents; agents = listed agent ids. */
+    mode: z.enum(["auto", "single", "all", "agents"]).default("single"),
     /** Explicit agent ids for mode=agents. */
-    agentIds: z.array(z.string().uuid()).max(32).optional(),
+    agentIds: z.array(z.string().uuid()).max(64).optional(),
     /** Only use agents whose labels contain every entry. */
     labels: z.record(z.string()).optional(),
     /** Explicit shard count, capped by the API. */
     shards: z.number().int().min(1).max(16).optional(),
+    /** Automatically scale VUs/RPS down to fit sustainable agent capacity when exceeded. */
+    fitToCapacity: z.boolean().optional(),
     /** Abort remaining shards when any shard fails. */
     failFast: z.boolean().optional(),
     /** Max execution attempts per shard before failing. */
