@@ -92,7 +92,7 @@ postgresql:
   enabled: true
   image:
     repository: timescale/timescaledb
-    tag: "2.32.2-pg16"
+    tag: "2.32.3-pg16"
     pullPolicy: IfNotPresent
   service:
     port: 5432
@@ -116,7 +116,7 @@ redis:
   enabled: false
   image:
     repository: redis
-    tag: "7-alpine"
+    tag: "7.4.12-alpine"
     pullPolicy: IfNotPresent
   service:
     port: 6379
