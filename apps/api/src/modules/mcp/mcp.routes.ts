@@ -55,11 +55,11 @@ export async function registerMcpRoutes(app: FastifyInstance): Promise<void> {
         reply.code(401).send({ error: { code: "unauthorized", message: "Missing bearer token" } });
         return;
       }
-      reply.hijack();
-      const response = reply.raw;
       const internalBaseUrl = process.env.KAIJU_INTERNAL_URL ?? `http://127.0.0.1:${config.port}`;
       const server = createKaijuMcpServer({ baseUrl: internalBaseUrl, token });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+      reply.hijack();
+      const response = reply.raw;
       let closed = false;
       const close = async (): Promise<void> => {
         if (closed) return;

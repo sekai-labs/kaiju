@@ -235,7 +235,12 @@ export function McpPage({ embedded = false }: { embedded?: boolean }) {
   const [testDetail, setTestDetail] = useState("");
 
   const hostUrl = resolveHostUrl(project.data?.publicUrl, window.location.origin);
-  const endpoint = new URL("/mcp", hostUrl).toString();
+  let endpoint: string;
+  try {
+    endpoint = new URL("/mcp", hostUrl).toString();
+  } catch {
+    endpoint = new URL("/mcp", window.location.origin).toString();
+  }
   // The handshake test must hit the origin this browser can reach, which may
   // differ from a configured public host behind a proxy.
   const testEndpoint = new URL("/mcp", window.location.origin).toString();

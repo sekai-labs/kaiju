@@ -2,8 +2,8 @@ apiVersion: v2
 name: kaiju
 description: Distributed k6 load testing platform — plans as data, OpenAPI import, multi-agent orchestration, and Excel/JSON/CSV reporting.
 type: application
-version: 0.3.8
-appVersion: "0.3.8"
+version: 0.3.9
+appVersion: "0.3.9"
 home: https://codeberg.org/sekai-labs/kaiju
 sources:
   - https://codeberg.org/sekai-labs/kaiju
@@ -27,14 +27,14 @@ annotations:
       url: https://codeberg.org/sekai-labs/kaiju/src/branch/main/docs/USAGE.md
   artifacthub.io/changes: |
     - kind: fixed
-      description: Preserve OS termination signal and POSIX exit code in k6 runner/agent instead of masking signal kills as exit code 1 (v0.3.8).
+      description: Shard crash/OOM spread policy (distribution.spread), k6 exit code 99 SLO handling, abort.minRequests enforcement, auth/concurrency/queue/reaper/UI/export/histogram bug-hunt fixes (v0.3.9).
   artifacthub.io/images: |
     - name: kaiju-api
-      image: ghcr.io/sekai-labs/kaiju-api:0.3.8
+      image: ghcr.io/sekai-labs/kaiju-api:0.3.9
     - name: kaiju-web
-      image: ghcr.io/sekai-labs/kaiju-web:0.3.8
+      image: ghcr.io/sekai-labs/kaiju-web:0.3.9
     - name: kaiju-agent
-      image: ghcr.io/sekai-labs/kaiju-agent:0.3.8
+      image: ghcr.io/sekai-labs/kaiju-agent:0.3.9
     - name: timescaledb
       image: timescale/timescaledb:2.32.3-pg16
     - name: redis

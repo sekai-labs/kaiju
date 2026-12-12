@@ -316,7 +316,7 @@ async function claimExportJob(
     `update jobs set status = 'leased', lease_owner = $1,
             lease_until = now() + interval '120 seconds', attempts = attempts + 1, updated_at = now()
      where id = (
-       select id from jobs where status = 'queued' and kind = 'export.run' and run_after <= now()
+       select id from jobs where status = 'queued' and kind = 'export.run' and run_after <= now() and attempts < max_attempts
        order by priority desc, id asc limit 1 for update skip locked
      ) returning id, project_id, payload`,
     [owner],

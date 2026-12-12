@@ -45,7 +45,7 @@ function mergeStats(target: ScopeStats, source: ScopeStats): void {
   target.timeouts += source.timeouts;
   target.dropped += source.dropped;
   target.iterations += source.iterations;
-  target.vus = Math.max(target.vus, source.vus);
+  target.vus += source.vus;
   target.histogram = mergeBuckets([target.histogram, source.histogram]);
   target.durationSum += source.durationSum;
   if (source.durationMin > 0) target.durationMin = target.durationMin > 0 ? Math.min(target.durationMin, source.durationMin) : source.durationMin;
@@ -249,9 +249,9 @@ export async function ingestAgentSamples(runId: string, agentId: string | null, 
         agentId,
         ts,
         sample.cpuPercent ?? null,
-        sample.memoryBytes ?? null,
-        sample.netRxBytes ?? null,
-        sample.netTxBytes ?? null,
+        sample.memoryBytes !== undefined && sample.memoryBytes !== null ? Math.round(sample.memoryBytes) : null,
+        sample.netRxBytes !== undefined && sample.netRxBytes !== null ? Math.round(sample.netRxBytes) : null,
+        sample.netTxBytes !== undefined && sample.netTxBytes !== null ? Math.round(sample.netTxBytes) : null,
       ],
     );
     inserted += result.rowCount ?? 0;

@@ -608,6 +608,17 @@ function executeParallel(group, phase, vars) {
   group.steps.forEach(function (step) {
     const stepVars = stepVarsFor(step, group, vars);
     const request = buildStepRequest(step, group, phase, stepVars);
+    if (request.authFailed) {
+      processStepResponse(request, {
+        status: 0,
+        headers: {},
+        body: "",
+        timings: { duration: 0 },
+        error: "authentication failed",
+        error_code: 0,
+      });
+      return;
+    }
     contexts.push(request);
     requests.push({
       method: request.method,
@@ -635,8 +646,8 @@ function scenarioIteration() {
   return iteration > 0 ? iteration - 1 : 0;
 }
 
-function executeGroup(group, phase) {
-  const vars = baseVars();
+function executeGroup(group, phase, data) {
+  const vars = Object.assign(baseVars(), data && data.vars ? data.vars : {});
   Object.assign(vars, datasetRow(group.dataset));
   const selection = group.selection || "sequential";
   if (selection === "parallel") {
@@ -660,7 +671,7 @@ function runGroup(index, data) {
   iteration += 1;
   const group = BUILT.groups[index];
   if (!group) return;
-  executeGroup(group, "test");
+  executeGroup(group, "test", data);
 }
 
 function runWarmup(data) {
@@ -668,7 +679,7 @@ function runWarmup(data) {
   iteration += 1;
   const group = BUILT.groups.filter(function (candidate) { return candidate.warmup; })[0];
   if (!group) return;
-  executeGroup(group, "warmup");
+  executeGroup(group, "warmup", data);
 }
 
 function currentScenarioName() {
@@ -696,7 +707,7 @@ function runEndpointStep(data) {
     }
   }
   if (!step) return;
-  const vars = baseVars();
+  const vars = Object.assign(baseVars(), data && data.vars ? data.vars : {});
   Object.assign(vars, datasetRow(group.dataset));
   if (step.dataset && step.dataset !== group.dataset) Object.assign(vars, datasetRow(step.dataset));
   doStep(step, group, "test", vars);

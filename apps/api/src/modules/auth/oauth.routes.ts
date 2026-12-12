@@ -462,12 +462,17 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
 
       const user = await resolveUser(provider, profile);
       if (!user.project_id) throw forbidden("User has no project");
+      const membership = await one<{ role: string }>(
+        "select role from project_memberships where project_id = $1 and user_id = $2",
+        [user.project_id, user.id],
+      );
+      const effectiveRole = membership?.role ?? user.role;
       if (user.totp_enabled) {
         const challengeToken = signJwt(
           {
             sub: user.id,
             projectId: user.project_id,
-            role: user.role,
+            role: effectiveRole,
             email: user.email,
             purpose: "totp",
             tokenVersion: user.token_version,
@@ -479,7 +484,7 @@ export async function registerOAuthRoutes(app: FastifyInstance): Promise<void> {
       const token = signJwt({
         sub: user.id,
         projectId: user.project_id,
-        role: user.role,
+        role: effectiveRole,
         email: user.email,
         tokenVersion: user.token_version,
       });

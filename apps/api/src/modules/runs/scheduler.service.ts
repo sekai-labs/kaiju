@@ -229,9 +229,7 @@ export async function analyzeClusterCapacity(input: {
      order by case when a.status = 'online' then 0 else 1 end, a.max_vus desc, a.name asc`,
     [
       projectId,
-      distribution.mode === "agents" && distribution.agentIds?.length
-        ? distribution.agentIds
-        : null,
+      distribution.agentIds?.length ? distribution.agentIds : null,
       JSON.stringify(distribution.labels ?? {}),
       heartbeatStaleSeconds,
     ],

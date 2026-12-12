@@ -433,7 +433,10 @@ export function AgentsPage() {
                                 .updateAgent(agent.id, {
                                   status: agent.status === "disabled" ? "offline" : "disabled",
                                 })
-                                .then(() => agents.reload());
+                                .then(() => agents.reload())
+                                .catch((err) => {
+                                  setFormError(err);
+                                });
                             }}
                           >
                             {agent.status === "disabled" ? "Enable" : "Disable"}

@@ -350,39 +350,50 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
     await requireProjectAdmin(id, auth.userId, auth.projectId, auth.role);
 
     const body = parseBody(updateMemberSchema, request.body);
-    const existing = await one<{ role: string }>(
-      "select role from project_memberships where project_id = $1 and user_id = $2",
-      [id, userId],
-    );
-    if (!existing) throw notFound("Member not found in this project");
-
-    if (existing.role === "admin" && body.role !== "admin") {
-      const admins = await one<{ count: string }>(
-        "select count(*)::text as count from project_memberships where project_id = $1 and role = 'admin'",
+    const updated = await withTransaction(async (client) => {
+      await one(
+        "select pg_advisory_xact_lock(hashtext('kaiju.admin.users'), hashtext($1))",
         [id],
+        client,
       );
-      if (Number(admins?.count ?? 0) <= 1) {
-        throw badRequest("Cannot demote the last project admin");
-      }
-    }
+      const existing = await one<{ role: string }>(
+        "select role from project_memberships where project_id = $1 and user_id = $2",
+        [id, userId],
+        client,
+      );
+      if (!existing) throw notFound("Member not found in this project");
 
-    const updated = await one<{
-      user_id: string;
-      email: string;
-      display_name: string | null;
-      role: string;
-      created_at: Date;
-    }>(
-      `with up as (
-         update project_memberships set role = $3
-         where project_id = $1 and user_id = $2
-         returning user_id, role, created_at
-       )
-       select up.user_id, u.email, u.display_name, up.role, up.created_at
-       from up join users u on u.id = up.user_id`,
-      [id, userId, body.role],
-    );
-    if (!updated) throw notFound("Member not found");
+      if (existing.role === "admin" && body.role !== "admin") {
+        const admins = await one<{ count: string }>(
+          "select count(*)::text as count from project_memberships where project_id = $1 and role = 'admin'",
+          [id],
+          client,
+        );
+        if (Number(admins?.count ?? 0) <= 1) {
+          throw badRequest("Cannot demote the last project admin");
+        }
+      }
+
+      const row = await one<{
+        user_id: string;
+        email: string;
+        display_name: string | null;
+        role: string;
+        created_at: Date;
+      }>(
+        `with up as (
+           update project_memberships set role = $3
+           where project_id = $1 and user_id = $2
+           returning user_id, role, created_at
+         )
+         select up.user_id, u.email, u.display_name, up.role, up.created_at
+         from up join users u on u.id = up.user_id`,
+        [id, userId, body.role],
+        client,
+      );
+      if (!row) throw notFound("Member not found");
+      return row;
+    });
 
     await audit({
       projectId: id,
@@ -408,30 +419,56 @@ export async function registerProjectRoutes(app: FastifyInstance): Promise<void>
     const { id, userId } = request.params as { id: string; userId: string };
     await requireProjectAdmin(id, auth.userId, auth.projectId, auth.role);
 
-    const existing = await one<{ role: string }>(
-      "select role from project_memberships where project_id = $1 and user_id = $2",
-      [id, userId],
-    );
-    if (!existing) throw notFound("Member not found in this project");
-
-    if (existing.role === "admin") {
-      const admins = await one<{ count: string }>(
-        "select count(*)::text as count from project_memberships where project_id = $1 and role = 'admin'",
+    await withTransaction(async (client) => {
+      await one(
+        "select pg_advisory_xact_lock(hashtext('kaiju.admin.users'), hashtext($1))",
         [id],
+        client,
       );
-      if (Number(admins?.count ?? 0) <= 1) {
-        throw badRequest("Cannot remove the last project admin");
-      }
-    }
+      const existing = await one<{ role: string }>(
+        "select role from project_memberships where project_id = $1 and user_id = $2",
+        [id, userId],
+        client,
+      );
+      if (!existing) throw notFound("Member not found in this project");
 
-    await one(
-      "delete from project_memberships where project_id = $1 and user_id = $2 returning id",
-      [id, userId],
-    );
-    await one(
-      "update api_tokens set revoked_at = now() where project_id = $1 and user_id = $2 and revoked_at is null returning id",
-      [id, userId],
-    );
+      if (existing.role === "admin") {
+        const admins = await one<{ count: string }>(
+          "select count(*)::text as count from project_memberships where project_id = $1 and role = 'admin'",
+          [id],
+          client,
+        );
+        if (Number(admins?.count ?? 0) <= 1) {
+          throw badRequest("Cannot remove the last project admin");
+        }
+      }
+
+      await one(
+        "delete from project_memberships where project_id = $1 and user_id = $2 returning id",
+        [id, userId],
+        client,
+      );
+      await one(
+        "update api_tokens set revoked_at = now() where project_id = $1 and user_id = $2 and revoked_at is null returning id",
+        [id, userId],
+        client,
+      );
+      const fallback = await one<{ project_id: string; role: string }>(
+        "select project_id, role from project_memberships where user_id = $1 order by created_at asc limit 1",
+        [userId],
+        client,
+      );
+      await one(
+        `update users
+         set project_id = case when project_id = $2 then $3 else project_id end,
+             role = case when project_id = $2 then coalesce($4, 'viewer') else role end,
+             token_version = token_version + 1
+         where id = $1
+         returning id`,
+        [userId, id, fallback?.project_id ?? null, fallback?.role ?? null],
+        client,
+      );
+    });
 
     await audit({
       projectId: id,

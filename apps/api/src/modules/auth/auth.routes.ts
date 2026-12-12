@@ -249,6 +249,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     }
     const user = await one<UserRow>("select * from users where id = $1", [payload.sub]);
     if (!user) throw unauthorized("User no longer exists in this project");
+    if ((payload.tokenVersion ?? 0) !== user.token_version) {
+      throw unauthorized("Session has been revoked. Sign in again.");
+    }
     const membership = await one<{ role: string }>(
       "select role from project_memberships where project_id = $1 and user_id = $2",
       [payload.projectId, user.id],

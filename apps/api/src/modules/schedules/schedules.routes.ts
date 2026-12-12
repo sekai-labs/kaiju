@@ -149,9 +149,9 @@ async function drainSchedulesInner(workerId: string): Promise<number> {
   );
   let triggered = 0;
   for (const row of due) {
-    const next = nextRunAt(row.cron);
-    await one("update schedules set next_run_at = $2 where id = $1", [row.id, next]);
     try {
+      const next = nextRunAt(row.cron);
+      await one("update schedules set next_run_at = $2 where id = $1", [row.id, next]);
       const result = await triggerSchedule(row, null, "admin");
       await one(
         "update schedules set last_run_at = now(), last_run_id = $2 where id = $1",

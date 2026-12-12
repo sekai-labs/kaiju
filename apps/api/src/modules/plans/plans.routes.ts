@@ -327,6 +327,7 @@ export async function registerPlanRoutes(app: FastifyInstance): Promise<void> {
           [body.runId, request.auth!.projectId],
         );
         if (!run) throw notFound("Run not found");
+        if (run.plan_id !== id) throw badRequest("Run does not belong to this plan");
         if (run.status !== "completed") throw badRequest("Only completed runs can be pinned as a baseline");
       }
       const row = await one<{ id: string }>(

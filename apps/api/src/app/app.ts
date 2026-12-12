@@ -10,6 +10,7 @@ import { pool } from "../shared/db.js";
 import { HttpError } from "../shared/errors.js";
 import { isRegistrationAllowed } from "../modules/admin/system-settings.js";
 import { closeRateLimitRedis } from "../shared/rate-limit.js";
+import { closeAgentTelemetryRedis } from "../modules/agents/agent-telemetry.service.js";
 import { registerAuthRoutes } from "../modules/auth/auth.routes.js";
 import { registerPlanRoutes } from "../modules/plans/plans.routes.js";
 import { registerEnvironmentRoutes } from "../modules/environments/environments.routes.js";
@@ -111,6 +112,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
       });
       return;
     }
+    const pgCode = (error as { code?: string }).code;
+    if (pgCode === "22P02") {
+      reply.code(400).send({
+        error: { code: "bad_request", message: "Invalid identifier format" },
+      });
+      return;
+    }
+    if (pgCode === "23505") {
+      reply.code(409).send({
+        error: { code: "conflict", message: "Resource with that name or identifier already exists" },
+      });
+      return;
+    }
     const statusCode = (error as { statusCode?: number }).statusCode;
     if (statusCode && statusCode < 500) {
       reply.code(statusCode).send({
@@ -181,7 +195,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   app.addHook("onClose", async () => {
-    await closeRateLimitRedis();
+    await Promise.all([closeRateLimitRedis(), closeAgentTelemetryRedis()]);
   });
 
   return app;

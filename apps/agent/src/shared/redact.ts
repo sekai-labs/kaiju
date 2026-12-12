@@ -31,6 +31,13 @@ export function collectSecretValues(env: EnvSnapshot | undefined | null): string
     collectStrings(env.auth.login, values);
     collectStrings(env.auth.variables, values);
   }
+  if (env.authProfiles) {
+    for (const profile of Object.values(env.authProfiles)) {
+      if (!profile) continue;
+      collectStrings(profile.login, values);
+      collectStrings(profile.variables, values);
+    }
+  }
   return values;
 }
 

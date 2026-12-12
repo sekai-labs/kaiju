@@ -512,6 +512,19 @@ export async function registerAgentRoutes(app: FastifyInstance): Promise<void> {
            where id = $1`,
           [shard.id, agentId],
         );
+        await query(
+          `update runs
+           set status = 'queued',
+               started_at = null,
+               updated_at = now()
+           where id = $1
+             and status = 'running'
+             and not exists (
+               select 1 from run_shards
+               where run_id = $1 and status in ('running', 'completed', 'failed', 'cancelled')
+             )`,
+          [run.id],
+        );
       } else {
         await one(
           `update runs

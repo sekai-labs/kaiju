@@ -12,6 +12,7 @@ export interface RunDistribution {
   fitToCapacity?: boolean;
   failFast?: boolean;
   maxAttempts?: number;
+  spread?: "prefer-other" | "strict" | "any";
 }
 
 export interface RunShardRow {

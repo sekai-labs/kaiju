@@ -38,8 +38,7 @@ export function addValue(buckets: number[], valueMs: number): void {
 export function addCounts(target: number[], source: readonly number[]): void {
   const length = Math.max(target.length, source.length);
   for (let i = 0; i < length; i += 1) {
-    const add = source[i] ?? 0;
-    if (add) target[i] = (target[i] ?? 0) + add;
+    target[i] = (target[i] ?? 0) + (source[i] ?? 0);
   }
 }
 
@@ -58,7 +57,7 @@ export function mergeBuckets(
 
 export function bucketCount(buckets: ReadonlyArray<number>): number {
   let total = 0;
-  for (const count of buckets) total += count;
+  for (const count of buckets) total += count ?? 0;
   return total;
 }
 

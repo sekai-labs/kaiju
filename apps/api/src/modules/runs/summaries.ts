@@ -83,6 +83,7 @@ export async function computeAndStoreSummary(runId: string, projectId?: string):
     [runId, summary.verdict.status, summary.overall.rps, summary.generatorLimited],
   );
   liveSnapshotCache.delete(runId);
+  liveSnapshotCache.delete(`${run.project_id}:${runId}`);
   return summary;
 }
 

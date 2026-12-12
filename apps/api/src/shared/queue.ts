@@ -44,7 +44,7 @@ export async function claimJob(
             attempts = attempts + 1, updated_at = now()
      where id = (
        select id from jobs
-       where status = 'queued' and run_after <= now() and kind = any($3::text[])
+       where status = 'queued' and run_after <= now() and kind = any($3::text[]) and attempts < max_attempts
        order by priority desc, id asc
        limit 1
        for update skip locked
@@ -79,10 +79,15 @@ export async function failJob(jobId: string, error: string): Promise<void> {
   );
 }
 
-/** Requeue jobs whose lease expired (crashed worker). */
+/** Requeue jobs whose lease expired (crashed worker), failing poison-pill jobs past max_attempts. */
 export async function reapExpiredJobs(): Promise<number> {
   const result = await query(
-    `update jobs set status = 'queued', lease_owner = null, lease_until = null, updated_at = now()
+    `update jobs
+     set status = case when attempts >= max_attempts then 'failed' else 'queued' end,
+         error = case when attempts >= max_attempts then coalesce(error, 'Lease expired after max attempts') else error end,
+         lease_owner = null,
+         lease_until = null,
+         updated_at = now()
      where status = 'leased' and lease_until < now()`,
   );
   return result.rowCount ?? 0;

@@ -410,7 +410,8 @@ function ScheduleCreateModal({
     setEnvironmentId("");
     setWebhookSecret("");
     setError(null);
-  }, [open, plans]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   useEffect(() => {
     setTargetId((current) => {

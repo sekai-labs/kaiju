@@ -669,11 +669,20 @@ function RunPlanModal({
 
   useEffect(() => {
     if (open) {
-      setEnvironmentId(environments[0]?.id ?? "");
+      setEnvironmentId((current) =>
+        current && environments.some((env) => env.id === current) ? current : environments[0]?.id ?? "",
+      );
       setWarningAnalysis(null);
       setError(null);
     }
-  }, [open, environments]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (open && !environmentId && environments.length > 0) {
+      setEnvironmentId(environments[0]!.id);
+    }
+  }, [open, environmentId, environments]);
 
   function toggleAgent(id: string): void {
     setSelectedAgentIds((prev) =>

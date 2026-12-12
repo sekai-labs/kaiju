@@ -57,6 +57,7 @@ export function verifyPassword(password: string, stored: string): boolean {
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const salt = Buffer.from(parts[1], "base64url");
   const expected = Buffer.from(parts[2], "base64url");
+  if (salt.length === 0 || expected.length === 0) return false;
   const actual = scryptSync(password, salt, expected.length);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }

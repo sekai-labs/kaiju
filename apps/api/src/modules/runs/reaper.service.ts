@@ -299,10 +299,14 @@ export async function reapExpiredLeases(
   }
 
   for (const [runId, projectId] of shardRunsToFinalize) {
-    await finalizeShardRun(projectId, runId);
+    await finalizeShardRun(projectId, runId).catch((err) => {
+      console.error(`reaper finalizeShardRun failed for ${runId}`, err);
+    });
   }
   for (const runId of singleRunsToFinalize) {
-    await finalizeSingleRunSummaryAndNotify(runId);
+    await finalizeSingleRunSummaryAndNotify(runId).catch((err) => {
+      console.error(`reaper finalizeSingleRunSummaryAndNotify failed for ${runId}`, err);
+    });
   }
 
   return { requeuedShards, failedShards, requeuedRuns, failedRuns };
@@ -406,10 +410,14 @@ export async function reapTimedOutRuns(
   }
 
   for (const [runId, projectId] of shardRunsToFinalize) {
-    await finalizeShardRun(projectId, runId);
+    await finalizeShardRun(projectId, runId).catch((err) => {
+      console.error(`reaper finalizeShardRun failed for ${runId}`, err);
+    });
   }
   for (const runId of singleRunsToFinalize) {
-    await finalizeSingleRunSummaryAndNotify(runId);
+    await finalizeSingleRunSummaryAndNotify(runId).catch((err) => {
+      console.error(`reaper finalizeSingleRunSummaryAndNotify failed for ${runId}`, err);
+    });
   }
 
   return shardRunsToFinalize.size + singleRunsToFinalize.length;

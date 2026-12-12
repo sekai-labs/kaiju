@@ -931,35 +931,38 @@ function buildDetailedComparisonSheet(
 
   setWidths(worksheet, [15, 12, 13, 12, 39, 48, 12, 21, 27, 24, 24, 21, 21, 21, 21, 38, 12, 21]);
 
-  const charts: ChartSpec[] = [
-    {
-      sheetIndex: 1,
-      sheetName: "Plan comparison",
-      title: "Stage Outcomes (Successes, Failures, Timeouts)",
-      series: [
-        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "E", "Successes", (plan) => plan.successes),
-        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "F", "Failures", (plan) => plan.failures),
-        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "G", "Timeouts", (plan) => plan.timeouts),
-      ],
-      anchorCol: 0,
-      anchorRow: chartAnchorRow,
-      xTitle: "Stage",
-      yTitle: "Count",
-    },
-    {
-      sheetIndex: 1,
-      sheetName: "Plan comparison",
-      title: "Latency Scaling by Stage (Peak p95 & p99 ms)",
-      series: [
-        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "J", "Peak p95 ms", (plan) => plan.peakP95),
-        stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "K", "Peak p99 ms", (plan) => plan.peakP99),
-      ],
-      anchorCol: 8,
-      anchorRow: chartAnchorRow,
-      xTitle: "Stage",
-      yTitle: "Latency (ms)",
-    },
-  ];
+  const charts: ChartSpec[] =
+    plans.length === 0
+      ? []
+      : [
+          {
+            sheetIndex: 1,
+            sheetName: "Plan comparison",
+            title: "Stage Outcomes (Successes, Failures, Timeouts)",
+            series: [
+              stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "E", "Successes", (plan) => plan.successes),
+              stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "F", "Failures", (plan) => plan.failures),
+              stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "G", "Timeouts", (plan) => plan.timeouts),
+            ],
+            anchorCol: 0,
+            anchorRow: chartAnchorRow,
+            xTitle: "Stage",
+            yTitle: "Count",
+          },
+          {
+            sheetIndex: 1,
+            sheetName: "Plan comparison",
+            title: "Latency Scaling by Stage (Peak p95 & p99 ms)",
+            series: [
+              stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "J", "Peak p95 ms", (plan) => plan.peakP95),
+              stageSeries(plans, stageHeader, firstStageRow, lastStageRow, "K", "Peak p99 ms", (plan) => plan.peakP99),
+            ],
+            anchorCol: 8,
+            anchorRow: chartAnchorRow,
+            xTitle: "Stage",
+            yTitle: "Latency (ms)",
+          },
+        ];
   return { worksheet, charts };
 }
 

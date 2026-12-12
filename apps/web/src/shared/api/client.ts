@@ -1122,7 +1122,11 @@ export const api = {
           .map((line) => line.slice(5).trimStart())
           .join("\n");
         if (data && (!eventName || eventName === "snapshot")) {
-          onSnapshot(JSON.parse(data) as Parameters<typeof onSnapshot>[0]);
+          try {
+            onSnapshot(JSON.parse(data) as Parameters<typeof onSnapshot>[0]);
+          } catch {
+            // ignore malformed SSE frame
+          }
         } else if (data && eventName === "error") {
           throw new ApiError(502, "stream_error", data);
         }

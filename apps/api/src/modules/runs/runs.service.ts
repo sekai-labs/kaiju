@@ -97,6 +97,9 @@ function normalizeDistribution(input: RunDistribution | undefined): RunDistribut
   if (input.maxAttempts !== undefined) {
     distribution.maxAttempts = Math.min(10, Math.max(1, Math.floor(input.maxAttempts)));
   }
+  if (input.spread === "prefer-other" || input.spread === "strict" || input.spread === "any") {
+    distribution.spread = input.spread;
+  }
   return distribution;
 }
 
@@ -571,6 +574,14 @@ export async function claimNextRun(projectId: string, agentId: string): Promise<
                  and pref.last_heartbeat_at > now() - ($6 || ' seconds')::interval
              )
            )
+           and (
+             coalesce(r.distribution->>'spread', 'prefer-other') <> 'strict'
+             or not exists (
+               select 1 from run_shards sib
+               where sib.run_id = s.run_id
+                 and $2::uuid = any(sib.claimed_agent_ids)
+             )
+           )
            and coalesce(
              s.required_vus::numeric,
              ceil(coalesce((
@@ -589,6 +600,20 @@ export async function claimNextRun(projectId: string, agentId: string): Promise<
            ) <= $4::numeric
          order by
            case when s.preferred_agent_id = $2::uuid then 0 else 1 end,
+           case
+             when coalesce(r.distribution->>'spread', 'prefer-other') = 'any' then 0
+             when not exists (
+               select 1 from run_shards sib
+               where sib.run_id = s.run_id
+                 and $2::uuid = any(sib.claimed_agent_ids)
+             ) then 0
+             else 1
+           end,
+           case
+             when coalesce(r.distribution->>'spread', 'prefer-other') = 'any' then 0
+             when not ($2::uuid = any(s.claimed_agent_ids)) then 0
+             else 1
+           end,
            r.created_at asc,
            s.shard_index asc
          limit 1
@@ -947,7 +972,12 @@ async function completeShardRun(
   let status: "completed" | "failed" | "cancelled" = input.status ?? "completed";
   if (!input.status) {
     if (run.cancel_requested) status = "cancelled";
-    else if (input.error) status = "failed";
+    else if (
+      input.error ||
+      (input.exitCode !== undefined && input.exitCode !== null && input.exitCode !== 0 && input.exitCode !== 99)
+    ) {
+      status = "failed";
+    }
   }
   const shards = run.shards ?? [];
   if (agentId) {
@@ -978,6 +1008,47 @@ async function completeShardRun(
         : status === "cancelled"
           ? (input.abortReason ?? "cancelled")
           : null;
+    const canRetryOnCrash =
+      status === "failed" &&
+      failureReason !== "abort_threshold" &&
+      !run.cancel_requested &&
+      !(input.failFast ?? run.fail_fast) &&
+      (target.attempts ?? 1) < (target.max_attempts ?? 1);
+    if (canRetryOnCrash) {
+      const requeued = await query(
+        `update run_shards
+         set status = 'queued',
+             agent_id = null,
+             lease_until = null,
+             last_heartbeat_at = null,
+             ended_at = null,
+             error = coalesce($4, error),
+             failure_reason = $5,
+             updated_at = now()
+         where id = $1
+           and agent_id = $2
+           and status = 'running'
+           and lease_until > now()
+           and ($3::int is null or attempts = $3)
+         returning id`,
+        [target.id, agentId, input.attempt ?? null, input.error ?? null, failureReason],
+      );
+      if ((requeued.rowCount ?? 0) === 0) {
+        throw conflict("Shard lease expired or was reassigned to another agent");
+      }
+      await query(
+        `insert into run_logs (run_id, ts, level, message)
+         values ($1, now(), 'warn', $2)`,
+        [
+          run.id,
+          `Shard ${target.shard_index + 1}/${target.shard_count} failed (${failureReason}, attempt ${target.attempts ?? 1}/${target.max_attempts ?? 1}); requeued for retry`,
+        ],
+      );
+      await releaseBusyAgent(agentId);
+      const updated = await getRunRow(run.id, projectId);
+      await attachRunShards(updated);
+      return { run: runToDto(updated), summary: await previewSummary(run.id) };
+    }
     const updatedShard = await query(
       `update run_shards
        set status = $2,
@@ -1067,7 +1138,12 @@ export async function completeRun(
   let status: "completed" | "failed" | "cancelled" = input.status ?? "completed";
   if (!input.status) {
     if (run.cancel_requested) status = "cancelled";
-    else if (input.error) status = "failed";
+    else if (
+      input.error ||
+      (input.exitCode !== undefined && input.exitCode !== null && input.exitCode !== 0 && input.exitCode !== 99)
+    ) {
+      status = "failed";
+    }
   }
   const failureReason =
     status === "failed"
@@ -1116,7 +1192,7 @@ export async function completeRun(
       [runId, status, input.error ?? null, input.abortReason ?? null, input.k6Version ?? null, failureReason],
     );
   }
-  const summary = (await finalizeSingleRunSummaryAndNotify(runId)) ?? (await computeAndStoreSummary(runId));
+  const summary = (await finalizeSingleRunSummaryAndNotify(runId))!;
   const updated = await getRunRow(runId, projectId);
   await attachRunShards(updated);
   return { run: runToDto(updated), summary };
@@ -1412,30 +1488,51 @@ export async function rejectRun(
 }
 
 export async function stopRun(projectId: string, runId: string): Promise<RunDto> {
-  const run = await getRunRow(runId, projectId);
-  await attachRunShards(run);
-  if (run.status === "queued") {
-    await query(
-      `update runs set status = 'cancelled', cancel_requested = true, abort_reason = 'cancelled',
-              lease_until = null, ended_at = now(), updated_at = now()
-       where id = $1`,
-      [runId],
+  const outcome = await withTransaction(async (client) => {
+    const run = await one<RunRow>(
+      "select * from runs where id = $1 and project_id = $2 for update",
+      [runId, projectId],
+      client,
     );
-  } else if (run.status === "running") {
-    await query(
-      `update runs set cancel_requested = true, abort_reason = 'cancelled', updated_at = now()
-       where id = $1`,
+    if (!run) throw notFound("Run not found");
+    const shards = await many<RunShardRow>(
+      "select * from run_shards where run_id = $1 order by shard_index asc for update",
       [runId],
+      client,
     );
-  }
-  if ((run.shards ?? []).length > 0) {
-    await query(
-      `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()),
-              lease_until = null, updated_at = now()
-       where run_id = $1 and status in ('queued', 'running')`,
-      [runId],
-    );
-    if (run.status === "running") await finalizeShardRun(projectId, runId);
+    if (run.status === "queued") {
+      await query(
+        `update runs set status = 'cancelled', cancel_requested = true, abort_reason = 'cancelled',
+                lease_until = null, ended_at = now(), updated_at = now()
+         where id = $1`,
+        [runId],
+        client,
+      );
+    } else if (run.status === "running") {
+      await query(
+        `update runs set cancel_requested = true, abort_reason = 'cancelled', updated_at = now()
+         where id = $1`,
+        [runId],
+        client,
+      );
+    }
+    if (shards.length > 0) {
+      await query(
+        `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()),
+                lease_until = null, updated_at = now()
+         where run_id = $1 and status in ('queued', 'running')`,
+        [runId],
+        client,
+      );
+    }
+    return { prevStatus: run.status, hasShards: shards.length > 0 };
+  });
+  if (outcome.hasShards && (outcome.prevStatus === "queued" || outcome.prevStatus === "running")) {
+    await finalizeShardRun(projectId, runId);
+  } else if (!outcome.hasShards && outcome.prevStatus === "queued") {
+    await finalizeSingleRunSummaryAndNotify(runId).catch((err) => {
+      console.error("stopRun queued finalization failed", err);
+    });
   }
   const updated = await getRunRow(runId, projectId);
   await attachRunShards(updated);

@@ -1,4 +1,4 @@
-import { many, one } from "../../shared/db.js";
+import { many, one, withTransaction } from "../../shared/db.js";
 import { badRequest, conflict, notFound } from "../../shared/errors.js";
 import type { DatasetSnapshot } from "../environments/environments.service.js";
 
@@ -244,34 +244,42 @@ export async function updateDataSheet(
   id: string,
   patch: DataSheetPatch,
 ): Promise<DataSheetDto> {
-  const existing = await getDataSheetRow(projectId, id);
-  const value = validateDataSheetInput({
-    name: patch.name ?? existing.name,
-    description: patch.description ?? existing.description,
-    columns: patch.columns ?? asColumns(existing.columns),
-    rows: patch.rows ?? asRows(existing.rows),
-  });
-  try {
-    const row = await one<DataSheetRow>(
-      `update data_sheets
-       set name = $3, description = $4, columns = $5, rows = $6, updated_at = now()
-       where id = $1 and project_id = $2
-       returning *`,
-      [
-        id,
-        projectId,
-        value.name,
-        value.description ?? "",
-        JSON.stringify(value.columns),
-        JSON.stringify(value.rows),
-      ],
+  return withTransaction(async (client) => {
+    const existing = await one<DataSheetRow>(
+      "select * from data_sheets where id = $1 and project_id = $2 for update",
+      [id, projectId],
+      client,
     );
-    if (!row) throw notFound("Data sheet not found");
-    return dataSheetToDto(row);
-  } catch (error) {
-    if (isUniqueViolation(error)) duplicateName(value.name);
-    throw error;
-  }
+    if (!existing) throw notFound("Data sheet not found");
+    const value = validateDataSheetInput({
+      name: patch.name ?? existing.name,
+      description: patch.description ?? existing.description,
+      columns: patch.columns ?? asColumns(existing.columns),
+      rows: patch.rows ?? asRows(existing.rows),
+    });
+    try {
+      const row = await one<DataSheetRow>(
+        `update data_sheets
+         set name = $3, description = $4, columns = $5, rows = $6, updated_at = now()
+         where id = $1 and project_id = $2
+         returning *`,
+        [
+          id,
+          projectId,
+          value.name,
+          value.description ?? "",
+          JSON.stringify(value.columns),
+          JSON.stringify(value.rows),
+        ],
+        client,
+      );
+      if (!row) throw notFound("Data sheet not found");
+      return dataSheetToDto(row);
+    } catch (error) {
+      if (isUniqueViolation(error)) duplicateName(value.name);
+      throw error;
+    }
+  });
 }
 
 export async function deleteDataSheet(projectId: string, id: string): Promise<void> {

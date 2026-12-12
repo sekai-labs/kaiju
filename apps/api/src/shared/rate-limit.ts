@@ -73,12 +73,14 @@ return current
 
 let redisClient: Redis | null = null;
 let redisClientUrl: string | null = null;
+let redisConnectPromise: Promise<void> | null = null;
 
 function getRedisClient(url: string): Redis {
   if (redisClient && redisClientUrl === url) return redisClient;
   if (redisClient) {
     redisClient.disconnect();
   }
+  redisConnectPromise = null;
   redisClientUrl = url;
   redisClient = new Redis(url, {
     lazyConnect: true,
@@ -108,8 +110,13 @@ export async function enforceDistributedRateLimit(
   let count: number | null = null;
   try {
     const client = getRedisClient(config.redisUrl);
-    if (client.status === "wait") {
-      await client.connect();
+    if (client.status === "wait" || client.status === "connecting") {
+      if (!redisConnectPromise) {
+        redisConnectPromise = client.connect().finally(() => {
+          redisConnectPromise = null;
+        });
+      }
+      await redisConnectPromise;
     }
     const result = await client.eval(RATE_LIMIT_LUA, 1, `kaiju:rl:${scope}:${key}`, String(windowMs));
     count = Number(result);

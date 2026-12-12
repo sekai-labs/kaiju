@@ -513,7 +513,7 @@ export async function getCampaignDetail(projectId: string, campaignId: string): 
 /** Queue the next pending breakpoint stage, or finish the campaign. */
 export async function advanceCampaign(campaignId: string): Promise<void> {
   const campaign = await one<CampaignRow>("select * from campaigns where id = $1", [campaignId]);
-  if (!campaign) return;
+  if (!campaign || campaign.status === "cancelled") return;
   if (campaign.breakpoint) {
     const finished = await many<{ verdict: string | null }>(
       `select r.verdict from campaign_runs cr join runs r on r.id = cr.run_id
@@ -524,7 +524,8 @@ export async function advanceCampaign(campaignId: string): Promise<void> {
     const lastFailed = finished[0]?.verdict === "fail";
     const pending = await one<{ run_id: string }>(
       `select cr.run_id from campaign_runs cr join runs r on r.id = cr.run_id
-       where cr.campaign_id = $1 and r.status = 'pending' order by cr.sequence asc limit 1`,
+       where cr.campaign_id = $1 and r.status = 'pending' and r.approval_required = false
+       order by cr.sequence asc limit 1`,
       [campaignId],
     );
     if (lastFailed) {

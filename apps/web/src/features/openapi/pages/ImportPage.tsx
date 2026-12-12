@@ -149,10 +149,10 @@ export function ImportPage() {
   }, [selectedPlan]);
 
   useEffect(() => {
-    if (source?.suggestedAuth && !authName) {
-      setAuthName(`${source.title ?? "Imported API"} auth`);
+    if (source?.suggestedAuth) {
+      setAuthName((current) => current || `${source.title ?? "Imported API"} auth`);
     }
-  }, [source?.suggestedAuth, source?.title, authName]);
+  }, [source?.id, source?.suggestedAuth, source?.title]);
 
   async function importUrl(event: FormEvent) {
     event.preventDefault();

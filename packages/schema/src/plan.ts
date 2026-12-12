@@ -177,6 +177,8 @@ export const DistributionSchema = z
     failFast: z.boolean().optional(),
     /** Max execution attempts per shard before failing. */
     maxAttempts: z.number().int().min(1).max(10).optional(),
+    /** Shard failover spread policy: prefer-other (default), strict (never pile multiple shards of one run onto one agent), or any. */
+    spread: z.enum(["prefer-other", "strict", "any"]).optional(),
   })
   .strict();
 export type Distribution = z.infer<typeof DistributionSchema>;

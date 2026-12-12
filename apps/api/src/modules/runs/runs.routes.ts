@@ -594,9 +594,11 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       }
     };
     await push();
-    timer = setInterval(() => {
-      void push();
-    }, 2000);
-    timer.unref();
+    if (!closed) {
+      timer = setInterval(() => {
+        void push();
+      }, 2000);
+      timer.unref();
+    }
   });
 }

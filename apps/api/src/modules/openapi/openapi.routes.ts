@@ -4,7 +4,7 @@ import { z } from "zod";
 import { authenticate, requireRole } from "../../shared/auth.js";
 import { audit } from "../../shared/audit.js";
 import { many, one } from "../../shared/db.js";
-import { badRequest, forbidden, notFound, parseBody } from "../../shared/errors.js";
+import { badRequest, notFound, parseBody, parseUuidParam } from "../../shared/errors.js";
 import { enforceRateLimit } from "../../shared/rate-limit.js";
 import {
   catalogDiff,
@@ -161,21 +161,17 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
     async (request, reply) => {
       const body = parseBody(importSchema, request.body);
       enforceRateLimit(request.auth!.projectId, "openapi.import", 10, 60_000);
-      const allowPrivateHosts = process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1";
-      if (allowPrivateHosts) {
-        const isAdmin = request.auth!.role === "admin";
+      const allowPrivateHosts = process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1" && request.auth!.role === "admin";
+      if (process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1") {
         await audit({
           projectId: request.auth!.projectId,
           userId: request.auth!.userId,
           action: "openapi.private_import_attempt",
           targetType: "openapi_source",
           targetId: body.sourceId,
-          detail: { url: body.url, allowed: isAdmin },
+          detail: { url: body.url, allowed: allowPrivateHosts },
           ip: request.ip,
         });
-        if (!isAdmin) {
-          throw forbidden("Private-host OpenAPI imports require admin role");
-        }
       }
       let catalog: OpenApiCatalog;
       try {
@@ -236,14 +232,15 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
   );
 
   app.get("/api/openapi/:id", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params, "id");
     const row = await one<SourceRow>("select * from openapi_sources where id = $1 and project_id = $2", [
       id,
       request.auth!.projectId,
     ]);
     if (!row) throw notFound("OpenAPI source not found");
+    const endpoints = row.catalog?.endpoints ?? [];
     const tags = new Set<string>();
-    for (const endpoint of row.catalog.endpoints) for (const tag of endpoint.tags) tags.add(tag);
+    for (const endpoint of endpoints) for (const tag of endpoint.tags ?? []) tags.add(tag);
     return {
       ...sourceDto(row, true),
       tags: Array.from(tags).sort(),
@@ -252,17 +249,18 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
   });
 
   app.get("/api/openapi/:id/endpoints", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params, "id");
     const row = await one<SourceRow>("select * from openapi_sources where id = $1 and project_id = $2", [
       id,
       request.auth!.projectId,
     ]);
     if (!row) throw notFound("OpenAPI source not found");
+    const allEndpoints = row.catalog?.endpoints ?? [];
     const url = new URL(request.url, "http://localhost");
     const method = url.searchParams.get("method")?.toUpperCase();
     const search = url.searchParams.get("search")?.toLowerCase();
     const tag = url.searchParams.get("tag");
-    const endpoints = row.catalog.endpoints.filter((endpoint) => {
+    const endpoints = allEndpoints.filter((endpoint) => {
       if (method && endpoint.method.toUpperCase() !== method) return false;
       if (tag && !endpoint.tags.includes(tag)) return false;
       if (search) {
@@ -271,34 +269,31 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
       }
       return true;
     });
-    return { items: endpoints, total: row.catalog.endpoints.length };
+    return { items: endpoints, total: allEndpoints.length };
   });
 
   app.post(
     "/api/openapi/:id/resync",
     { preHandler: [authenticate, requireRole("admin", "member")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const id = parseUuidParam(request.params, "id");
+      enforceRateLimit(request.auth!.projectId, "openapi.import", 10, 60_000);
       const existing = await one<SourceRow>("select * from openapi_sources where id = $1 and project_id = $2", [
         id,
         request.auth!.projectId,
       ]);
       if (!existing) throw notFound("OpenAPI source not found");
-      const allowPrivateHosts = process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1";
-      if (allowPrivateHosts) {
-        const isAdmin = request.auth!.role === "admin";
+      const allowPrivateHosts = process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1" && request.auth!.role === "admin";
+      if (process.env.KAIJU_ALLOW_PRIVATE_IMPORT === "1") {
         await audit({
           projectId: request.auth!.projectId,
           userId: request.auth!.userId,
           action: "openapi.private_import_attempt",
           targetType: "openapi_source",
           targetId: id,
-          detail: { url: existing.url, allowed: isAdmin },
+          detail: { url: existing.url, allowed: allowPrivateHosts },
           ip: request.ip,
         });
-        if (!isAdmin) {
-          throw forbidden("Private-host OpenAPI imports require admin role");
-        }
       }
       let catalog: OpenApiCatalog;
       try {
@@ -310,8 +305,9 @@ export async function registerOpenApiRoutes(app: FastifyInstance): Promise<void>
         );
         throw badRequest(error instanceof Error ? error.message : "Failed to re-sync OpenAPI document");
       }
+      const existingEndpoints = existing.catalog?.endpoints ?? [];
       const diff = catalogDiff(existing.catalog, catalog);
-      const removed = existing.catalog.endpoints.filter((endpoint) => diff.removed.includes(endpoint.id));
+      const removed = existingEndpoints.filter((endpoint) => diff.removed.includes(endpoint.id));
       const removedInUse = await plansUsingEndpoints(request.auth!.projectId, removed);
       const row = await one<SourceRow>(
         `update openapi_sources set title = $2, spec_version = $3, spec_hash = $4, catalog = $5,

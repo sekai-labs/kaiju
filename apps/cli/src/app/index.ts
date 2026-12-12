@@ -32,7 +32,7 @@ interface LocalEnvironment {
   datasets: Array<{ name: string; path: string }>;
 }
 
-const BOOLEAN_FLAGS = new Set(["no-warmup", "dry-run", "verbose", "help", "version", "once"]);
+const BOOLEAN_FLAGS = new Set(["no-warmup", "dry-run", "verbose", "help", "version", "once", "json"]);
 
 function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];

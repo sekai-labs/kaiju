@@ -230,7 +230,7 @@ export async function advanceSuiteForRun(runId: string): Promise<void> {
     `select sr.*, s.config from suite_runs sr join suites s on s.id = sr.suite_id where sr.id = $1`,
     [run.suite_run_id],
   );
-  if (!suiteRun) return;
+  if (!suiteRun || suiteRun.status === "cancelled") return;
   const config = suiteRun.config;
   if (config.mode === "sequential") {
     const failed = run.status === "failed" || run.verdict === "fail" || run.status === "cancelled";
@@ -248,7 +248,7 @@ export async function advanceSuiteForRun(runId: string): Promise<void> {
       );
     } else {
       const next = await one<{ id: string }>(
-        `select id from runs where suite_run_id = $1 and status = 'pending'
+        `select id from runs where suite_run_id = $1 and status = 'pending' and approval_required = false
          order by suite_item_index asc limit 1`,
         [suiteRun.id],
       );

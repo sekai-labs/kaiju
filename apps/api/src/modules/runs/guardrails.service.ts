@@ -71,17 +71,25 @@ export async function loadGuardrails(projectId: string): Promise<{ settings: Gua
   };
 }
 
+function timeUnitSeconds(timeUnit: string): number {
+  const seconds = durationToMs(timeUnit) / 1000;
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw badRequest(`Invalid group timeUnit "${timeUnit}": must be greater than 0ms`);
+  }
+  return seconds;
+}
+
 /** Sum of configured request rates, including per-endpoint rates. */
 export function planRatePerSecond(plan: Plan): number {
   let total = 0;
   for (const group of plan.groups) {
     if (group.executor === "constant-arrival-rate") {
-      total += group.rate / (durationToMs(group.timeUnit) / 1000);
+      total += group.rate / timeUnitSeconds(group.timeUnit);
     } else if (group.executor === "ramping-arrival-rate") {
       const maxTarget = Math.max(group.startRate ?? 0, ...group.stages.map((stage) => stage.target));
-      total += maxTarget / (durationToMs(group.timeUnit) / 1000);
+      total += maxTarget / timeUnitSeconds(group.timeUnit);
     } else if (group.executor === "per-endpoint-rate") {
-      const seconds = durationToMs(group.timeUnit) / 1000;
+      const seconds = timeUnitSeconds(group.timeUnit);
       for (const step of resolveSteps(plan, group)) {
         total += (step.rate ?? 0) / seconds;
       }
@@ -168,8 +176,8 @@ export function enforceGuardrails(context: GuardrailContext): void {
     throw badRequest(`Plan demands ${vus} VUs; project limit is ${context.project.maxVus}`);
   }
   const rate = planRatePerSecond(context.plan);
-  if (rate > context.project.maxRatePerSecond) {
-    throw badRequest(`Plan targets ${rate.toFixed(0)} req/s; project limit is ${context.project.maxRatePerSecond}`);
+  if (!Number.isFinite(rate) || rate > context.project.maxRatePerSecond) {
+    throw badRequest(`Plan targets ${Number.isFinite(rate) ? rate.toFixed(0) : "invalid"} req/s; project limit is ${context.project.maxRatePerSecond}`);
   }
   assertTargetAllowed(context.env, context.project.targetAllowlist, context.settings.allowlistEnforced);
 }
