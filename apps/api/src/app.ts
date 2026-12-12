@@ -43,12 +43,19 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
           : false,
   });
 
-  app.addHook("onSend", async (_request, reply, payload) => {
+  app.addHook("onSend", async (request, reply, payload) => {
     if (!reply.hasHeader("x-content-type-options")) {
       reply.header("x-content-type-options", "nosniff");
     }
     if (!reply.hasHeader("referrer-policy")) {
       reply.header("referrer-policy", "no-referrer");
+    }
+    if (!reply.hasHeader("x-frame-options")) {
+      reply.header("x-frame-options", "DENY");
+    }
+    const isDocs = config.enableApiDocs && request.url.startsWith("/api/docs");
+    if (!isDocs && !reply.hasHeader("content-security-policy")) {
+      reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
     }
     return payload;
   });
@@ -119,13 +126,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
 
   app.get("/healthz", async () => ({ ok: true, name: "kaiju-api", time: new Date().toISOString() }));
 
-  app.get("/readyz", async (_request, reply) => {
+  app.get("/readyz", async (request, reply) => {
     try {
       await pool.query("select 1");
       return { ok: true, database: "up" };
     } catch (error) {
+      request.log.error({ err: error }, "readiness check failed");
       reply.code(503);
-      return { ok: false, database: "down", error: String(error) };
+      return { ok: false, database: "down", error: "Database unavailable" };
     }
   });
 

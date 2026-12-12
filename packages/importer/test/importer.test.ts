@@ -869,4 +869,36 @@ describe("safeFetch", () => {
       await stopped.promise;
     }
   });
+
+  it("enforces MAX_URL_LENGTH, identity Content-Encoding, and parseSpecText byte limits", async () => {
+    const { fetchSpecText, parseSpecText, resolveImportOptions, MAX_URL_LENGTH } = await import("../src/loader.js");
+    const opts = resolveImportOptions({ allowPrivateHosts: true });
+
+    const longUrl = `http://127.0.0.1:80/${"a".repeat(MAX_URL_LENGTH)}`;
+    await expect(fetchSpecText(longUrl, opts)).rejects.toThrow(/maximum length/i);
+
+    expect(() => parseSpecText("x".repeat(64), 32)).toThrow(/byte limit/i);
+
+    const server = createServer((_request, response) => {
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-encoding": "gzip",
+      });
+      response.end("not-really-gzip");
+    });
+    const listening = Promise.withResolvers<void>();
+    server.once("error", listening.reject);
+    server.listen(0, "127.0.0.1", () => listening.resolve());
+    await listening.promise;
+    const address = server.address() as AddressInfo;
+    try {
+      await expect(fetchSpecText(`http://127.0.0.1:${address.port}/spec.json`, opts)).rejects.toThrow(
+        /Content-Encoding/i,
+      );
+    } finally {
+      const stopped = Promise.withResolvers<void>();
+      server.close(() => stopped.resolve());
+      await stopped.promise;
+    }
+  });
 });

@@ -4,6 +4,7 @@ import { parseAgentConfig } from "./config.js";
 import { removeRunFiles, writeRunFiles, type RunFiles } from "./files.js";
 import {
   AgentAuthError,
+  AgentConflictError,
   AgentHttpClient,
   registerAgent,
 } from "./http.js";
@@ -27,18 +28,44 @@ import type {
 import { detectK6Version } from "./version.js";
 
 /** Serializes background uploads so metric windows arrive in order. */
-class SerialQueue {
+export class SerialQueue {
   private tail: Promise<void> = Promise.resolve();
+  private aborted = false;
 
   push(task: () => Promise<unknown>, onError: (error: unknown) => void): void {
-    this.tail = this.tail.then(task).then(
-      () => undefined,
-      (error) => onError(error),
-    );
+    if (this.aborted) return;
+    this.tail = this.tail
+      .then(() => (this.aborted ? undefined : task()))
+      .then(
+        () => undefined,
+        (error) => onError(error),
+      );
   }
 
-  async drain(): Promise<void> {
-    await this.tail;
+  abort(): void {
+    this.aborted = true;
+  }
+
+  /**
+   * Wait for queued tasks to finish, bounded by `timeoutMs`.
+   * Returns true if drained cleanly, false if timed out.
+   */
+  async drain(timeoutMs = 15_000): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.max(1, timeoutMs));
+      timer.unref?.();
+    });
+    try {
+      const drained = await Promise.race([
+        this.tail.then(() => true as const),
+        timeout,
+      ]);
+      if (!drained) this.aborted = true;
+      return drained;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 }
 
@@ -135,6 +162,14 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
         controller.abort();
       }
     } catch (error) {
+      if (error instanceof AgentConflictError) {
+        if (!externalTerminal) {
+          externalTerminal = true;
+          logger.warn(`Run ${runId} lease lost or reassigned (409); aborting local k6`);
+          controller.abort();
+        }
+        return;
+      }
       logger.warn(`Status poll failed: ${errorMessage(error)}`);
     } finally {
       polling = false;
@@ -186,105 +221,127 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
     );
   };
 
-  const k6VersionPromise = detectK6Version(ctx.config.k6Path);
   let files: RunFiles | undefined;
-  let result: K6RunResult | null = null;
-  let executionError: unknown = null;
-
   try {
-    files = await writeRunFiles(work);
-    result = await runK6({
-      plan: work.plan,
-      baseUrl: work.env?.baseUrl ?? work.plan.baseUrl,
-      variables: work.env?.variables ?? {},
-      secrets: work.env?.secrets ?? {},
-      auth: work.env?.auth ?? null,
-      authProfiles: work.env?.authProfiles ?? {},
-      defaultAuthProfile: work.env?.defaultAuthProfile ?? null,
-      datasets: files.datasets,
-      runId,
-      k6Path: ctx.config.k6Path,
-      executionSegment: work.executionSegment,
-      executionSegmentSequence: work.executionSegmentSequence,
-      onBatch,
-      onLog,
-      onProcess: (pid) => sampler.setK6Pid(pid),
-      signal: controller.signal,
-      keepTemp: false,
-    });
-  } catch (error) {
-    executionError = error;
+    const k6VersionPromise = detectK6Version(ctx.config.k6Path);
+    let result: K6RunResult | null = null;
+    let executionError: unknown = null;
+
+    try {
+      files = await writeRunFiles(work);
+      result = await runK6({
+        plan: work.plan,
+        baseUrl: work.env?.baseUrl ?? work.plan.baseUrl,
+        variables: work.env?.variables ?? {},
+        secrets: work.env?.secrets ?? {},
+        auth: work.env?.auth ?? null,
+        authProfiles: work.env?.authProfiles ?? {},
+        defaultAuthProfile: work.env?.defaultAuthProfile ?? null,
+        datasets: files.datasets,
+        runId,
+        k6Path: ctx.config.k6Path,
+        executionSegment: work.executionSegment,
+        executionSegmentSequence: work.executionSegmentSequence,
+        onBatch,
+        onLog,
+        onProcess: (pid) => sampler.setK6Pid(pid),
+        signal: controller.signal,
+        keepTemp: false,
+      });
+    } catch (error) {
+      executionError = error;
+    } finally {
+      stopped = true;
+      clearInterval(pollTimer);
+      clearInterval(sampleTimer);
+      const deadline = Date.now() + ctx.config.drainTimeoutMs;
+      const remaining = (): number => Math.max(1, deadline - Date.now());
+      const [metricsDrained, logsDrained, samplesDrained] = await Promise.all([
+        metrics.drain(remaining()),
+        logs.drain(remaining()),
+        samples.drain(remaining()),
+      ]);
+      if (!metricsDrained || !logsDrained || !samplesDrained) {
+        logger.warn("Timed out draining upload queues after k6 exit", {
+          metricsDrained,
+          logsDrained,
+          samplesDrained,
+        });
+      }
+    }
+
+    const leaseRef = {
+      ...(work.shardId ? { shardId: work.shardId } : {}),
+      ...(work.attempt !== undefined ? { attempt: work.attempt } : {}),
+    };
+
+    if (executionError || !result) {
+      const message = redact(`Failed to execute run: ${errorMessage(executionError)}`);
+      logger.error(message);
+      try {
+        await ctx.client.release(runId, { error: message, requeue: true, ...leaseRef });
+      } catch (error) {
+        logger.warn(`Release failed: ${errorMessage(error)}`);
+      }
+      return;
+    }
+
+    if (externalTerminal) {
+      return;
+    }
+
+    let status: CompleteRunBody["status"];
+    if (cancelled) status = "cancelled";
+    else if (result.exitCode !== 0 || result.timedOut) status = "failed";
+    else status = "completed";
+
+    const abortReason = cancelled
+      ? cancelReason ?? "cancelled"
+      : result.timedOut
+        ? "timeout"
+        : null;
+    const errorText =
+      status === "failed"
+        ? redact(
+            tail(result.stderr) ||
+              `k6 exited with code ${result.exitCode}${result.timedOut ? " (timed out)" : ""}`,
+          )
+        : null;
+
+    const k6Version = await k6VersionPromise;
+    const body: CompleteRunBody = {
+      exitCode: result.exitCode,
+      error: errorText,
+      abortReason,
+      k6Version,
+      status,
+      ...leaseRef,
+    };
+
+    try {
+      await ctx.client.complete(runId, body);
+      logger.info(`Run ${runId} ${status}`, {
+        exitCode: result.exitCode,
+        k6Version,
+        windows: result.windows.length,
+      });
+    } catch (error) {
+      if (error instanceof AgentConflictError) {
+        logger.warn(`Run ${runId} completion rejected due to lease conflict: ${errorMessage(error)}`);
+      } else {
+        logger.error(`Failed to complete run ${runId}: ${errorMessage(error)}`);
+        try {
+          await ctx.client.release(runId, { error: errorMessage(error), ...leaseRef });
+        } catch (releaseError) {
+          logger.warn(`Release failed: ${errorMessage(releaseError)}`);
+        }
+      }
+    }
   } finally {
     stopped = true;
     clearInterval(pollTimer);
     clearInterval(sampleTimer);
-    await metrics.drain();
-    await logs.drain();
-    await samples.drain();
-  }
-
-  if (executionError || !result) {
-    const message = redact(`Failed to execute run: ${errorMessage(executionError)}`);
-    logger.error(message);
-    try {
-      await ctx.client.release(runId, { error: message, requeue: true });
-    } catch (error) {
-      logger.warn(`Release failed: ${errorMessage(error)}`);
-    }
-    if (files) await removeRunFiles(files.tempDir);
-    setState("online");
-    return;
-  }
-
-  if (externalTerminal) {
-    if (files) await removeRunFiles(files.tempDir);
-    setState("online");
-    return;
-  }
-
-  let status: CompleteRunBody["status"];
-  if (cancelled) status = "cancelled";
-  else if (result.exitCode !== 0 || result.timedOut) status = "failed";
-  else status = "completed";
-
-  const abortReason = cancelled
-    ? cancelReason ?? "cancelled"
-    : result.timedOut
-      ? "timeout"
-      : null;
-  const errorText =
-    status === "failed"
-      ? redact(
-          tail(result.stderr) ||
-            `k6 exited with code ${result.exitCode}${result.timedOut ? " (timed out)" : ""}`,
-        )
-      : null;
-
-  const k6Version = await k6VersionPromise;
-  const body: CompleteRunBody = {
-    exitCode: result.exitCode,
-    error: errorText,
-    abortReason,
-    k6Version,
-    status,
-  };
-
-  try {
-    await ctx.client.complete(runId, body);
-    logger.info(`Run ${runId} ${status}`, {
-      exitCode: result.exitCode,
-      k6Version,
-      windows: result.windows.length,
-    });
-  } catch (error) {
-    logger.error(`Failed to complete run ${runId}: ${errorMessage(error)}`);
-    try {
-      await ctx.client.release(runId, { error: errorMessage(error) });
-    } catch (releaseError) {
-      logger.warn(`Release failed: ${errorMessage(releaseError)}`);
-    }
-  } finally {
-    if (files) await removeRunFiles(files.tempDir);
+    if (files) await removeRunFiles(files.tempDir).catch(() => {});
     setState("online");
   }
 }
@@ -305,6 +362,8 @@ export async function runAgent(
   const client = new AgentHttpClient({
     serverUrl: resolved.serverUrl,
     token: resolved.token,
+    ...(resolved.httpTimeoutMs !== undefined ? { timeoutMs: resolved.httpTimeoutMs } : {}),
+    ...(resolved.httpMaxRetries !== undefined ? { maxRetries: resolved.httpMaxRetries } : {}),
   });
 
   let agentId: string | undefined;

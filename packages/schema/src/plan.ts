@@ -171,6 +171,10 @@ export const DistributionSchema = z
     labels: z.record(z.string()).optional(),
     /** Explicit shard count, capped by the API. */
     shards: z.number().int().min(1).max(16).optional(),
+    /** Abort remaining shards when any shard fails. */
+    failFast: z.boolean().optional(),
+    /** Max execution attempts per shard before failing. */
+    maxAttempts: z.number().int().min(1).max(10).optional(),
   })
   .strict();
 export type Distribution = z.infer<typeof DistributionSchema>;
@@ -201,6 +205,8 @@ export const PlanSchema = z
     groups: z.array(GroupSchema).min(1),
     /** How runs created from this plan are assigned across agents. */
     distribution: DistributionSchema.optional(),
+    /** Max execution attempts on transient agent disconnect/lease loss. Defaults to 2. */
+    maxAttempts: z.number().int().min(1).max(10).optional(),
     /** Steps executed once before all scenarios, tagged phase=warmup. */
     setup: z.array(StepRefSchema).default([]),
     /** Steps executed once after all scenarios, tagged phase=warmup. */

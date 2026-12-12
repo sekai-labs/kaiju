@@ -5,6 +5,7 @@ export const AGENT_VERSION = "0.2.0";
 export const DEFAULT_HEARTBEAT_MS = 15_000;
 export const DEFAULT_POLL_MS = 3_000;
 export const DEFAULT_HEALTH_MS = 5_000;
+export const DEFAULT_DRAIN_TIMEOUT_MS = 15_000;
 export const DEFAULT_MAX_VUS = 100;
 
 export class AgentConfigError extends Error {
@@ -68,6 +69,13 @@ export function parseAgentConfig(config: AgentConfig): ResolvedAgentConfig {
     heartbeatMs: positiveNumber(config.heartbeatMs, DEFAULT_HEARTBEAT_MS, "heartbeatMs"),
     pollMs: positiveNumber(config.pollMs, DEFAULT_POLL_MS, "pollMs"),
     healthMs: positiveNumber(config.healthMs, DEFAULT_HEALTH_MS, "healthMs"),
+    drainTimeoutMs: positiveNumber(config.drainTimeoutMs, DEFAULT_DRAIN_TIMEOUT_MS, "drainTimeoutMs"),
+    ...(config.httpTimeoutMs !== undefined
+      ? { httpTimeoutMs: positiveNumber(config.httpTimeoutMs, 30_000, "httpTimeoutMs") }
+      : {}),
+    ...(config.httpMaxRetries !== undefined
+      ? { httpMaxRetries: config.httpMaxRetries }
+      : {}),
     once: config.once === true,
     version: AGENT_VERSION,
   };

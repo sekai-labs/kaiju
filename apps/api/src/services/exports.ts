@@ -1,4 +1,5 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildCsv, buildJson, buildWorkbook, type ExportRunData, type PlanStepMeta } from "@kaiju/export";
 import type { Plan } from "@kaiju/schema";
@@ -70,9 +71,9 @@ export async function resolveRunIds(projectId: string, scope: ExportScope): Prom
     if (!campaign) throw notFound("Campaign not found");
     const rows = await many<{ run_id: string }>(
       `select cr.run_id from campaign_runs cr join runs r on r.id = cr.run_id
-       where cr.campaign_id = $1 and r.status in ('completed','failed')
+       where cr.campaign_id = $1 and r.project_id = $2 and r.status in ('completed','failed','cancelled')
        order by cr.sequence asc`,
-      [scope.campaignId],
+      [scope.campaignId, projectId],
     );
     if (rows.length === 0) throw badRequest("Campaign has no finished runs to export");
     return rows.map((row) => row.run_id);
@@ -170,12 +171,18 @@ export async function buildExportData(projectId: string, runIds: string[]): Prom
   return data;
 }
 
-async function runExport(job: ExportJobRow): Promise<void> {
-  const claimed = await one(
-    `update export_jobs set status = 'running' where id = $1 and status in ('queued', 'failed') returning id`,
-    [job.id],
-  );
+async function runExport(job: ExportJobRow, expectedProjectId?: string): Promise<void> {
+  const claimed = expectedProjectId
+    ? await one(
+        `update export_jobs set status = 'running' where id = $1 and project_id = $2 and status in ('queued', 'failed') returning id`,
+        [job.id, expectedProjectId],
+      )
+    : await one(
+        `update export_jobs set status = 'running' where id = $1 and status in ('queued', 'failed') returning id`,
+        [job.id],
+      );
   if (!claimed) return;
+  let tmpPath: string | null = null;
   try {
     const runIds = await resolveRunIds(job.project_id, job.scope);
     const data = await buildExportData(job.project_id, runIds);
@@ -183,36 +190,47 @@ async function runExport(job: ExportJobRow): Promise<void> {
     await mkdir(directory, { recursive: true });
     const filename = `kaiju-${job.scope.type}-${job.id.slice(0, 8)}.${EXPORT_EXT[job.format]}`;
     const filePath = join(directory, filename);
+    tmpPath = `${filePath}.${randomUUID()}.tmp`;
     if (job.format === "xlsx") {
       const template = job.template === "classic" ? "classic" : job.template === "detailed" ? "detailed" : "benchmark";
       const buffer = await buildWorkbook(data, {
         template,
         includeRaw: job.scope.includeRaw === true,
       });
-      await writeFile(filePath, buffer);
+      await writeFile(tmpPath, buffer);
     } else if (job.format === "csv") {
-      await writeFile(filePath, buildCsv(data), "utf8");
+      await writeFile(tmpPath, buildCsv(data), "utf8");
     } else {
-      await writeFile(filePath, buildJson(data), "utf8");
+      await writeFile(tmpPath, buildJson(data), "utf8");
     }
+    await rename(tmpPath, filePath);
+    tmpPath = null;
     await query(
       `update export_jobs set status = 'done', file_path = $2, filename = $3, error = null, finished_at = now()
-       where id = $1`,
+       where id = $1 and status = 'running'`,
       [job.id, filePath, filename],
     );
   } catch (error) {
+    if (tmpPath) {
+      await rm(tmpPath, { force: true }).catch(() => {});
+    }
     const message = error instanceof Error ? error.message : String(error);
     await query(
-      `update export_jobs set status = 'failed', error = $2, finished_at = now() where id = $1`,
+      `update export_jobs set status = 'failed', error = $2, finished_at = now() where id = $1 and status = 'running'`,
       [job.id, message.slice(0, 2000)],
     );
   }
 }
 
-export async function processExport(exportId: string): Promise<void> {
-  const job = await one<ExportJobRow>("select * from export_jobs where id = $1", [exportId]);
+export async function processExport(exportId: string, expectedProjectId?: string): Promise<void> {
+  const job = expectedProjectId
+    ? await one<ExportJobRow>("select * from export_jobs where id = $1 and project_id = $2", [
+        exportId,
+        expectedProjectId,
+      ])
+    : await one<ExportJobRow>("select * from export_jobs where id = $1", [exportId]);
   if (!job) return;
-  await runExport(job);
+  await runExport(job, expectedProjectId);
 }
 
 export async function createExport(
@@ -281,7 +299,7 @@ export async function drainExportJobs(owner: string): Promise<number> {
     if (!job) break;
     const exportId = (job.payload as { exportId?: string }).exportId;
     try {
-      if (exportId) await processExport(exportId);
+      if (exportId) await processExport(exportId, job.project_id);
       await completeJob(job.id);
     } catch (error) {
       await failJob(job.id, error instanceof Error ? error.message : String(error));
@@ -291,14 +309,16 @@ export async function drainExportJobs(owner: string): Promise<number> {
   return processed;
 }
 
-async function claimExportJob(owner: string): Promise<{ id: string; payload: Record<string, unknown> } | null> {
-  const job = await one<{ id: string; payload: Record<string, unknown> }>(
+async function claimExportJob(
+  owner: string,
+): Promise<{ id: string; project_id: string; payload: Record<string, unknown> } | null> {
+  const job = await one<{ id: string; project_id: string; payload: Record<string, unknown> }>(
     `update jobs set status = 'leased', lease_owner = $1,
             lease_until = now() + interval '120 seconds', attempts = attempts + 1, updated_at = now()
      where id = (
        select id from jobs where status = 'queued' and kind = 'export.run' and run_after <= now()
        order by priority desc, id asc limit 1 for update skip locked
-     ) returning id, payload`,
+     ) returning id, project_id, payload`,
     [owner],
   );
   return job;

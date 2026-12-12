@@ -8,6 +8,7 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
 export const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_REDIRECTS = 5;
 export const DEFAULT_MAX_ENDPOINTS = 2_000;
+export const MAX_URL_LENGTH = 2048;
 
 export interface ResolvedImportOptions {
   timeoutMs: number;
@@ -143,6 +144,15 @@ function requestHop(
       return;
     }
 
+    const contentEncoding = response.headers["content-encoding"];
+    const normalizedEncoding = Array.isArray(contentEncoding) ? contentEncoding[0] : contentEncoding;
+    if (normalizedEncoding && normalizedEncoding.trim().toLowerCase() !== "identity") {
+      response.resume();
+      request.destroy();
+      fail(new ImportError(`Unsupported Content-Encoding '${normalizedEncoding}' for OpenAPI import`));
+      return;
+    }
+
     const declared = Number(response.headers["content-length"]);
     if (Number.isFinite(declared) && declared > maxBytes) {
       response.resume();
@@ -180,6 +190,9 @@ function requestHop(
 
 /** Fetch an OpenAPI document with SSRF guards, redirect re-validation, timeout and a byte cap. */
 export async function fetchSpecText(rawUrl: string, options: ResolvedImportOptions): Promise<string> {
+  if (rawUrl.length > MAX_URL_LENGTH) {
+    throw new ImportError(`OpenAPI URL exceeds maximum length of ${MAX_URL_LENGTH} characters`);
+  }
   const deadline = Date.now() + options.timeoutMs;
   let target = await validateTarget(rawUrl, options.allowPrivateHosts);
   let redirects = 0;
@@ -212,13 +225,19 @@ export async function fetchSpecText(rawUrl: string, options: ResolvedImportOptio
     if (target.url.protocol === "https:" && next.protocol === "http:") {
       throw new ImportError("Refusing redirect from https to http (protocol downgrade)");
     }
+    if (next.href.length > MAX_URL_LENGTH) {
+      throw new ImportError(`Redirect URL exceeds maximum length of ${MAX_URL_LENGTH} characters`);
+    }
     redirects += 1;
     target = await validateTarget(next, options.allowPrivateHosts);
   }
 }
 
 /** Parse JSON, falling back to YAML. Both are capped by the fetch limit before this runs. */
-export function parseSpecText(text: string): unknown {
+export function parseSpecText(text: string, maxBytes = DEFAULT_MAX_BYTES): unknown {
+  if (Buffer.byteLength(text, "utf8") > maxBytes) {
+    throw new ImportError(`OpenAPI document exceeds the ${maxBytes} byte limit`);
+  }
   const trimmed = text.trim();
   if (!trimmed) throw new ImportError("OpenAPI document was empty");
   try {

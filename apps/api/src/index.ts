@@ -5,6 +5,7 @@ import { migrate } from "./migrate.js";
 import { drainExportJobs } from "./services/exports.js";
 import { drainSchedules } from "./routes/schedules.js";
 import { reapExpiredJobs } from "./services/queue.js";
+import { runReaperOnce } from "./services/reaper.js";
 
 async function main(): Promise<void> {
   if (process.env.KAIJU_AUTO_MIGRATE !== "0") {
@@ -40,6 +41,33 @@ async function main(): Promise<void> {
       });
     }, 15_000);
     scheduleTimer.unref();
+
+    let reaperBusy = false;
+    const reaperTimer = setInterval(() => {
+      if (reaperBusy) return;
+      reaperBusy = true;
+      void runReaperOnce()
+        .then((result) => {
+          const total =
+            result.staleAgents +
+            result.requeuedShards +
+            result.failedShards +
+            result.requeuedRuns +
+            result.failedRuns +
+            result.timedOutRuns;
+          if (total > 0) {
+            console.warn("reaper sweep recovered work", result);
+          }
+        })
+        .catch((error) => {
+          console.error("reaper worker error", error);
+        })
+        .finally(() => {
+          reaperBusy = false;
+        });
+    }, 10_000);
+    reaperTimer.unref();
+    console.log("resilience reaper started");
   }
 
   const shutdown = async (signal: string): Promise<void> => {

@@ -236,7 +236,14 @@ export async function advanceSuiteForRun(runId: string): Promise<void> {
     const failed = run.status === "failed" || run.verdict === "fail" || run.status === "cancelled";
     if (failed && !config.continueOnFailure) {
       await query(
-        "update runs set status = 'cancelled' where suite_run_id = $1 and status in ('pending','queued')",
+        `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()),
+                lease_until = null, updated_at = now()
+         where run_id in (select id from runs where suite_run_id = $1 and status in ('pending','queued'))
+           and status in ('queued','running')`,
+        [suiteRun.id],
+      );
+      await query(
+        "update runs set status = 'cancelled', cancel_requested = true, ended_at = coalesce(ended_at, now()), updated_at = now() where suite_run_id = $1 and status in ('pending','queued')",
         [suiteRun.id],
       );
     } else {
@@ -274,6 +281,13 @@ export async function stopSuiteRun(projectId: string, suiteRunId: string): Promi
     projectId,
   ]);
   if (!row) throw notFound("Suite run not found");
+  await query(
+    `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()),
+            lease_until = null, updated_at = now()
+     where run_id in (select id from runs where suite_run_id = $1 and status in ('pending','queued','running'))
+       and status in ('queued','running')`,
+    [suiteRunId],
+  );
   await query(
     `update runs set status = case when status in ('pending','queued') then 'cancelled' else status end,
             cancel_requested = true, updated_at = now()

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { authenticate, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one } from "../db.js";
-import { badRequest, parseBody } from "../errors.js";
+import { badRequest, parseBody, parseUuidParam } from "../errors.js";
 import { enforceRateLimit } from "../services/rate-limit.js";
 import {
   createExport,
@@ -137,15 +137,16 @@ export async function registerExportRoutes(app: FastifyInstance): Promise<void> 
   );
 
   app.get("/api/exports/:id", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     return getExport(request.auth!.projectId, id);
   });
 
   app.get("/api/exports/:id/download", { preHandler: authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     const file = await getExportFile(request.auth!.projectId, id);
     const safeFilename = sanitizeDownloadFilename(file.filename);
     const encodedFilename = encodeURIComponent(safeFilename);
+    reply.header("cache-control", "no-store");
     reply.header(
       "content-disposition",
       `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodedFilename}`,

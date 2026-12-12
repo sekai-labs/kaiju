@@ -279,7 +279,7 @@ export class AgentHttpClient {
 
   async release(
     runId: string,
-    payload: { error?: string; requeue?: boolean },
+    payload: { error?: string; requeue?: boolean; shardId?: string; attempt?: number },
   ): Promise<void> {
     await this.request("POST", `/api/agents/runs/${encodeURIComponent(runId)}/release`, payload);
   }

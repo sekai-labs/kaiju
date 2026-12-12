@@ -22,6 +22,12 @@ export interface AgentConfig {
   pollMs?: number;
   /** CPU/memory/network sample interval. Default 5000ms. */
   healthMs?: number;
+  /** Max time to wait for upload queues to drain after k6 exits. Default 15000ms. */
+  drainTimeoutMs?: number;
+  /** Per-request HTTP timeout override. Default 30000ms. */
+  httpTimeoutMs?: number;
+  /** HTTP retry count override. Default 3. */
+  httpMaxRetries?: number;
   /** Claim and execute at most one run, then return. */
   once?: boolean;
 }
@@ -59,6 +65,9 @@ export interface ResolvedAgentConfig {
   heartbeatMs: number;
   pollMs: number;
   healthMs: number;
+  drainTimeoutMs: number;
+  httpTimeoutMs?: number;
+  httpMaxRetries?: number;
   once: boolean;
   version: string;
 }
@@ -98,6 +107,8 @@ export interface RunWorkPayload {
   executionSegmentSequence?: string;
   /** Shard this agent claimed for a distributed run. */
   shardId?: string;
+  /** Attempt number for lease fencing. */
+  attempt?: number;
 }
 
 /** Returned by `POST /api/agents/claim` when the run exceeds agent limits. */
@@ -112,6 +123,8 @@ export interface CompleteRunBody {
   abortReason: string | null;
   k6Version: string | null;
   status: "completed" | "failed" | "cancelled";
+  shardId?: string;
+  attempt?: number;
 }
 
 export interface LogEntry {

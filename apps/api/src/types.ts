@@ -9,6 +9,8 @@ export interface RunDistribution {
   agentIds?: string[];
   labels?: Record<string, string>;
   shards?: number;
+  failFast?: boolean;
+  maxAttempts?: number;
 }
 
 export interface RunShardRow {
@@ -23,6 +25,12 @@ export interface RunShardRow {
   started_at: Date | null;
   ended_at: Date | null;
   error: string | null;
+  attempts?: number;
+  max_attempts?: number;
+  lease_until?: Date | null;
+  last_heartbeat_at?: Date | null;
+  failure_reason?: string | null;
+  claimed_agent_ids?: string[];
   agent_name?: string | null;
 }
 
@@ -38,6 +46,11 @@ export interface RunShardDto {
   startedAt: string | null;
   endedAt: string | null;
   error: string | null;
+  attempts: number;
+  maxAttempts: number;
+  leaseUntil: string | null;
+  lastHeartbeatAt: string | null;
+  failureReason: string | null;
 }
 
 export interface RunRow {
@@ -77,6 +90,13 @@ export interface RunRow {
   summary_computed_at: Date | null;
   error: string | null;
   abort_reason: string | null;
+  attempts?: number;
+  max_attempts?: number;
+  lease_until?: Date | null;
+  last_heartbeat_at?: Date | null;
+  failure_reason?: string | null;
+  fail_fast?: boolean;
+  claimed_agent_ids?: string[];
   created_by: string | null;
   created_at: Date;
   updated_at: Date;
@@ -125,6 +145,12 @@ export interface RunDto {
   summaryComputedAt: string | null;
   error: string | null;
   abortReason: string | null;
+  attempts: number;
+  maxAttempts: number;
+  leaseUntil: string | null;
+  lastHeartbeatAt: string | null;
+  failureReason: string | null;
+  failFast: boolean;
   createdAt: string;
   distribution: RunDistribution;
   shards: RunShardDto[];
@@ -210,6 +236,11 @@ function shardToDto(row: RunShardRow): RunShardDto {
     startedAt: row.started_at?.toISOString() ?? null,
     endedAt: row.ended_at?.toISOString() ?? null,
     error: row.error,
+    attempts: row.attempts ?? 0,
+    maxAttempts: row.max_attempts ?? 2,
+    leaseUntil: row.lease_until?.toISOString() ?? null,
+    lastHeartbeatAt: row.last_heartbeat_at?.toISOString() ?? null,
+    failureReason: row.failure_reason ?? null,
   };
 }
 
@@ -251,6 +282,12 @@ export function runToDto(row: RunRow): RunDto {
     summaryComputedAt: row.summary_computed_at?.toISOString() ?? null,
     error: row.error,
     abortReason: row.abort_reason,
+    attempts: row.attempts ?? 0,
+    maxAttempts: row.max_attempts ?? 2,
+    leaseUntil: row.lease_until?.toISOString() ?? null,
+    lastHeartbeatAt: row.last_heartbeat_at?.toISOString() ?? null,
+    failureReason: row.failure_reason ?? null,
+    failFast: row.fail_fast ?? false,
     createdAt: row.created_at.toISOString(),
     distribution: row.distribution ?? { mode: "single" },
     shards: (row.shards ?? []).map(shardToDto),

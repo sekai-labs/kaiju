@@ -3,8 +3,9 @@ import { z } from "zod";
 import { authenticate, authenticateAny, requireRole } from "../auth.js";
 import { audit } from "../audit.js";
 import { many, one, query } from "../db.js";
-import { badRequest, forbidden, notFound, parseBody } from "../errors.js";
+import { badRequest, conflict, forbidden, notFound, parseBody, parseBoundedInt, parseUuidParam } from "../errors.js";
 import { ingestAgentSamples, ingestBatch } from "../ingest.js";
+import { redactLogMessage } from "../redact.js";
 import { enforceRateLimit } from "../services/rate-limit.js";
 import {
   computeAndStoreSummary,
@@ -18,6 +19,8 @@ import {
   getTimeline,
 } from "../summaries.js";
 import {
+  approveRun,
+  assertActiveRunLease,
   attachRunShards,
   completeRun,
   createRun,
@@ -25,6 +28,7 @@ import {
   getRunDetail,
   listRuns,
   loadRunShards,
+  rejectRun,
   stopRun,
 } from "../services/runs.js";
 import { runToDto, type RunRow } from "../types.js";
@@ -54,8 +58,12 @@ const createRunSchema = z.object({
       agentIds: z.array(z.string().uuid()).max(64).optional(),
       labels: z.record(z.string()).optional(),
       shards: z.number().int().min(1).max(16).optional(),
+      failFast: z.boolean().optional(),
+      maxAttempts: z.number().int().min(1).max(10).optional(),
     })
     .optional(),
+  failFast: z.boolean().optional(),
+  maxAttempts: z.number().int().min(1).max(10).optional(),
   mode: z.enum(["single", "campaign", "probe", "breakpoint", "suite"]).optional(),
   cell: z.record(z.unknown()).nullable().optional(),
   campaignId: z.string().uuid().nullable().optional(),
@@ -68,6 +76,9 @@ const completeSchema = z.object({
   abortReason: z.string().max(2000).nullable().optional(),
   k6Version: z.string().max(100).nullable().optional(),
   status: z.enum(["completed", "failed", "cancelled"]).optional(),
+  shardId: z.string().uuid().optional(),
+  attempt: z.number().int().min(1).max(10).optional(),
+  failFast: z.boolean().optional(),
 });
 
 const annotationSchema = z.object({
@@ -93,14 +104,20 @@ function hasPagingQuery(raw: unknown): boolean {
 
 const FINISHED_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
 
-async function assertAgentAssignedToRun(run: RunRow, agentId: string | null): Promise<void> {
-  if (!agentId) return;
-  if (run.agent_id === agentId) return;
-  const shard = await one<{ id: string }>(
-    "select id from run_shards where run_id = $1 and agent_id = $2 limit 1",
-    [run.id, agentId],
-  );
-  if (!shard) throw forbidden("Agent is not assigned to this run");
+function extractLeaseContext(request: FastifyRequest): { shardId: string | null; attempt: number | null } {
+  const body = request.body && typeof request.body === "object" ? (request.body as Record<string, unknown>) : null;
+  const query = request.query && typeof request.query === "object" ? (request.query as Record<string, unknown>) : null;
+  const rawShardId = body?.shardId ?? query?.shardId ?? request.headers["x-kaiju-shard-id"];
+  const rawAttempt = body?.attempt ?? query?.attempt ?? request.headers["x-kaiju-attempt"];
+  const shardId = typeof rawShardId === "string" && rawShardId.length > 0 ? rawShardId : null;
+  const parsedAttempt =
+    typeof rawAttempt === "number"
+      ? rawAttempt
+      : typeof rawAttempt === "string" && rawAttempt.trim() !== ""
+        ? Number(rawAttempt)
+        : null;
+  const attempt = parsedAttempt !== null && Number.isInteger(parsedAttempt) && parsedAttempt >= 0 ? parsedAttempt : null;
+  return { shardId, attempt };
 }
 
 /** Agent uploads are accepted from agent tokens or admin users/tokens only. */
@@ -125,6 +142,8 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       buildSha: body.buildSha ?? null,
       labels: body.labels,
       distribution: body.distribution,
+      failFast: body.failFast,
+      maxAttempts: body.maxAttempts,
       mode: body.mode,
       cell: body.cell ?? null,
       campaignId: body.campaignId ?? null,
@@ -198,7 +217,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/runs/:id", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     const url = new URL(request.url, "http://localhost");
     return getRunDetail(request.auth!.projectId, id, {
       baselineRunId: url.searchParams.get("baselineId") ?? undefined,
@@ -206,19 +225,21 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/runs/:id/summary", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
-    const run = await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
+    const run = await getRunRow(id, projectId);
     const active = run.status === "pending" || run.status === "queued" || run.status === "running";
-    if (active) return computeLiveSummary(id);
-    return (await getStoredSummary(id)) ?? (await computeAndStoreSummary(id));
+    if (active) return computeLiveSummary(id, projectId);
+    return (await getStoredSummary(id, projectId)) ?? (await computeAndStoreSummary(id, projectId));
   });
 
   app.get("/api/runs/:id/timeline", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
-    await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
     const url = new URL(request.url, "http://localhost");
     const phase = url.searchParams.get("phase") === "warmup" ? "warmup" : "test";
     const points = await getTimeline(id, {
+      projectId,
       phase,
       from: url.searchParams.get("from") ?? undefined,
       to: url.searchParams.get("to") ?? undefined,
@@ -227,22 +248,24 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/runs/:id/steps", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
-    const run = await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
+    const run = await getRunRow(id, projectId);
     const active = run.status === "pending" || run.status === "queued" || run.status === "running";
     const summary = active
-      ? await computeLiveSummary(id)
-      : ((await getStoredSummary(id)) ?? (await computeAndStoreSummary(id)));
+      ? await computeLiveSummary(id, projectId)
+      : ((await getStoredSummary(id, projectId)) ?? (await computeAndStoreSummary(id, projectId)));
     const items = Object.entries(summary.steps).map(([stepId, step]) => ({ ...step, stepId }));
     items.sort((a, b) => b.requests - a.requests);
     return { items, groups: summary.groups };
   });
 
   app.get("/api/runs/:id/histogram", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
-    await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
     const url = new URL(request.url, "http://localhost");
     return getHistogram(id, {
+      projectId,
       stepId: url.searchParams.get("stepId") ?? undefined,
       groupId: url.searchParams.get("groupId") ?? undefined,
       phase: url.searchParams.get("phase") === "warmup" ? "warmup" : "test",
@@ -250,20 +273,21 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/runs/:id/errors", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
-    await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
     const url = new URL(request.url, "http://localhost");
-    const limit = Number(url.searchParams.get("limit") ?? 100);
+    const limit = parseBoundedInt(url.searchParams.get("limit"), 100, 1, 500, "limit");
     return {
       items: await getErrors(id, {
+        projectId,
         stepId: url.searchParams.get("stepId") ?? undefined,
-        limit: Number.isFinite(limit) ? limit : 100,
+        limit,
       }),
     };
   });
 
   app.get("/api/runs/:id/agent-samples", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     await getRunRow(id, request.auth!.projectId);
     const rows = await many<{
       ts: Date;
@@ -289,7 +313,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/runs/:id/compare", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     await getRunRow(id, request.auth!.projectId);
     const url = new URL(request.url, "http://localhost");
     const comparison = await getComparison(id, request.auth!.projectId, url.searchParams.get("baselineId") ?? undefined);
@@ -297,48 +321,48 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/runs/:id/stop", { preHandler: [authenticate, requireRole("admin", "member")] }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     return stopRun(request.auth!.projectId, id);
   });
 
   app.post("/api/runs/:id/metrics", { preHandler: authenticateRunWriter }, async (request) => {
-    const { id } = request.params as { id: string };
-    const run = await one<RunRow>("select * from runs where id = $1 and project_id = $2", [
-      id,
-      request.auth!.projectId,
-    ]);
-    if (!run) throw notFound("Run not found");
-    if (FINISHED_RUN_STATUSES.has(run.status)) {
-      throw badRequest("Run is already finished");
-    }
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
-    await assertAgentAssignedToRun(run, agentId);
+    if (agentId) {
+      const { shardId, attempt } = extractLeaseContext(request);
+      await assertActiveRunLease({ projectId, runId: id, agentId, shardId, attempt });
+    } else {
+      const run = await getRunRow(id, projectId);
+      if (FINISHED_RUN_STATUSES.has(run.status)) {
+        throw badRequest("Run is already finished");
+      }
+    }
     const inserted = await ingestBatch(id, agentId, request.body);
     return { accepted: inserted };
   });
 
   app.post("/api/runs/:id/agent-samples", { preHandler: authenticateRunWriter }, async (request) => {
-    const { id } = request.params as { id: string };
-    const run = await one<RunRow>("select * from runs where id = $1 and project_id = $2", [
-      id,
-      request.auth!.projectId,
-    ]);
-    if (!run) throw notFound("Run not found");
-    if (FINISHED_RUN_STATUSES.has(run.status)) {
-      throw badRequest("Run is already finished");
-    }
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
-    await assertAgentAssignedToRun(run, agentId);
+    if (agentId) {
+      const { shardId, attempt } = extractLeaseContext(request);
+      await assertActiveRunLease({ projectId, runId: id, agentId, shardId, attempt });
+    } else {
+      const run = await getRunRow(id, projectId);
+      if (FINISHED_RUN_STATUSES.has(run.status)) {
+        throw badRequest("Run is already finished");
+      }
+    }
     const inserted = await ingestAgentSamples(id, agentId, request.body);
     return { accepted: inserted };
   });
 
   app.post("/api/runs/:id/complete", { preHandler: authenticateRunWriter }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     const body = parseBody(completeSchema, request.body ?? {});
-    const run = await getRunRow(id, request.auth!.projectId);
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
-    await assertAgentAssignedToRun(run, agentId);
     const result = await completeRun(request.auth!.projectId, id, body, agentId);
     await audit({
       projectId: request.auth!.projectId,
@@ -353,7 +377,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/runs/:id/annotations", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     await getRunRow(id, request.auth!.projectId);
     const rows = await many<{ id: string; ts: Date; text: string; user_id: string | null; created_at: Date }>(
       "select id, ts, text, user_id, created_at from run_annotations where run_id = $1 order by ts asc",
@@ -374,7 +398,7 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     "/api/runs/:id/annotations",
     { preHandler: [authenticate, requireRole("admin", "member")] },
     async (request, reply) => {
-      const { id } = request.params as { id: string };
+      const id = parseUuidParam(request.params);
       const run = await getRunRow(id, request.auth!.projectId);
       const body = parseBody(annotationSchema, request.body);
       const ts = body.ts ? new Date(body.ts) : (run.started_at ?? new Date());
@@ -412,28 +436,8 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     "/api/runs/:id/approve",
     { preHandler: [authenticate, requireRole("admin")] },
     async (request) => {
-      const { id } = request.params as { id: string };
-      const run = await getRunRow(id, request.auth!.projectId);
-      if (!run.approval_required) {
-        await attachRunShards(run);
-        return runToDto(run);
-      }
-      await one(
-        `update runs set approval_required = false, approved_by = $2, approved_at = now(),
-                status = case when status = 'pending' then 'queued' else status end, updated_at = now()
-         where id = $1`,
-        [id, request.auth!.userId],
-      );
-      await audit({
-        projectId: request.auth!.projectId,
-        userId: request.auth!.userId,
-        action: "run.approved",
-        targetType: "run",
-        targetId: id,
-      });
-      const updated = await getRunRow(id, request.auth!.projectId);
-      await attachRunShards(updated);
-      return runToDto(updated);
+      const id = parseUuidParam(request.params);
+      return approveRun(request.auth!.projectId, id, request.auth!.userId);
     },
   );
 
@@ -441,78 +445,85 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
     "/api/runs/:id/reject",
     { preHandler: [authenticate, requireRole("admin")] },
     async (request) => {
-      const { id } = request.params as { id: string };
-      const run = await getRunRow(id, request.auth!.projectId);
-      if (!run.approval_required) throw badRequest("Run is not awaiting approval");
-      await one(
-        `update runs set approval_required = false, status = 'cancelled', cancel_requested = true,
-                ended_at = now(), updated_at = now()
-         where id = $1`,
-        [id],
-      );
-      await query(
-        `update run_shards set status = 'cancelled', ended_at = coalesce(ended_at, now()), updated_at = now()
-         where run_id = $1 and status in ('queued', 'running')`,
-        [id],
-      );
-      await audit({
-        projectId: request.auth!.projectId,
-        userId: request.auth!.userId,
-        action: "run.rejected",
-        targetType: "run",
-        targetId: id,
-      });
-      const updated = await getRunRow(id, request.auth!.projectId);
-      await attachRunShards(updated);
-      return runToDto(updated);
+      const id = parseUuidParam(request.params);
+      return rejectRun(request.auth!.projectId, id, request.auth!.userId);
     },
   );
 
   app.post("/api/runs/:id/logs", { preHandler: authenticateRunWriter }, async (request) => {
-    const { id } = request.params as { id: string };
-    const run = await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
     const agentId = request.auth!.kind === "agent" ? request.auth!.agentId ?? null : null;
-    await assertAgentAssignedToRun(run, agentId);
+    if (agentId) {
+      const { shardId, attempt } = extractLeaseContext(request);
+      await assertActiveRunLease({ projectId, runId: id, agentId, shardId, attempt });
+    } else {
+      const run = await getRunRow(id, projectId);
+      if (FINISHED_RUN_STATUSES.has(run.status)) {
+        throw badRequest("Run is already finished");
+      }
+    }
     const body = parseBody(logBatchSchema, request.body);
+    const MAX_LOG_BATCH_BYTES = 256 * 1024;
+    const MAX_RUN_LOG_ROWS = 10_000;
+    let totalBytes = 0;
+    for (const entry of body.logs) {
+      totalBytes += Buffer.byteLength(entry.message, "utf8");
+      if (totalBytes > MAX_LOG_BATCH_BYTES) {
+        throw badRequest("Log batch exceeds 256 KiB limit");
+      }
+    }
     if (body.logs.length > 0) {
-      const timestamps = body.logs.map((entry) => {
+      const existingCountRow = await one<{ count: number }>(
+        "select count(*)::int as count from run_logs where run_id = $1",
+        [id],
+      );
+      const remaining = Math.max(0, MAX_RUN_LOG_ROWS - (existingCountRow?.count ?? 0));
+      const acceptedLogs = body.logs.slice(0, remaining);
+      if (acceptedLogs.length === 0) {
+        return { accepted: 0, dropped: body.logs.length };
+      }
+      const timestamps = acceptedLogs.map((entry) => {
         const ts = entry.ts ? new Date(entry.ts) : new Date();
         return Number.isNaN(ts.getTime()) ? new Date() : ts;
       });
-      const levels = body.logs.map((entry) => entry.level);
-      const messages = body.logs.map((entry) => entry.message);
+      const levels = acceptedLogs.map((entry) => entry.level);
+      const messages = acceptedLogs.map((entry) => redactLogMessage(entry.message));
       await query(
         `insert into run_logs (run_id, ts, level, message)
          select $1, t, l, m
          from unnest($2::timestamptz[], $3::text[], $4::text[]) as u(t, l, m)`,
         [id, timestamps, levels, messages],
       );
+      return { accepted: acceptedLogs.length, dropped: body.logs.length - acceptedLogs.length };
     }
-    return { accepted: body.logs.length };
+    return { accepted: 0, dropped: 0 };
   });
 
-  app.get("/api/runs/:id/logs", { preHandler: authenticate }, async (request) => {
-    const { id } = request.params as { id: string };
+  app.get("/api/runs/:id/logs", { preHandler: authenticate }, async (request, reply) => {
+    const id = parseUuidParam(request.params);
     await getRunRow(id, request.auth!.projectId);
     const url = new URL(request.url, "http://localhost");
-    const limit = Math.min(2000, Math.max(1, Number(url.searchParams.get("limit") ?? 500)));
+    const limit = parseBoundedInt(url.searchParams.get("limit"), 500, 1, 2000, "limit");
     const rows = await many<{ ts: Date; level: string; message: string }>(
       "select ts, level, message from run_logs where run_id = $1 order by ts asc limit $2",
       [id, limit],
     );
+    reply.header("cache-control", "no-store");
     return {
-      items: rows.map((row) => ({ ts: row.ts.toISOString(), level: row.level, message: row.message })),
+      items: rows.map((row) => ({ ts: row.ts.toISOString(), level: row.level, message: redactLogMessage(row.message) })),
     };
   });
 
   app.delete("/api/runs/:id", { preHandler: [authenticate, requireRole("admin")] }, async (request) => {
-    const { id } = request.params as { id: string };
+    const id = parseUuidParam(request.params);
     return deleteRun(request.auth!.projectId, id, request.auth!.userId);
   });
 
   app.get("/api/runs/:id/stream", { preHandler: authenticate }, async (request, reply) => {
-    const { id } = request.params as { id: string };
-    await getRunRow(id, request.auth!.projectId);
+    const id = parseUuidParam(request.params);
+    const projectId = request.auth!.projectId;
+    await getRunRow(id, projectId);
     reply.hijack();
     const response = reply.raw;
     response.writeHead(200, {
@@ -522,20 +533,30 @@ export async function registerRunRoutes(app: FastifyInstance): Promise<void> {
       "x-accel-buffering": "no",
     });
     let timer: NodeJS.Timeout | null = null;
+    let lifetimeTimer: NodeJS.Timeout | null = null;
     let closed = false;
     const cleanup = (): void => {
       if (closed) return;
       closed = true;
-      clearInterval(timer ?? undefined);
-      timer = null;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+      if (lifetimeTimer) {
+        clearTimeout(lifetimeTimer);
+        lifetimeTimer = null;
+      }
+      request.raw.off("close", cleanup);
       response.end();
     };
     request.raw.on("close", cleanup);
+    lifetimeTimer = setTimeout(cleanup, 30 * 60_000);
+    lifetimeTimer.unref();
     const push = async (): Promise<void> => {
       if (closed) return;
       try {
-        const run = await getRunRow(id, request.auth!.projectId);
-        const { summary, points } = await getLiveSnapshot(id);
+        const run = await getRunRow(id, projectId);
+        const { summary, points } = await getLiveSnapshot(id, projectId);
         response.write(
           `event: snapshot\ndata: ${JSON.stringify({
             serverTime: new Date().toISOString(),

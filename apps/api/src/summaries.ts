@@ -38,8 +38,10 @@ export async function getRunRow(runId: string, projectId: string): Promise<RunRo
 }
 
 /** Merge every window received so far without persisting a verdict. Safe while a run is active. */
-export async function computeLiveSummary(runId: string): Promise<RunSummary> {
-  const run = await one<RunRow>("select * from runs where id = $1", [runId]);
+export async function computeLiveSummary(runId: string, projectId?: string): Promise<RunSummary> {
+  const run = projectId
+    ? await one<RunRow>("select * from runs where id = $1 and project_id = $2", [runId, projectId])
+    : await one<RunRow>("select * from runs where id = $1", [runId]);
   if (!run) throw notFound("Run not found");
   const windows = await loadWindows(runId);
   const samples = await loadAgentSamples(runId);
@@ -57,16 +59,18 @@ export async function computeLiveSummary(runId: string): Promise<RunSummary> {
 }
 
 /** Merge all stored windows into a final summary and persist it on the run. */
-export async function computeAndStoreSummary(runId: string): Promise<RunSummary> {
-  const run = await one<RunRow>("select * from runs where id = $1", [runId]);
+export async function computeAndStoreSummary(runId: string, projectId?: string): Promise<RunSummary> {
+  const run = projectId
+    ? await one<RunRow>("select * from runs where id = $1 and project_id = $2", [runId, projectId])
+    : await one<RunRow>("select * from runs where id = $1", [runId]);
   if (!run) throw notFound("Run not found");
   // A run that has not finished has no final verdict. Computing one now would
   // persist "No requests were recorded" as a fail, which later leaks into the
   // UI as a false SLO breach while the run is still pending or running.
   if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") {
-    return computeLiveSummary(runId);
+    return computeLiveSummary(runId, run.project_id);
   }
-  const summary = await computeLiveSummary(runId);
+  const summary = await computeLiveSummary(runId, run.project_id);
   await query(
     `insert into run_summaries (run_id, summary, computed_at) values ($1, $2, now())
      on conflict (run_id) do update set summary = excluded.summary, computed_at = excluded.computed_at`,
@@ -82,8 +86,15 @@ export async function computeAndStoreSummary(runId: string): Promise<RunSummary>
   return summary;
 }
 
-export async function getStoredSummary(runId: string): Promise<RunSummary | null> {
-  const row = await one<{ summary: RunSummary }>("select summary from run_summaries where run_id = $1", [runId]);
+export async function getStoredSummary(runId: string, projectId?: string): Promise<RunSummary | null> {
+  const row = projectId
+    ? await one<{ summary: RunSummary }>(
+        `select rs.summary from run_summaries rs
+         join runs r on r.id = rs.run_id
+         where rs.run_id = $1 and r.project_id = $2`,
+        [runId, projectId],
+      )
+    : await one<{ summary: RunSummary }>("select summary from run_summaries where run_id = $1", [runId]);
   return row?.summary ?? null;
 }
 
@@ -96,15 +107,19 @@ interface LiveSnapshotCacheEntry {
 const liveSnapshotCache = new Map<string, LiveSnapshotCacheEntry>();
 
 /** Live summary + timeline for SSE polling, deduplicated across clients for 1.5s. */
-export async function getLiveSnapshot(runId: string): Promise<{ summary: RunSummary | null; points: TimelinePoint[] }> {
-  const cached = liveSnapshotCache.get(runId);
+export async function getLiveSnapshot(
+  runId: string,
+  projectId?: string,
+): Promise<{ summary: RunSummary | null; points: TimelinePoint[] }> {
+  const cacheKey = projectId ? `${projectId}:${runId}` : runId;
+  const cached = liveSnapshotCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 1500) return { summary: cached.summary, points: cached.points };
   const [summary, points] = await Promise.all([
-    getStoredSummary(runId).then((stored) => stored ?? computeLiveSummary(runId)),
-    getTimeline(runId, { phase: "test" }),
+    getStoredSummary(runId, projectId).then((stored) => stored ?? computeLiveSummary(runId, projectId)),
+    getTimeline(runId, { phase: "test", projectId }),
   ]);
   const visible = summary.overall.requests > 0 || points.length > 0 ? summary : null;
-  liveSnapshotCache.set(runId, { at: Date.now(), summary: visible, points });
+  liveSnapshotCache.set(cacheKey, { at: Date.now(), summary: visible, points });
   if (liveSnapshotCache.size > 100) {
     for (const [key, entry] of liveSnapshotCache) {
       if (Date.now() - entry.at > 60_000) liveSnapshotCache.delete(key);
@@ -115,8 +130,9 @@ export async function getLiveSnapshot(runId: string): Promise<{ summary: RunSumm
 
 export async function getTimeline(
   runId: string,
-  options: { phase?: "test" | "warmup"; from?: string; to?: string } = {},
+  options: { phase?: "test" | "warmup"; from?: string; to?: string; projectId?: string } = {},
 ): Promise<TimelinePoint[]> {
+  if (options.projectId) await getRunRow(runId, options.projectId);
   const phase = options.phase === "warmup" ? "warmup" : "test";
   const params: unknown[] = [runId, phase];
   let filter = "";
@@ -198,8 +214,9 @@ interface HistogramRow {
 
 export async function getHistogram(
   runId: string,
-  options: { stepId?: string; groupId?: string; phase?: "test" | "warmup" } = {},
+  options: { stepId?: string; groupId?: string; phase?: "test" | "warmup"; projectId?: string } = {},
 ): Promise<HistogramResult> {
+  if (options.projectId) await getRunRow(runId, options.projectId);
   const phase = options.phase === "warmup" ? "warmup" : "test";
   const params: unknown[] = [runId, phase];
   let filter = "";
@@ -261,7 +278,10 @@ export async function getHistogram(
   };
 }
 
-export async function getErrors(runId: string, options: { stepId?: string; limit?: number } = {}): Promise<
+export async function getErrors(
+  runId: string,
+  options: { stepId?: string; limit?: number; projectId?: string } = {},
+): Promise<
   Array<{
     ts: string;
     stepId: string | null;
@@ -274,6 +294,7 @@ export async function getErrors(runId: string, options: { stepId?: string; limit
     snippet: string;
   }>
 > {
+  if (options.projectId) await getRunRow(runId, options.projectId);
   const params: unknown[] = [runId];
   let filter = "";
   if (options.stepId) {
@@ -383,13 +404,13 @@ export async function getComparison(
 ): Promise<RunComparison | null> {
   const run = await getRunRow(currentRunId, projectId);
   const pinned = await one<{ pinned_baseline_run_id: string | null }>(
-    "select pinned_baseline_run_id from plans where id = $1",
-    [run.plan_id],
+    "select pinned_baseline_run_id from plans where id = $1 and project_id = $2",
+    [run.plan_id, projectId],
   );
   const targetBaseline = baselineRunId ?? pinned?.pinned_baseline_run_id ?? null;
   if (!targetBaseline || targetBaseline === currentRunId) return null;
-  const current = await getStoredSummary(currentRunId);
-  const baseline = await getStoredSummary(targetBaseline);
+  const current = await getStoredSummary(currentRunId, projectId);
+  const baseline = await getStoredSummary(targetBaseline, projectId);
   if (!current || !baseline) return null;
   return compareSummaries(current, baseline, pinned?.pinned_baseline_run_id ?? null);
 }

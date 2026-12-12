@@ -2,8 +2,8 @@ apiVersion: v2
 name: kaiju
 description: Distributed k6 load testing platform — plans as data, OpenAPI import, multi-agent orchestration, and Excel/JSON/CSV reporting.
 type: application
-version: 0.3.4
-appVersion: "0.3.4"
+version: 0.3.5
+appVersion: "0.3.5"
 home: https://codeberg.org/sekai-labs/kaiju
 sources:
   - https://codeberg.org/sekai-labs/kaiju
@@ -27,14 +27,16 @@ annotations:
       url: https://codeberg.org/sekai-labs/kaiju/src/branch/main/docs/USAGE.md
   artifacthub.io/changes: |
     - kind: added
-      description: Add master Error Reference sheet with clickable internal links, plain-English mode-aware load descriptions, and line-by-line failure breakdowns in Excel reports (v0.3.4).
+      description: Add lease-based shard/run execution, automatic retries, server-side reaper watchdogs, zombie fencing, fail-fast, and agent hang recovery (v0.3.5).
+    - kind: security
+      description: Enforce active lease fencing on ingestion/logs, project-scoped summaries and export workers, log secret redaction, importer resource limits, atomic approvals/exports, and baseline security headers (v0.3.5).
   artifacthub.io/images: |
     - name: kaiju-api
-      image: ghcr.io/sekai-labs/kaiju-api:0.3.4
+      image: ghcr.io/sekai-labs/kaiju-api:0.3.5
     - name: kaiju-web
-      image: ghcr.io/sekai-labs/kaiju-web:0.3.4
+      image: ghcr.io/sekai-labs/kaiju-web:0.3.5
     - name: kaiju-agent
-      image: ghcr.io/sekai-labs/kaiju-agent:0.3.4
+      image: ghcr.io/sekai-labs/kaiju-agent:0.3.5
     - name: timescaledb
       image: timescale/timescaledb:2.32.2-pg16
     - name: redis

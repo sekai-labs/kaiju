@@ -49,3 +49,25 @@ export function parseBody<S extends ZodTypeAny>(schema: S, body: unknown): z.inf
     })),
   );
 }
+
+const uuidSchema = z.string().uuid();
+
+export function parseUuidParam(params: unknown, key = "id"): string {
+  const raw = params && typeof params === "object" ? (params as Record<string, unknown>)[key] : undefined;
+  const parsed = uuidSchema.safeParse(raw);
+  if (!parsed.success) throw badRequest(`Invalid ${key} parameter`);
+  return parsed.data;
+}
+
+export function parseBoundedInt(
+  raw: string | null | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  name = "limit",
+): number {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const parsed = z.coerce.number().int().min(min).max(max).safeParse(raw);
+  if (!parsed.success) throw badRequest(`Invalid ${name} parameter`);
+  return parsed.data;
+}

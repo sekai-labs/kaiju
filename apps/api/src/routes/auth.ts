@@ -153,13 +153,21 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
         createdProject.id,
       ]);
 
-      const userResult = await client.query<UserRow>(
-        `insert into users (project_id, email, password_hash, display_name, role)
-         values ($1, $2, $3, $4, 'admin')
-         returning *`,
-        [createdProject.id, email, hashPassword(body.password), trimmedDisplayName || null],
-      );
-      const createdUser = userResult.rows[0];
+      let createdUser: UserRow | undefined;
+      try {
+        const userResult = await client.query<UserRow>(
+          `insert into users (project_id, email, password_hash, display_name, role)
+           values ($1, $2, $3, $4, 'admin')
+           returning *`,
+          [createdProject.id, email, hashPassword(body.password), trimmedDisplayName || null],
+        );
+        createdUser = userResult.rows[0];
+      } catch (error) {
+        if ((error as { code?: string }).code === "23505") {
+          throw conflict("Email is already registered");
+        }
+        throw error;
+      }
       if (!createdUser) throw new Error("Failed to create user");
 
       await client.query(

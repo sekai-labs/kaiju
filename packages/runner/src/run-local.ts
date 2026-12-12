@@ -39,6 +39,12 @@ export interface K6RunOptions {
   /** k6 --execution-segment, e.g. "0:1/2". */
   executionSegment?: string;
   executionSegmentSequence?: string;
+  /** Grace period after plan.timeout before watchdog kills k6. Default 15000ms. */
+  timeoutGraceMs?: number;
+  /** Delay between SIGTERM and SIGKILL when terminating the process group. Default 5000ms. */
+  killGraceMs?: number;
+  /** Fallback timeout after SIGKILL/exit if stdio never emits "close". Default 3000ms. */
+  closeFallbackMs?: number;
 }
 
 export interface K6RunResult {
@@ -124,7 +130,9 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
   stream.start(200);
 
   const startedAt = Date.now();
-  const durationMs = durationToMs(plan.timeout) + 15_000;
+  const durationMs = durationToMs(plan.timeout) + (options.timeoutGraceMs ?? 15_000);
+  const killGraceMs = options.killGraceMs ?? 5_000;
+  const closeFallbackMs = options.closeFallbackMs ?? 3_000;
   let timedOut = false;
 
   const child = spawn(options.k6Path ?? process.env.KAIJU_K6_PATH ?? "k6", args, {
@@ -176,25 +184,67 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
     }
   }, 1_000);
 
+  const exit = Promise.withResolvers<number>();
+  let settled = false;
+  let lastExitCode: number | null = null;
+  let sigkillTimer: NodeJS.Timeout | null = null;
+  let closeFallbackTimer: NodeJS.Timeout | null = null;
+
+  const resolveExit = (code: number): void => {
+    if (settled) return;
+    settled = true;
+    exit.resolve(code);
+  };
+
+  const startCloseFallback = (): void => {
+    if (settled || closeFallbackTimer) return;
+    closeFallbackTimer = setTimeout(() => {
+      try {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      } catch {
+        // ignore stream teardown errors
+      }
+      resolveExit(lastExitCode ?? 1);
+    }, closeFallbackMs);
+    closeFallbackTimer.unref();
+  };
+
+  const terminateTree = (): void => {
+    killTree(child, "SIGTERM");
+    if (!sigkillTimer) {
+      sigkillTimer = setTimeout(() => {
+        killTree(child, "SIGKILL");
+        startCloseFallback();
+      }, killGraceMs);
+      sigkillTimer.unref();
+    }
+  };
+
   const watchdog = setTimeout(() => {
     timedOut = true;
-    killTree(child, "SIGTERM");
-    setTimeout(() => killTree(child, "SIGKILL"), 5_000).unref();
+    terminateTree();
   }, durationMs);
   watchdog.unref();
 
   const abort = (): void => {
-    killTree(child, "SIGTERM");
-    setTimeout(() => killTree(child, "SIGKILL"), 5_000).unref();
+    terminateTree();
   };
-  options.signal?.addEventListener("abort", abort, { once: true });
+  if (options.signal?.aborted) {
+    abort();
+  } else {
+    options.signal?.addEventListener("abort", abort, { once: true });
+  }
 
-  const exit = Promise.withResolvers<number>();
   child.on("error", (error) => {
     stderr += `\n${String(error)}`;
-    exit.resolve(127);
+    resolveExit(127);
   });
-  child.on("close", (code) => exit.resolve(code ?? 1));
+  child.on("exit", (code) => {
+    lastExitCode = code;
+    startCloseFallback();
+  });
+  child.on("close", (code) => resolveExit(code ?? lastExitCode ?? 1));
   let exitCode = 1;
   try {
     exitCode = await exit.promise;
@@ -204,6 +254,8 @@ export async function runK6(options: K6RunOptions): Promise<K6RunResult> {
       heartbeat = null;
     }
     clearTimeout(watchdog);
+    if (sigkillTimer) clearTimeout(sigkillTimer);
+    if (closeFallbackTimer) clearTimeout(closeFallbackTimer);
     options.signal?.removeEventListener("abort", abort);
     if (stdoutRemainder.trim()) options.onLog?.(stdoutRemainder.trim(), "stdout");
     if (stderrRemainder.trim()) options.onLog?.(stderrRemainder.trim(), "stderr");

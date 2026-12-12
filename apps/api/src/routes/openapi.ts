@@ -16,7 +16,7 @@ import {
 import type { Plan } from "@kaiju/schema";
 
 const importSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().max(2048),
   /** Import into an existing source instead of creating a new one. */
   sourceId: z.string().uuid().optional(),
 });
