@@ -294,16 +294,25 @@ async function executeWork(work: RunWorkPayload, ctx: RunContext): Promise<void>
       return;
     }
 
+    const thresholdAborted =
+      result.exitCode === 99 &&
+      /abortOnFail enabled,\s*stopping test prematurely/i.test(result.stderr);
+
     let status: CompleteRunBody["status"];
     if (cancelled) status = "cancelled";
-    else if (result.exitCode !== 0 || result.timedOut) status = "failed";
-    else status = "completed";
+    else if (result.timedOut || thresholdAborted || (result.exitCode !== 0 && result.exitCode !== 99)) {
+      status = "failed";
+    } else {
+      status = "completed";
+    }
 
     const abortReason = cancelled
       ? cancelReason ?? "cancelled"
       : result.timedOut
         ? "timeout"
-        : null;
+        : thresholdAborted
+          ? "abort_threshold"
+          : null;
     const errorText =
       status === "failed"
         ? redact(

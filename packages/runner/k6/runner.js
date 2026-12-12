@@ -520,8 +520,18 @@ function processStepResponse(request, response) {
   if (authFailed) metrics.blockedRequest.add(1, tags);
   // Dedicated global series for auto-abort thresholds: sharing a threshold key
   // with SLOs would make SLO failures abort the run.
-  metrics.abortError.add(failed ? 1 : 0, { phase: phase });
-  metrics.abortTimeout.add(timedOut ? 1 : 0, { phase: phase });
+  const minAbortRequests =
+    PLAN && PLAN.abort && typeof PLAN.abort.minRequests === "number" ? PLAN.abort.minRequests : 0;
+  const completedCount =
+    execution && execution.instance && typeof execution.instance.iterationsCompleted === "number"
+      ? execution.instance.iterationsCompleted + 1
+      : execution && execution.scenario && typeof execution.scenario.iterationInTest === "number"
+        ? execution.scenario.iterationInTest + 1
+        : minAbortRequests;
+  if (completedCount >= minAbortRequests) {
+    metrics.abortError.add(failed ? 1 : 0, { phase: phase });
+    metrics.abortTimeout.add(timedOut ? 1 : 0, { phase: phase });
+  }
   metrics.responseSize.add(payloadBytes(response.body), tags);
   metrics.requestSize.add(payloadBytes(request.body), tags);
   check(response, { [step.id + " ok"]: function () { return !failed; } }, tags);

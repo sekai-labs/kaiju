@@ -212,11 +212,12 @@ emit("http_req_duration", 12, tags);
 emit("kaiju_response_size", 128, tags);
 emit("kaiju_failed", 0, tags);
 if (process.env.KAIJU_TEST_SECRET) console.log("secret is " + process.env.KAIJU_TEST_SECRET);
-console.error("k6 test runner active");
+console.error(process.env.KAIJU_TEST_STDERR || "k6 test runner active");
+const exitCode = process.env.KAIJU_TEST_EXIT_CODE ? Number(process.env.KAIJU_TEST_EXIT_CODE) : 0;
 if (process.env.KAIJU_TEST_SLEEP) {
   setInterval(() => {}, 1000);
 } else {
-  setTimeout(() => process.exit(0), 600);
+  setTimeout(() => process.exit(exitCode), 600);
 }
 `;
 
@@ -359,5 +360,77 @@ describe("runAgent one-shot", () => {
       k6Version: "0.99.0",
     });
     expect(server.state.requests.some((request) => request.path === `/api/agents/runs/${RUN_ID}/release`)).toBe(false);
+  });
+
+  it("completes run normally when k6 exits with 99 due to SLO threshold breach", async () => {
+    const server = await startMockServer("success");
+    delete process.env.KAIJU_TEST_REPORT;
+    delete process.env.KAIJU_TEST_SECRET;
+    process.env.KAIJU_TEST_EXIT_CODE = "99";
+    process.env.KAIJU_TEST_STDERR = 'level=error msg="thresholds on metrics \'http_req_duration{phase:test}\' have been crossed"';
+    const { logger } = createLogger();
+    try {
+      await runAgent(
+        {
+          serverUrl: server.url,
+          token: "agent_direct_token",
+          name: "worker-slo-99",
+          k6Path,
+          heartbeatMs: 100,
+          pollMs: 100,
+          healthMs: 1_000,
+          once: true,
+        },
+        logger,
+      );
+    } finally {
+      delete process.env.KAIJU_TEST_EXIT_CODE;
+      delete process.env.KAIJU_TEST_STDERR;
+      await server.close();
+    }
+    const complete = server.state.requests.find((request) => request.path === `/api/runs/${RUN_ID}/complete`);
+    expect(complete).toBeDefined();
+    expect(complete!.body).toMatchObject({
+      status: "completed",
+      exitCode: 99,
+      error: null,
+      abortReason: null,
+    });
+  });
+
+  it("marks run failed with abort_threshold when k6 exits with 99 from abortOnFail", async () => {
+    const server = await startMockServer("success");
+    delete process.env.KAIJU_TEST_REPORT;
+    delete process.env.KAIJU_TEST_SECRET;
+    process.env.KAIJU_TEST_EXIT_CODE = "99";
+    process.env.KAIJU_TEST_STDERR =
+      'level=error msg="thresholds on metrics \'kaiju_abort_timeout{phase:test}\' were crossed; at least one has abortOnFail enabled, stopping test prematurely"';
+    const { logger } = createLogger();
+    try {
+      await runAgent(
+        {
+          serverUrl: server.url,
+          token: "agent_direct_token",
+          name: "worker-abort-99",
+          k6Path,
+          heartbeatMs: 100,
+          pollMs: 100,
+          healthMs: 1_000,
+          once: true,
+        },
+        logger,
+      );
+    } finally {
+      delete process.env.KAIJU_TEST_EXIT_CODE;
+      delete process.env.KAIJU_TEST_STDERR;
+      await server.close();
+    }
+    const complete = server.state.requests.find((request) => request.path === `/api/runs/${RUN_ID}/complete`);
+    expect(complete).toBeDefined();
+    expect(complete!.body).toMatchObject({
+      status: "failed",
+      exitCode: 99,
+      abortReason: "abort_threshold",
+    });
   });
 });
